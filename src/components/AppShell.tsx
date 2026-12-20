@@ -4,15 +4,19 @@ import {
   BarChart3,
   Boxes,
   CalendarCheck,
+  Check,
+  Copy,
   Gem,
   Globe,
   LayoutDashboard,
   LogOut,
   Menu,
+  MessageCircle,
   MessageSquare,
   Newspaper,
   RotateCcw,
   Settings,
+  Share2,
   Ship,
   ShoppingBag,
   ShoppingCart,
@@ -89,9 +93,68 @@ export const AppShell: React.FC<AppShellProps> = ({
   children,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
   usePopupBackGuard('mobile_menu_drawer', mobileMenuOpen, () => setMobileMenuOpen(false));
+  usePopupBackGuard('share_app_modal', shareModalOpen, () => setShareModalOpen(false));
   const isOwner = currentUser.role === 'Owner';
   const t = getTranslations(language);
+
+  const shareAppLabel = language === 'ur' ? 'ایپ شیئر کریں' : 'Share App';
+  const shareTitle = 'Aqsa Inventory System';
+  const shareText =
+    language === 'ur'
+      ? 'Aqsa Inventory System - Business Management System. ایپ یہاں سے کھولیں:'
+      : 'Aqsa Inventory System - Business Management System. App yahan se kholen:';
+  const shareUrl = typeof window !== 'undefined' ? window.location.origin : '';
+  const shareCopiedMsg = language === 'ur' ? 'لنک کاپی ہو گیا' : 'Link copy ho gaya';
+  const whatsappShareHref = `https://wa.me/?text=${encodeURIComponent(`${shareText} ${shareUrl}`)}`;
+
+  const copyShareUrl = async (): Promise<boolean> => {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(shareUrl);
+        return true;
+      }
+    } catch {
+      // Fallback below
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = shareUrl;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleShareApp = async () => {
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: shareTitle,
+          text: shareText,
+          url: shareUrl,
+        });
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          return;
+        }
+        // Non-abort error (e.g., blocked by iframe/browser policy): fall through to copy + WhatsApp fallback
+      }
+    }
+    const copied = await copyShareUrl();
+    setShareCopied(copied);
+    setShareModalOpen(true);
+  };
 
   const allowedItems = NAV_ITEMS.filter((item) => {
     if (item.id === 'online' && !onlineActive) return false;
@@ -167,6 +230,14 @@ export const AppShell: React.FC<AppShellProps> = ({
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={handleShareApp}
+            className="w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors min-h-[42px] whitespace-nowrap text-slate-300 hover:bg-[#13233F] hover:text-white"
+          >
+            <Share2 className="w-4 h-4 shrink-0 text-[#D4AF37]" />
+            <span className="truncate">{shareAppLabel}</span>
+          </button>
         </nav>
 
         <div className="border-t border-[#243B61] p-4 space-y-3 bg-[#13233F]/50">
@@ -363,6 +434,17 @@ export const AppShell: React.FC<AppShellProps> = ({
                   </button>
                 );
               })}
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  handleShareApp();
+                }}
+                className="w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium min-h-[44px] text-slate-200 hover:bg-[#13233F]"
+              >
+                <Share2 className="w-4 h-4 shrink-0 text-[#D4AF37]" />
+                <span className="truncate">{shareAppLabel}</span>
+              </button>
             </div>
             <button
               type="button"
@@ -377,6 +459,80 @@ export const AppShell: React.FC<AppShellProps> = ({
             </button>
           </div>
           <div className="flex-1" onClick={() => setMobileMenuOpen(false)} />
+        </div>
+      )}
+
+      {/* Share App Fallback Modal (Clipboard + WhatsApp) */}
+      {shareModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={shareAppLabel}
+          className="no-print fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4"
+          onClick={() => setShareModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-[#243B61] bg-[#13233F] p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-white flex items-center gap-2">
+                <Share2 className="w-4 h-4 text-[#D4AF37] shrink-0" />
+                {shareAppLabel}
+              </h2>
+              <button
+                type="button"
+                aria-label={t.close}
+                onClick={() => setShareModalOpen(false)}
+                className="p-1.5 text-slate-300 hover:text-white rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {shareCopied && (
+              <div className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/50 px-3 py-2 text-xs font-semibold text-emerald-200">
+                <Check className="w-4 h-4 shrink-0" />
+                <span>{shareCopiedMsg}</span>
+              </div>
+            )}
+
+            <div className="flex items-center gap-2 rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2">
+              <span dir="ltr" className="flex-1 min-w-0 truncate text-xs font-mono-num text-slate-200">
+                {shareUrl}
+              </span>
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await copyShareUrl();
+                  setShareCopied(ok);
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-[#243B61] bg-[#13233F] px-2.5 py-1 text-xs font-semibold text-[#D4AF37] hover:border-[#D4AF37] shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                {shareCopied ? (language === 'ur' ? 'کاپی ہو گیا' : 'Copied') : (language === 'ur' ? 'کاپی' : 'Copy')}
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <a
+                href={whatsappShareHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#25D366] px-4 py-2.5 text-sm font-bold text-[#0A1628] hover:opacity-90 transition-opacity min-h-[44px]"
+              >
+                <MessageCircle className="w-4 h-4 shrink-0" />
+                {language === 'ur' ? 'واٹس ایپ پر شیئر کریں' : 'Share on WhatsApp'}
+              </a>
+              <button
+                type="button"
+                onClick={() => setShareModalOpen(false)}
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-4 py-2 text-xs font-semibold text-slate-200 hover:border-[#D4AF37] min-h-[40px]"
+              >
+                {t.close}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
