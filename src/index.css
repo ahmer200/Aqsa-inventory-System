@@ -1,0 +1,284 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', system-ui, sans-serif;
+    --font-body: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-urdu: 'Noto Sans Arabic', 'Tahoma', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --font-serif-invoice: 'Libre Baskerville', Georgia, 'Times New Roman', serif;
+  }
+
+  body {
+    font-family: var(--font-body);
+    background-color: #0A1628;
+    color: #F1F5F9;
+    transition: background-color 0.2s ease, color 0.2s ease;
+  }
+
+  html[data-theme="light"] body {
+    background-color: #F1F5F9;
+    color: #0F172A;
+  }
+
+  html[lang="ur"] body,
+  html[lang="ur"] h1,
+  html[lang="ur"] h2,
+  html[lang="ur"] h3,
+  html[lang="ur"] button,
+  html[lang="ur"] input,
+  html[lang="ur"] select,
+  html[lang="ur"] textarea {
+    font-family: var(--font-urdu);
+  }
+
+  html[lang="ur"] .font-mono-num {
+    font-family: var(--font-mono);
+    direction: ltr;
+    unicode-bidi: embed;
+    display: inline-block;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  .font-mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .font-invoice-serif {
+    font-family: var(--font-serif-invoice);
+  }
+
+  input,
+  textarea,
+  [contenteditable="true"] {
+    user-select: text;
+    -webkit-user-select: text;
+    -webkit-touch-callout: default;
+    touch-action: manipulation;
+  }
+}
+
+/* =====================================================================
+   Global Light Mode Theme Mapping (switches EVERY screen cleanly)
+   ===================================================================== */
+html[data-theme="light"] .bg-\[\#0A1628\] {
+  background-color: #F1F5F9;
+}
+html[data-theme="light"] .bg-\[\#0A1628\]\/95 {
+  background-color: rgba(255, 255, 255, 0.96);
+}
+html[data-theme="light"] .bg-\[\#0a1628\] {
+  background-color: #F1F5F9;
+}
+html[data-theme="light"] .bg-\[\#13233F\] {
+  background-color: #FFFFFF;
+}
+html[data-theme="light"] .bg-\[\#13233F\]\/50 {
+  background-color: #F8FAFC;
+}
+html[data-theme="light"] .bg-\[\#13233F\]\/60 {
+  background-color: #F8FAFC;
+}
+html[data-theme="light"] .border-\[\#243B61\] {
+  border-color: #CBD5E1;
+}
+html[data-theme="light"] .border-\[\#243B61\]\/70 {
+  border-color: #E2E8F0;
+}
+html[data-theme="light"] .border-\[\#243B61\]\/60 {
+  border-color: #E2E8F0;
+}
+html[data-theme="light"] .hover\:bg-\[\#13233F\]:hover {
+  background-color: #E2E8F0;
+}
+html[data-theme="light"] .hover\:bg-\[\#0A1628\]:hover {
+  background-color: #E2E8F0;
+}
+
+/* Typography in Light Mode */
+html[data-theme="light"] .text-white {
+  color: #0F172A;
+}
+html[data-theme="light"] .text-slate-100 {
+  color: #0F172A;
+}
+html[data-theme="light"] .text-slate-200 {
+  color: #1E293B;
+}
+html[data-theme="light"] .text-slate-300 {
+  color: #334155;
+}
+html[data-theme="light"] .text-slate-400 {
+  color: #475569;
+}
+html[data-theme="light"] .text-slate-500 {
+  color: #64748B;
+}
+html[data-theme="light"] .placeholder-slate-500::placeholder {
+  color: #64748B;
+}
+html[data-theme="light"] .text-\[\#F5E6B3\] {
+  color: #78350F;
+}
+html[data-theme="light"] .text-\[\#D4AF37\] {
+  color: #92660A;
+}
+html[data-theme="light"] .bg-\[\#D4AF37\] {
+  background-color: #D4AF37;
+  color: #0A1628;
+}
+html[data-theme="light"] .bg-\[\#D4AF37\] .text-\[\#0A1628\],
+html[data-theme="light"] button.bg-\[\#D4AF37\],
+html[data-theme="light"] .text-\[\#0A1628\] {
+  color: #0A1628;
+}
+html[data-theme="light"] .bg-\[\#D4AF37\]\/15 {
+  background-color: rgba(212, 175, 55, 0.16);
+}
+html[data-theme="light"] .bg-\[\#D4AF37\]\/10 {
+  background-color: rgba(212, 175, 55, 0.12);
+}
+
+/* Status tinted cards in Light Mode */
+html[data-theme="light"] .bg-red-950\/50,
+html[data-theme="light"] .bg-red-950\/35,
+html[data-theme="light"] .bg-red-950\/30,
+html[data-theme="light"] .bg-red-950\/60 {
+  background-color: #FEF2F2;
+}
+html[data-theme="light"] .text-red-100,
+html[data-theme="light"] .text-red-200,
+html[data-theme="light"] .text-red-300 {
+  color: #991B1B;
+}
+html[data-theme="light"] .text-red-200\/80 {
+  color: #B91C1C;
+}
+
+html[data-theme="light"] .bg-amber-950\/35,
+html[data-theme="light"] .bg-amber-950\/55,
+html[data-theme="light"] .bg-amber-950\/50 {
+  background-color: #FFFBEB;
+}
+html[data-theme="light"] .text-amber-100,
+html[data-theme="light"] .text-amber-200,
+html[data-theme="light"] .text-amber-300 {
+  color: #92400E;
+}
+html[data-theme="light"] .text-amber-200\/80 {
+  color: #B45309;
+}
+
+html[data-theme="light"] .bg-emerald-950\/35,
+html[data-theme="light"] .bg-emerald-950\/55,
+html[data-theme="light"] .bg-emerald-950\/50 {
+  background-color: #ECFDF5;
+}
+html[data-theme="light"] .text-emerald-100,
+html[data-theme="light"] .text-emerald-200,
+html[data-theme="light"] .text-emerald-300 {
+  color: #065F46;
+}
+html[data-theme="light"] .text-emerald-200\/80 {
+  color: #047857;
+}
+
+html[data-theme="light"] .bg-sky-950\/35,
+html[data-theme="light"] .bg-sky-950\/50,
+html[data-theme="light"] .bg-sky-950\/40 {
+  background-color: #F0F9FF;
+}
+html[data-theme="light"] .text-sky-100,
+html[data-theme="light"] .text-sky-200,
+html[data-theme="light"] .text-sky-300 {
+  color: #075985;
+}
+html[data-theme="light"] .text-sky-200\/80 {
+  color: #0369A1;
+}
+
+/* Form inputs & selects stay crisp white in Light Mode */
+html[data-theme="light"] input,
+html[data-theme="light"] select,
+html[data-theme="light"] textarea {
+  background-color: #FFFFFF;
+  color: #0F172A;
+  border-color: #CBD5E1;
+}
+
+html[data-theme="light"] input::placeholder,
+html[data-theme="light"] textarea::placeholder {
+  color: #64748B;
+}
+
+/* Sidebar & mobile drawer border adjustments for RTL */
+html[dir="rtl"] aside {
+  left: auto;
+  right: 0;
+  border-right-width: 0;
+  border-left-width: 1px;
+}
+@media (min-width: 768px) {
+  html[dir="rtl"] .md\:pl-64 {
+    padding-left: 0;
+    padding-right: 16rem;
+  }
+}
+
+html[data-theme="light"] .bg-black\/75,
+html[data-theme="light"] .bg-black\/70,
+html[data-theme="light"] .bg-black\/80 {
+  background-color: rgba(15, 23, 42, 0.55);
+}
+
+/* Ensure post-login splash dark navy brand screen remains readable */
+html[data-theme="light"] .keep-dark-surface {
+  background-color: #0A1628;
+  color: #F1F5F9;
+}
+
+.abms-font-small {
+  font-size: 13px;
+}
+
+.abms-font-medium {
+  font-size: 15px;
+}
+
+.abms-font-large {
+  font-size: 17px;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .abms-print-surface {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+}

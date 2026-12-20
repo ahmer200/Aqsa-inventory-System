@@ -1,0 +1,235 @@
+{
+  "entities": {
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "Gemstone inventory SKU record for N.A GEM'S.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 100 },
+        "subCategory": { "type": "string", "maxLength": 100 },
+        "colour": { "type": "string", "maxLength": 80 },
+        "size": { "type": "string", "maxLength": 80 },
+        "shape": { "type": "string", "maxLength": 80 },
+        "oneTp": { "type": "string", "maxLength": 80 },
+        "unit": { "type": "string", "maxLength": 40 },
+        "batch": { "type": "string", "maxLength": 80 },
+        "centRmb": { "type": "number" },
+        "freight": { "type": "number" },
+        "freightMode": { "type": "string", "enum": ["By Sea", "By Air"] },
+        "inHand": { "type": "number" },
+        "salePricePkr": { "type": "number" },
+        "supplier": { "type": "string", "maxLength": 120 },
+        "remarks": { "type": "string", "maxLength": 500 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "sku", "name", "inHand", "salePricePkr", "ownerUid"]
+    },
+    "SaleInvoice": {
+      "title": "SaleInvoice",
+      "description": "Sales invoice record (NA-xxxx) with items, courier, and payment details.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceNo": { "type": "string", "maxLength": 40 },
+        "date": { "type": "string", "maxLength": 20 },
+        "customerName": { "type": "string", "maxLength": 160 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "billingAddress": { "type": "string", "maxLength": 500 },
+        "city": { "type": "string", "maxLength": 100 },
+        "shippingAddress": { "type": "string", "maxLength": 500 },
+        "consignmentNo": { "type": "string", "maxLength": 80 },
+        "expectedDelivery": { "type": "string", "maxLength": 40 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "courierCharges": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["Cash", "Bank", "JazzCash", "EasyPaisa"] },
+        "dispatched": { "type": "boolean" },
+        "returned": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 160 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "invoiceNo", "date", "customerName", "grandTotal", "paidAmount", "paymentMethod", "ownerUid"]
+    },
+    "PurchaseRecord": {
+      "title": "PurchaseRecord",
+      "description": "Gemstone purchase entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 20 },
+        "sku": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 200 },
+        "qty": { "type": "number" },
+        "centRmb": { "type": "number" },
+        "freight": { "type": "number" },
+        "rmbRate": { "type": "number" },
+        "costPkr": { "type": "number" },
+        "totalCostPkr": { "type": "number" },
+        "supplier": { "type": "string", "maxLength": 120 },
+        "paidAmount": { "type": "number" },
+        "ownerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "date", "sku", "qty", "totalCostPkr", "ownerUid"]
+    },
+    "ShipmentRecord": {
+      "title": "ShipmentRecord",
+      "description": "Sea or Air freight shipment record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 20 },
+        "mode": { "type": "string", "enum": ["By Sea", "By Air"] },
+        "box": { "type": "number" },
+        "weight": { "type": "number" },
+        "days": { "type": "number" },
+        "detail": { "type": "string", "maxLength": 300 },
+        "supplier": { "type": "string", "maxLength": 120 },
+        "rate": { "type": "number" },
+        "amount": { "type": "number" },
+        "paid": { "type": "number" },
+        "ownerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "date", "mode", "amount", "paid", "ownerUid"]
+    },
+    "PartyRecord": {
+      "title": "PartyRecord",
+      "description": "Vendor or Customer ledger party record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["vendor", "customer"] },
+        "name": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "city": { "type": "string", "maxLength": 100 },
+        "billingAddress": { "type": "string", "maxLength": 500 },
+        "email": { "type": "string", "maxLength": 160 },
+        "ntnCnic": { "type": "string", "maxLength": 60 },
+        "openingBalance": { "type": "number" },
+        "ownerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "type", "name", "ownerUid"]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "Extra expense or carry entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["expense", "carry"] },
+        "date": { "type": "string", "maxLength": 20 },
+        "detail": { "type": "string", "maxLength": 300 },
+        "amount": { "type": "number" },
+        "paidBy": { "type": "string", "maxLength": 100 },
+        "ownerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "kind", "date", "detail", "amount", "ownerUid"]
+    },
+    "TaskItem": {
+      "title": "TaskItem",
+      "description": "Dashboard IMPORTANT KAAM task item.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 240 },
+        "done": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "ownerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "title", "done", "ownerUid"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "ABMS Group Chat message.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "maxLength": 120 },
+        "senderEmail": { "type": "string", "maxLength": 160 },
+        "text": { "type": "string", "maxLength": 2000 },
+        "attachmentType": { "type": "string", "maxLength": 40 },
+        "attachmentLabel": { "type": "string", "maxLength": 200 },
+        "timestamp": { "type": "string", "maxLength": 40 },
+        "ownerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "senderName", "text", "timestamp", "ownerUid"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Audit log entry for login, sale, purchase, delete, backup, excel, online actions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "time": { "type": "string", "maxLength": 40 },
+        "user": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "maxLength": 500 },
+        "ownerUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "time", "user", "action", "ownerUid"]
+    },
+    "WorkspaceState": {
+      "title": "WorkspaceState",
+      "description": "Core business workspace state document synced for N.A GEM'S.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerEmail": { "type": "string", "maxLength": 160 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "companyName": { "type": "string", "maxLength": 160 },
+        "rmbRate": { "type": "number" },
+        "lowStockLimit": { "type": "number" },
+        "onlineActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "ownerEmail", "ownerUid", "companyName", "rmbRate", "lowStockLimit", "onlineActive"]
+    }
+  },
+  "firestore": {
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/WorkspaceState" },
+      "description": "Workspace configuration for N.A GEM'S."
+    },
+    "/workspaces/{workspaceId}/inventory/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "Inventory items under workspace."
+    },
+    "/workspaces/{workspaceId}/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/SaleInvoice" },
+      "description": "Sale invoices under workspace."
+    },
+    "/workspaces/{workspaceId}/purchases/{purchaseId}": {
+      "schema": { "$ref": "#/entities/PurchaseRecord" },
+      "description": "Purchase records under workspace."
+    },
+    "/workspaces/{workspaceId}/shipments/{shipmentId}": {
+      "schema": { "$ref": "#/entities/ShipmentRecord" },
+      "description": "Shipment records under workspace."
+    },
+    "/workspaces/{workspaceId}/parties/{partyId}": {
+      "schema": { "$ref": "#/entities/PartyRecord" },
+      "description": "Vendors and Customers under workspace."
+    },
+    "/workspaces/{workspaceId}/ledgerEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/LedgerEntry" },
+      "description": "Extra expenses and carry entries."
+    },
+    "/workspaces/{workspaceId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TaskItem" },
+      "description": "Dashboard IMPORTANT KAAM tasks."
+    },
+    "/workspaces/{workspaceId}/chatMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "ABMS Group Chat messages."
+    },
+    "/workspaces/{workspaceId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable audit log trail."
+    }
+  }
+}

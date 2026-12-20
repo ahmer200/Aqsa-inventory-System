@@ -1,0 +1,6 @@
+{
+  "name": "ABMS - Paid Version",
+  "description": "Complete Gemstone Business Management System for N.A GEM'S — Sales, Invoices with QR, Inventory, Purchase, Shipments, 13 Reports, Daily Closing, and Live Excel Export.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

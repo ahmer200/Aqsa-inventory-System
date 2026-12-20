@@ -1,0 +1,604 @@
+import React, { useMemo, useState } from 'react';
+import { MessageCircle, Pencil, Plus, Printer, Search, Trash2, X } from 'lucide-react';
+import type { ABMSDatabase, PartyRecord, UserAccount } from '../types/abms';
+import { computePartyBalance, formatPKR } from '../utils/calculations';
+import { translatePaymentMethod, useUI } from '../utils/i18n';
+
+interface PartyLedgerScreenProps {
+  mode: 'vendor' | 'customer';
+  db: ABMSDatabase;
+  currentUser: UserAccount;
+  onAddParty: (party: PartyRecord) => void;
+  onUpdateParty: (party: PartyRecord) => void;
+  onDeleteParty: (id: string) => void;
+}
+
+export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
+  mode,
+  db,
+  currentUser,
+  onAddParty,
+  onUpdateParty,
+  onDeleteParty,
+}) => {
+  const { language, t } = useUI();
+  const [search, setSearch] = useState('');
+  const [editingPartyId, setEditingPartyId] = useState<string | null>(null);
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [city, setCity] = useState('');
+  const [openingBalance, setOpeningBalance] = useState('0');
+  const [billingAddress, setBillingAddress] = useState('');
+  const [email, setEmail] = useState('');
+  const [ntnCnic, setNtnCnic] = useState('');
+  const [ledgerParty, setLedgerParty] = useState<PartyRecord | null>(null);
+  const [pendingDeleteParty, setPendingDeleteParty] = useState<PartyRecord | null>(null);
+
+  const canEdit = currentUser.role === 'Owner' || currentUser.permissions.canEdit;
+  const canDelete = currentUser.role === 'Owner' || currentUser.permissions.canDelete;
+  const isCustomer = mode === 'customer';
+  const title = isCustomer ? t.customersTitle : t.vendorsTitle;
+
+  const list = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return db.parties
+      .filter((p) => p.type === mode)
+      .filter((p) =>
+        !q
+          ? true
+          : [p.name, p.phone, p.city, p.billingAddress || '', p.email || '', p.ntnCnic || '']
+              .join(' ')
+              .toLowerCase()
+              .includes(q),
+      );
+  }, [db.parties, mode, search]);
+
+  const resetForm = () => {
+    setEditingPartyId(null);
+    setName('');
+    setPhone('');
+    setCity('');
+    setOpeningBalance('0');
+    setBillingAddress('');
+    setEmail('');
+    setNtnCnic('');
+  };
+
+  const handleStartEdit = (party: PartyRecord) => {
+    setEditingPartyId(party.id);
+    setName(party.name);
+    setPhone(party.phone || '');
+    setCity(party.city || '');
+    setOpeningBalance(String(party.openingBalance ?? 0));
+    setBillingAddress(party.billingAddress || '');
+    setEmail(party.email || '');
+    setNtnCnic(party.ntnCnic || '');
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+
+    const payload: PartyRecord = {
+      id: editingPartyId || `${mode}_${Date.now()}`,
+      type: mode,
+      name: name.trim(),
+      phone: phone.trim(),
+      city: city.trim(),
+      openingBalance: Number(openingBalance) || 0,
+      ...(isCustomer
+        ? {
+            billingAddress: billingAddress.trim(),
+            email: email.trim(),
+            ntnCnic: ntnCnic.trim(),
+          }
+        : {}),
+    };
+
+    if (editingPartyId) {
+      onUpdateParty(payload);
+    } else {
+      onAddParty(payload);
+    }
+    resetForm();
+  };
+
+  const handleWhatsAppLedger = (party: PartyRecord) => {
+    const bal = computePartyBalance(
+      party,
+      db.sales,
+      db.purchases,
+      db.saleReturns || [],
+      db.vendorPayments || [],
+      db.customerReceivings || [],
+    );
+    const lines = [
+      `*N.A GEM'S — ${mode === 'vendor' ? 'Vendor' : 'Customer'} Ledger*`,
+      `Name: ${party.name}`,
+      `City: ${party.city || '—'} | Phone: ${party.phone || '—'}`,
+      ...(party.billingAddress ? [`Billing Address: ${party.billingAddress}`] : []),
+      ...(party.ntnCnic ? [`NTN/CNIC: ${party.ntnCnic}`] : []),
+      `Opening Balance: ${formatPKR(party.openingBalance)}`,
+      `Total Billed: ${formatPKR(bal.totalBilled)}`,
+      ...(mode === 'customer' && bal.totalReturned > 0
+        ? [`Sale Returns Credit: -${formatPKR(bal.totalReturned)}`]
+        : []),
+      `Total Paid: ${formatPKR(bal.totalPaid)}`,
+      `*Closing Balance: ${formatPKR(bal.balance)}*`,
+    ];
+    const anchor = document.createElement('a');
+    anchor.href = `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+    anchor.click();
+  };
+
+  return (
+    <div className="space-y-6">
+      <form
+        onSubmit={handleSubmit}
+        className="no-print rounded-xl border border-[#243B61] bg-[#13233F] p-5 space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg font-bold text-white">
+            {editingPartyId
+              ? isCustomer ? t.editCustomer : t.editVendor
+              : isCustomer ? t.addCustomer : t.addVendor}
+          </h2>
+          {editingPartyId && (
+            <button
+              type="button"
+              onClick={resetForm}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-[#D4AF37] whitespace-nowrap shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+              {t.cancelEdit}
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <div>
+            <label htmlFor="party-name" className="block text-xs text-slate-300 mb-1">
+              {isCustomer ? t.customer : t.vendor} {t.nameLabel} *
+            </label>
+            <input
+              id="party-name"
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={`${isCustomer ? t.customer : t.vendor} ${t.nameLabel} *`}
+              className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+              required
+            />
+          </div>
+          <div>
+            <label htmlFor="party-phone" className="block text-xs text-slate-300 mb-1">
+              {t.phoneLabel}
+            </label>
+            <input
+              id="party-phone"
+              type="text"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder={t.phoneLabel}
+              className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+            />
+          </div>
+          <div>
+            <label htmlFor="party-city" className="block text-xs text-slate-300 mb-1">
+              {t.city}
+            </label>
+            <input
+              id="party-city"
+              type="text"
+              value={city}
+              onChange={(e) => setCity(e.target.value)}
+              placeholder={t.city}
+              className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+            />
+          </div>
+          <div>
+            <label htmlFor="party-opening" className="block text-xs text-slate-300 mb-1">
+              {t.openingBalance}
+            </label>
+            <input
+              id="party-opening"
+              type="number"
+              value={openingBalance}
+              onChange={(e) => setOpeningBalance(e.target.value)}
+              placeholder={t.openingBalance}
+              className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
+            />
+          </div>
+        </div>
+
+        {isCustomer && (
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div className="sm:col-span-2">
+              <label htmlFor="customer-billing-address" className="block text-xs text-slate-300 mb-1">
+                {t.billingAddress}
+              </label>
+              <textarea
+                id="customer-billing-address"
+                rows={3}
+                value={billingAddress}
+                onChange={(e) => setBillingAddress(e.target.value)}
+                placeholder={t.billingAddress}
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-[#D4AF37] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label htmlFor="customer-email" className="block text-xs text-slate-300 mb-1">
+                {t.email} ({t.optional})
+              </label>
+              <input
+                id="customer-email"
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="customer@example.com"
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+              />
+            </div>
+            <div>
+              <label htmlFor="customer-ntn" className="block text-xs text-slate-300 mb-1">
+                {t.ntnGst} ({t.optional})
+              </label>
+              <input
+                id="customer-ntn"
+                type="text"
+                value={ntnCnic}
+                onChange={(e) => setNtnCnic(e.target.value)}
+                placeholder={t.ntnGst}
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+              />
+            </div>
+          </div>
+        )}
+
+        <button
+          type="submit"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-4 py-2.5 text-xs font-bold text-[#0A1628] min-h-[42px] whitespace-nowrap shrink-0"
+        >
+          <Plus className="w-4 h-4" />
+          {editingPartyId
+            ? t.saveChangesBtn
+            : isCustomer ? t.addCustomer : t.addVendor}
+        </button>
+      </form>
+
+      <div className="no-print rounded-xl border border-[#243B61] bg-[#13233F] p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <h3 className="text-base font-bold text-white">{title} ({list.length})</h3>
+          <div className="relative w-full sm:w-72">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              aria-label={`Search ${title}`}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={`${t.search}...`}
+              className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] pl-9 pr-3 py-2 text-sm text-white min-h-[40px]"
+            />
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs text-left border-collapse min-w-[820px]">
+            <thead>
+              <tr className="border-b border-[#243B61] bg-[#0A1628] text-[#D4AF37]">
+                <th className="py-2.5 px-3">{t.nameLabel}</th>
+                <th className="py-2.5 px-3">{t.phoneLabel}</th>
+                <th className="py-2.5 px-3">{t.city}</th>
+                {isCustomer && <th className="py-2.5 px-3">{t.billingAddress}</th>}
+                <th className="py-2.5 px-3 text-right">{t.billed}</th>
+                {isCustomer && <th className="py-2.5 px-3 text-right">{t.returnsCol}</th>}
+                <th className="py-2.5 px-3 text-right">{t.paid}</th>
+                <th className="py-2.5 px-3 text-right">{t.balance}</th>
+                <th className="py-2.5 px-3">{t.actions}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.map((p) => {
+                const bal = computePartyBalance(
+                  p,
+                  db.sales,
+                  db.purchases,
+                  db.saleReturns || [],
+                  db.vendorPayments || [],
+                  db.customerReceivings || [],
+                );
+                return (
+                  <tr key={p.id} className="border-b border-[#243B61]/70 align-top">
+                    <td className="py-2.5 px-3 font-semibold text-white">{p.name}</td>
+                    <td className="py-2.5 px-3 font-mono-num">{p.phone || '—'}</td>
+                    <td className="py-2.5 px-3">{p.city || '—'}</td>
+                    {isCustomer && (
+                      <td className="py-2.5 px-3 max-w-[260px]">
+                        <p className="text-slate-200 whitespace-pre-line">
+                          {p.billingAddress || '—'}
+                        </p>
+                        {(p.email || p.ntnCnic) && (
+                          <p className="mt-1 text-[11px] text-slate-400">
+                            {p.email ? `${p.email}` : ''}
+                            {p.email && p.ntnCnic ? ' · ' : ''}
+                            {p.ntnCnic ? `NTN/CNIC: ${p.ntnCnic}` : ''}
+                          </p>
+                        )}
+                      </td>
+                    )}
+                    <td className="py-2.5 px-3 text-right font-mono-num">{formatPKR(bal.totalBilled)}</td>
+                    {isCustomer && (
+                      <td className="py-2.5 px-3 text-right font-mono-num text-sky-300">
+                        {bal.totalReturned > 0 ? `-${formatPKR(bal.totalReturned)}` : '—'}
+                      </td>
+                    )}
+                    <td className="py-2.5 px-3 text-right font-mono-num">{formatPKR(bal.totalPaid)}</td>
+                    <td
+                      className={`py-2.5 px-3 text-right font-mono-num font-bold ${
+                        bal.balance > 0 ? 'text-red-300' : 'text-emerald-300'
+                      }`}
+                    >
+                      {formatPKR(bal.balance)}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {canEdit && (
+                          <button
+                            type="button"
+                            aria-label={`Edit ${p.name}`}
+                            onClick={() => handleStartEdit(p)}
+                            className="inline-flex items-center gap-1 rounded border border-[#243B61] bg-[#0A1628] px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:border-[#D4AF37] whitespace-nowrap shrink-0"
+                          >
+                            <Pencil className="w-3.5 h-3.5 text-[#D4AF37]" />
+                            {t.edit}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setLedgerParty(p)}
+                          className="inline-flex items-center gap-1 rounded bg-[#D4AF37] px-2.5 py-1.5 text-[11px] font-bold text-[#0A1628] whitespace-nowrap shrink-0"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          {t.printPdf}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleWhatsAppLedger(p)}
+                          className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-950/50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-200 whitespace-nowrap shrink-0"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          {t.whatsapp}
+                        </button>
+                        {canDelete && (
+                          <button
+                            type="button"
+                            aria-label={`${t.delete} ${p.name}`}
+                            onClick={() => setPendingDeleteParty(p)}
+                            className="p-1.5 rounded border border-red-500/40 text-red-300"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Printable Ledger Modal */}
+      {ledgerParty && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-black/80 p-4 overflow-y-auto flex items-start justify-center"
+        >
+          <div className="w-full max-w-2xl">
+            <div className="no-print mb-3 flex justify-between items-center rounded-xl border border-[#243B61] bg-[#13233F] px-4 py-3">
+              <span className="text-xs font-semibold text-[#D4AF37]">
+                {t.completeLedger} · {ledgerParty.name}
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="rounded-lg bg-[#D4AF37] px-3 py-1.5 text-xs font-bold text-[#0A1628]"
+                >
+                  {t.printPdf}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLedgerParty(null)}
+                  className="rounded-lg border border-[#243B61] px-3 py-1.5 text-xs text-slate-200"
+                >
+                  {t.close}
+                </button>
+              </div>
+            </div>
+            <div className="abms-print-surface bg-white text-black rounded-lg p-6">
+              <h2 className="text-xl font-bold">{db.settings.companyName} — {t.completeLedger}</h2>
+              <p className="text-xs text-neutral-700 mt-1">
+                {mode === 'vendor' ? t.vendor : t.customer}: <strong>{ledgerParty.name}</strong> ·{' '}
+                {ledgerParty.city} · {ledgerParty.phone}
+              </p>
+              {ledgerParty.billingAddress && (
+                <p className="text-xs text-neutral-700 mt-0.5 whitespace-pre-line">
+                  {t.billingAddress}: {ledgerParty.billingAddress}
+                </p>
+              )}
+              {(ledgerParty.email || ledgerParty.ntnCnic) && (
+                <p className="text-xs text-neutral-700 mt-0.5">
+                  {ledgerParty.email ? `${t.email}: ${ledgerParty.email} ` : ''}
+                  {ledgerParty.ntnCnic ? `· ${t.ntnGst}: ${ledgerParty.ntnCnic}` : ''}
+                </p>
+              )}
+              <table className="w-full text-xs border-collapse mt-4">
+                <thead>
+                  <tr className="border-y border-black bg-neutral-100 text-left">
+                    <th className="py-2 px-2">{t.date}</th>
+                    <th className="py-2 px-2">{t.ref}</th>
+                    <th className="py-2 px-2 text-right">{t.amount}</th>
+                    <th className="py-2 px-2 text-right">{t.paid}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {mode === 'customer' ? (
+                    <>
+                      {db.sales
+                        .filter((s) => {
+                          const matchesParty =
+                            s.customerName.trim().toLowerCase() ===
+                            ledgerParty.name.trim().toLowerCase();
+                          if (!matchesParty) return false;
+                          const hasReturn = (db.saleReturns || []).some(
+                            (sr) =>
+                              sr.originalInvoiceId === s.id ||
+                              sr.originalInvoiceNo.toLowerCase() === s.invoiceNo.toLowerCase(),
+                          );
+                          return !s.returned || hasReturn;
+                        })
+                        .map((s) => (
+                          <tr key={s.id} className="border-b border-neutral-300">
+                            <td className="py-2 px-2">{s.date}</td>
+                            <td className="py-2 px-2">{s.invoiceNo}</td>
+                            <td className="py-2 px-2 text-right">{formatPKR(s.grandTotal)}</td>
+                            <td className="py-2 px-2 text-right">{formatPKR(s.paidAmount)}</td>
+                          </tr>
+                        ))}
+                      {(db.saleReturns || [])
+                        .filter(
+                          (sr) =>
+                            sr.customerName.trim().toLowerCase() ===
+                            ledgerParty.name.trim().toLowerCase(),
+                        )
+                        .map((sr) => (
+                          <tr key={sr.id} className="border-b border-neutral-300 bg-neutral-50">
+                            <td className="py-2 px-2">{sr.date}</td>
+                            <td className="py-2 px-2 font-semibold">
+                              {sr.returnNo} (Sale Return · Ref {sr.originalInvoiceNo})
+                            </td>
+                            <td className="py-2 px-2 text-right font-semibold">
+                              -{formatPKR(sr.totalReturnAmount)}
+                            </td>
+                            <td className="py-2 px-2 text-right">—</td>
+                          </tr>
+                        ))}
+                      {(db.customerReceivings || [])
+                        .filter(
+                          (cr) =>
+                            cr.customerId === ledgerParty.id ||
+                            cr.customerName.trim().toLowerCase() ===
+                              ledgerParty.name.trim().toLowerCase(),
+                        )
+                        .map((cr) => (
+                          <tr key={cr.id} className="border-b border-neutral-300 bg-emerald-50/60">
+                            <td className="py-2 px-2">{cr.date}</td>
+                            <td className="py-2 px-2">
+                              {t.customerReceiving} ({translatePaymentMethod(cr.method, language)}){cr.note ? ` · ${cr.note}` : ''}
+                              {cr.isAdvance ? ` [${t.advanceBadge}]` : ''}
+                            </td>
+                            <td className="py-2 px-2 text-right">—</td>
+                            <td className="py-2 px-2 text-right font-semibold">
+                              {formatPKR(cr.amount)}
+                            </td>
+                          </tr>
+                        ))}
+                    </>
+                  ) : (
+                    <>
+                      {db.purchases
+                        .filter(
+                          (p) =>
+                            p.supplier.trim().toLowerCase() ===
+                            ledgerParty.name.trim().toLowerCase(),
+                        )
+                        .map((p) => (
+                          <tr key={p.id} className="border-b border-neutral-300">
+                            <td className="py-2 px-2">{p.date}</td>
+                            <td className="py-2 px-2">{p.sku} · {p.name}</td>
+                            <td className="py-2 px-2 text-right">{formatPKR(p.totalCostPkr)}</td>
+                            <td className="py-2 px-2 text-right">{formatPKR(p.paidAmount)}</td>
+                          </tr>
+                        ))}
+                      {(db.vendorPayments || [])
+                        .filter(
+                          (vp) =>
+                            vp.vendorId === ledgerParty.id ||
+                            vp.vendorName.trim().toLowerCase() ===
+                              ledgerParty.name.trim().toLowerCase(),
+                        )
+                        .map((vp) => (
+                          <tr key={vp.id} className="border-b border-neutral-300 bg-amber-50/60">
+                            <td className="py-2 px-2">{vp.date}</td>
+                            <td className="py-2 px-2">
+                              {t.vendorPayment} ({translatePaymentMethod(vp.method, language)}){vp.note ? ` · ${vp.note}` : ''}
+                              {vp.isAdvance ? ` [${t.advanceBadge}]` : ''}
+                            </td>
+                            <td className="py-2 px-2 text-right">—</td>
+                            <td className="py-2 px-2 text-right font-semibold">
+                              {formatPKR(vp.amount)}
+                            </td>
+                          </tr>
+                        ))}
+                    </>
+                  )}
+                </tbody>
+              </table>
+              <div className="mt-4 text-right text-sm font-bold">
+                {t.closingBalance}:{' '}
+                {formatPKR(
+                  computePartyBalance(
+                    ledgerParty,
+                    db.sales,
+                    db.purchases,
+                    db.saleReturns || [],
+                    db.vendorPayments || [],
+                    db.customerReceivings || [],
+                  ).balance,
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Inline Delete Confirmation Modal */}
+      {pendingDeleteParty && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+        >
+          <div className="w-full max-w-sm rounded-xl border border-red-500/40 bg-[#13233F] p-5 space-y-4">
+            <h3 className="text-base font-bold text-red-300">{t.confirmPartyDelete}</h3>
+            <p className="text-xs text-slate-200">{pendingDeleteParty.name}</p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteParty(null)}
+                className="rounded-lg border border-[#243B61] bg-[#0A1628] px-4 py-2 text-xs font-semibold text-slate-200"
+              >
+                {t.cancel}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteParty(pendingDeleteParty.id);
+                  setPendingDeleteParty(null);
+                }}
+                className="rounded-lg bg-red-600 px-4 py-2 text-xs font-bold text-white"
+              >
+                {t.delete}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

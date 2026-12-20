@@ -1,0 +1,465 @@
+export type ScreenId =
+  | 'dashboard'
+  | 'sale'
+  | 'sale_return'
+  | 'purchase'
+  | 'inventory'
+  | 'shipments'
+  | 'reports'
+  | 'daily_closing'
+  | 'vendor'
+  | 'customer'
+  | 'chat'
+  | 'settings'
+  | 'online'
+  | 'news_rates'
+  | 'rozana_entry';
+
+export type RozanaTabId =
+  | 'cash_sale'
+  | 'customer_receiving'
+  | 'vendor_payment'
+  | 'expense'
+  | 'aaj_ka_hisab';
+
+export type ThemeMode = 'light' | 'dark';
+
+export type ReportId =
+  | 1
+  | 2
+  | 3
+  | 4
+  | 5
+  | 6
+  | 7
+  | 8
+  | 9
+  | 10
+  | 11
+  | 12
+  | 13;
+
+export type FontSizeOption = 'small' | 'medium' | 'large';
+export type LanguageOption = 'en' | 'ur';
+export type PaymentMethod = 'Cash' | 'Bank' | 'JazzCash' | 'EasyPaisa';
+export type FreightMode = 'By Sea' | 'By Air';
+export type OnlinePlatformId = 'daraz' | 'ebay' | 'shopify' | 'yuplify' | 'alibaba';
+export type OnlineOrderStatus = 'Pending' | 'Packed' | 'Shipped' | 'Delivered' | 'Cancelled';
+
+export interface StaffPermissions {
+  canEdit: boolean;
+  canDelete: boolean;
+  canChat: boolean;
+  canDispatch: boolean;
+  canCreateSaleReturn: boolean;
+}
+
+export interface UserAccount {
+  id: string;
+  name: string;
+  email: string;
+  role: 'Owner' | 'Staff';
+  passwordHash?: string;
+  passwordSalt?: string;
+  allowedScreens: ScreenId[];
+  allowedReports: ReportId[];
+  permissions: StaffPermissions;
+  locked?: boolean;
+  active: boolean;
+}
+
+export interface InventoryItem {
+  id: string;
+  sku: string;
+  name: string;
+  category: string;
+  subCategory: string;
+  colour: string;
+  size: string;
+  shape: string;
+  oneTp: string;
+  unit: string;
+  batch: string;
+  centRmb: number;
+  freight: number;
+  freightMode: FreightMode;
+  inHand: number;
+  salePricePkr: number;
+  supplier: string;
+  remarks: string;
+  updatedAt: string;
+}
+
+export interface SaleLineItem {
+  itemId: string;
+  sku: string;
+  detail: string;
+  qty: number;
+  unit: string;
+  basePricePkr: number;
+  ratePkr: number;
+  amountPkr: number;
+  costPkrAtSale: number;
+}
+
+export interface SaleInvoice {
+  id: string;
+  invoiceNo: string;
+  date: string; // DD.MM.YYYY
+  customerName: string;
+  customerPhone?: string;
+  billingAddress?: string;
+  city: string;
+  shippingAddress: string;
+  consignmentNo: string;
+  expectedDelivery: string;
+  items: SaleLineItem[];
+  subtotal: number;
+  courierCharges: number;
+  grandTotal: number;
+  paidAmount: number;
+  paymentMethod: PaymentMethod;
+  dispatched: boolean;
+  stockDeducted?: boolean; // true once inventory has been deducted for this invoice
+  dispatchedBy?: string;
+  dispatchedByEmail?: string;
+  dispatchedAt?: string; // DD.MM.YYYY HH:MM PKT
+  returned: boolean;
+  createdBy: string;
+  updatedAt: string;
+}
+
+export interface SaleReturnLineItem {
+  itemId: string;
+  sku: string;
+  detail: string;
+  qtySold: number;
+  qtyReturned: number;
+  unit: string;
+  ratePkr: number;
+  amountPkr: number;
+}
+
+export interface SaleReturnInvoice {
+  id: string;
+  returnNo: string; // e.g. SR-1001
+  originalInvoiceId: string;
+  originalInvoiceNo: string;
+  date: string; // DD.MM.YYYY
+  createdAt: string; // DD.MM.YYYY HH:MM PKT
+  createdBy: string;
+  createdByEmail: string;
+  customerName: string;
+  customerPhone?: string;
+  billingAddress?: string;
+  city: string;
+  items: SaleReturnLineItem[];
+  totalReturnAmount: number;
+  reason?: string;
+  stockRestored: boolean;
+  ledgerCredited: boolean;
+}
+
+export interface PurchaseRecord {
+  id: string;
+  date: string; // DD.MM.YYYY
+  sku: string;
+  name: string;
+  category: string;
+  subCategory: string;
+  colour: string;
+  size: string;
+  shape: string;
+  oneTp: string;
+  unit: string;
+  batch: string;
+  centRmb: number;
+  freight: number;
+  freightMode: FreightMode;
+  rmbRate: number;
+  qty: number;
+  costPkr: number;
+  totalCostPkr: number;
+  salePricePkr: number;
+  supplier: string;
+  paymentMethod: PaymentMethod;
+  paidAmount: number;
+  remarks: string;
+}
+
+export interface ShipmentRecord {
+  id: string;
+  date: string; // DD.MM.YYYY
+  mode: FreightMode;
+  box: number;
+  weight: number;
+  days: number;
+  detail: string;
+  supplier: string;
+  rate: number;
+  amount: number;
+  paid: number;
+}
+
+export interface PartyRecord {
+  id: string;
+  type: 'vendor' | 'customer';
+  name: string;
+  phone: string;
+  city: string;
+  billingAddress?: string;
+  email?: string;
+  ntnCnic?: string;
+  openingBalance: number;
+}
+
+export interface LedgerEntry {
+  id: string;
+  kind: 'expense' | 'carry';
+  date: string; // DD.MM.YYYY
+  detail: string;
+  amount: number;
+  paidBy: PaymentMethod;
+  category?: string;
+  paidTo?: string;
+  note?: string;
+  createdAt?: string; // DD.MM.YYYY HH:MM PKT
+  createdAtMs?: number;
+  createdBy?: string;
+  createdByEmail?: string;
+  updatedAt?: string;
+}
+
+export interface VendorPaymentEntry {
+  id: string;
+  date: string; // DD.MM.YYYY
+  vendorId: string;
+  vendorName: string;
+  amount: number;
+  method: PaymentMethod;
+  note: string;
+  isAdvance?: boolean;
+  advanceAmount?: number;
+  createdAt: string; // DD.MM.YYYY HH:MM PKT
+  createdAtMs: number;
+  createdBy: string;
+  createdByEmail: string;
+  updatedAt?: string;
+}
+
+export interface CustomerReceivingEntry {
+  id: string;
+  date: string; // DD.MM.YYYY
+  customerId: string;
+  customerName: string;
+  amount: number;
+  method: PaymentMethod;
+  note: string;
+  isAdvance?: boolean;
+  advanceAmount?: number;
+  createdAt: string; // DD.MM.YYYY HH:MM PKT
+  createdAtMs: number;
+  createdBy: string;
+  createdByEmail: string;
+  updatedAt?: string;
+}
+
+export interface CashSaleEntry {
+  id: string;
+  date: string; // DD.MM.YYYY
+  itemId: string;
+  sku: string;
+  itemName: string;
+  unit: string;
+  qty: number;
+  rate: number;
+  discount: number;
+  total: number;
+  costPkrAtSale: number;
+  customerName: string;
+  method: PaymentMethod;
+  note: string;
+  createdAt: string; // DD.MM.YYYY HH:MM PKT
+  createdAtMs: number;
+  createdBy: string;
+  createdByEmail: string;
+  updatedAt?: string;
+}
+
+export interface TaskItem {
+  id: string;
+  title: string;
+  done: boolean;
+  createdAt: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  senderName: string;
+  senderEmail: string;
+  text: string;
+  attachmentType?: 'image' | 'pdf' | 'invoice' | 'qr' | 'voice' | '';
+  attachmentLabel?: string;
+  timestamp: string;
+}
+
+export interface AuditLog {
+  id: string;
+  time: string;
+  user: string;
+  action: string;
+}
+
+export interface SubCategoryItem {
+  id: string;
+  name: string;
+  category: string;
+}
+
+export interface MasterDataLists {
+  categories: string[];
+  subCategories: SubCategoryItem[];
+  colours: string[];
+  sizes: string[];
+  shapes: string[];
+  oneTps: string[];
+  units: string[];
+  suppliers: string[];
+  expenseCategories?: string[];
+}
+
+export interface CompanySettings {
+  companyName: string;
+  subtitle: string;
+  ownerName: string;
+  ownerEmail: string;
+  address: string;
+  phone: string;
+  email: string;
+  city: string;
+  ntnGst?: string;
+  logoUrl?: string; // undefined => default logo, '' => explicitly removed by Owner
+  lowStockLimit: number;
+  rmbRate: number;
+  defaultCourierCharges: number;
+}
+
+export type RateCardId =
+  | 'gold_local_tola'
+  | 'gold_local_10g'
+  | 'gold_intl_oz'
+  | 'silver_local_tola'
+  | 'silver_intl_oz'
+  | 'fx_usd_pkr'
+  | 'fx_eur_pkr'
+  | 'fx_gbp_pkr'
+  | 'fx_aed_pkr'
+  | 'fx_sar_pkr'
+  | 'fx_cny_pkr';
+
+export type RateFreshnessStatus = 'live' | 'stale' | 'manual' | 'unavailable';
+
+export interface RateCardSnapshot {
+  id: RateCardId;
+  value: number | null;
+  previousValue: number | null;
+  currency: 'PKR' | 'USD';
+  updatedAt: string | null; // ISO string of the rate's actual timestamp
+  status: RateFreshnessStatus;
+  source: string;
+  rateLabel?: string; // e.g. 'Mid-Market Rate', 'Manual Sarafa Rate', 'Spot-Calculated'
+  buying?: number | null;
+  selling?: number | null;
+}
+
+export interface ManualLocalRateOverride {
+  goldLocalTola?: number;
+  goldLocal10g?: number;
+  silverLocalTola?: number;
+  updatedAt: string; // ISO string
+  updatedBy: string;
+  updatedByEmail: string;
+}
+
+export interface RatesCacheState {
+  cards: Partial<Record<RateCardId, RateCardSnapshot>>;
+  manualOverride?: ManualLocalRateOverride | null;
+  lastRefreshAttemptAt?: string | null;
+  lastRefreshFailed?: boolean;
+  lastError?: string | null;
+}
+
+export type NewsCategory =
+  | 'All'
+  | 'Pakistan'
+  | 'World'
+  | 'Business'
+  | 'Gold & Currency';
+
+export interface NewsArticle {
+  id: string;
+  title: string;
+  summary: string;
+  source: string;
+  category: Exclude<NewsCategory, 'All'>;
+  link: string;
+  publishedAt: string; // ISO string
+}
+
+export interface NewsCacheState {
+  articles: NewsArticle[];
+  fetchedAt: string | null;
+  failedCategories: Exclude<NewsCategory, 'All'>[];
+  error?: string | null;
+}
+
+export interface PlatformCredentialConfig {
+  platform: OnlinePlatformId;
+  connected: boolean;
+  storeName: string;
+  fields: Record<string, string>; // Secrets stored masked or encrypted in state; never exported to Excel
+  maskedPreview: Record<string, string>;
+  lastTestedAt?: string;
+  lastSyncedAt?: string;
+}
+
+export interface OnlineOrder {
+  id: string;
+  platform: OnlinePlatformId;
+  orderId: string;
+  date: string; // DD.MM.YYYY
+  customerName: string;
+  city: string;
+  itemDetail: string;
+  amount: number;
+  status: OnlineOrderStatus;
+  linkedInvoiceNo?: string;
+}
+
+export interface OnlineState {
+  active: boolean;
+  platforms: Record<OnlinePlatformId, PlatformCredentialConfig>;
+  orders: OnlineOrder[];
+}
+
+export interface ABMSDatabase {
+  settings: CompanySettings;
+  masterData: MasterDataLists;
+  users: UserAccount[];
+  inventory: InventoryItem[];
+  sales: SaleInvoice[];
+  saleReturns: SaleReturnInvoice[];
+  purchases: PurchaseRecord[];
+  shipments: ShipmentRecord[];
+  parties: PartyRecord[];
+  expenses: LedgerEntry[];
+  carries: LedgerEntry[];
+  vendorPayments?: VendorPaymentEntry[];
+  customerReceivings?: CustomerReceivingEntry[];
+  cashSales?: CashSaleEntry[];
+  tasks: TaskItem[];
+  chatMessages: ChatMessage[];
+  auditLogs: AuditLog[];
+  onlineState: OnlineState;
+  lastAutoBackupDate?: string;
+}
