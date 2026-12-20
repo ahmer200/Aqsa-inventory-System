@@ -153,8 +153,42 @@ const RSS_FEEDS: {
   },
 ];
 
+const APP_VERSION = '1.0.1';
+const AUTHORIZED_EXCEL_EMAIL = 'ahmer.iqbal.khan@gmail.com';
+
 async function startServer() {
   const app = express();
+  app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({ version: APP_VERSION });
+  });
+
+  app.post('/api/excel/authorize', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const lang = req.body?.language === 'ur' ? 'ur' : 'en';
+    if (!rawEmail || rawEmail !== AUTHORIZED_EXCEL_EMAIL) {
+      res.status(403).json({
+        ok: false,
+        error:
+          lang === 'ur'
+            ? 'ایکسل ڈاؤن لوڈ صرف مجاز آئی ڈی سے ہو سکتا ہے'
+            : 'Excel download sirf authorized id se ho sakta hai',
+      });
+      return;
+    }
+    res.json({ ok: true, authorized: true });
+  });
+
+  app.all(/^\/api\/.*import.*/i, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(403).json({
+      ok: false,
+      error: 'Import feature has been disabled.',
+    });
+  });
 
   app.get('/api/rates', async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');

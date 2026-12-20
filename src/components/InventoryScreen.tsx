@@ -1,11 +1,11 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { Download, Edit3, QrCode, Search, Trash2, Upload, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Download, Edit3, QrCode, Search, Trash2, X } from 'lucide-react';
 import {
   downloadSampleInventoryExcel,
   exportInventoryExcel,
-  parseBulkInventoryFile,
 } from '../services/excelExportService';
 import type { ABMSDatabase, FreightMode, InventoryItem, UserAccount } from '../types/abms';
+import { isAuthorizedExcelUser } from '../utils/appVersion';
 import {
   calcCostPkr,
   calcRmbTotal,
@@ -15,12 +15,12 @@ import {
   getSubCategoriesForCategory,
 } from '../utils/calculations';
 import { formatDateDDMMYYYY } from '../utils/dateUtils';
+import { useUI } from '../utils/i18n';
 
 interface InventoryScreenProps {
   db: ABMSDatabase;
   currentUser: UserAccount;
   onUpdateRmbRate: (rate: number) => void;
-  onImportBulkItems: (items: InventoryItem[], skipped: string[]) => void;
   onUpdateItem: (item: InventoryItem) => void;
   onDeleteItem: (itemId: string) => void;
   onOpenSticker: (item: InventoryItem) => void;
@@ -30,21 +30,21 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   db,
   currentUser,
   onUpdateRmbRate,
-  onImportBulkItems,
   onUpdateItem,
   onDeleteItem,
   onOpenSticker,
 }) => {
+  const { language } = useUI();
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [subCategoryFilter, setSubCategoryFilter] = useState('All');
   const [rmbInput, setRmbInput] = useState(String(db.settings.rmbRate));
-  const [importSummary, setImportSummary] = useState('');
+  const [excelError, setExcelError] = useState('');
   const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
-  const fileRef = useRef<HTMLInputElement | null>(null);
 
   const canEdit = currentUser.role === 'Owner' || currentUser.permissions.canEdit;
   const canDelete = currentUser.role === 'Owner' || currentUser.permissions.canDelete;
+  const canDownloadExcel = isAuthorizedExcelUser(currentUser.email);
   const reservedByItem = useMemo(() => computeReservedStockByItem(db.sales), [db.sales]);
 
   const subCategoryFilterOptions = useMemo(() => {
@@ -114,18 +114,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     }
   };
 
-  const handleFileImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const existing = new Set(db.inventory.map((i) => i.sku.toUpperCase()));
-    const { added, skipped } = await parseBulkInventoryFile(file, existing);
-    onImportBulkItems(added, skipped);
-    setImportSummary(
-      `Import complete: Added ${added.length} item(s), Skipped ${skipped.length} duplicate SKU(s)${
-        skipped.length > 0 ? ` (${skipped.join(', ')})` : ''
-      }.`,
-    );
-    e.target.value = '';
+  const handleSampleExcel = async () => {
+    setExcelError('');
+    const res = await downloadSampleInventoryExcel(currentUser.email, language);
+    if (!res.ok && res.error) setExcelError(res.error);
+  };
+
+  const handleExportExcel = async () => {
+    setExcelError('');
+    const res = await exportInventoryExcel(db, currentUser.email, language);
+    if (!res.ok && res.error) setExcelError(res.error);
   };
 
   const handleSaveEdit = (e: React.FormEvent) => {
@@ -153,41 +151,27 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={downloadSampleInventoryExcel}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs font-semibold text-slate-200 hover:border-[#D4AF37] min-h-[40px]"
-            >
-              <Download className="w-3.5 h-3.5 text-[#D4AF37]" />
-              Download Sample Excel
-            </button>
+          {canDownloadExcel && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleSampleExcel}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs font-semibold text-slate-200 hover:border-[#D4AF37] min-h-[40px]"
+              >
+                <Download className="w-3.5 h-3.5 text-[#D4AF37]" />
+                Download Sample Excel
+              </button>
 
-            <button
-              type="button"
-              onClick={() => fileRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37] bg-[#D4AF37]/15 px-3 py-2 text-xs font-semibold text-[#D4AF37] hover:bg-[#D4AF37]/25 min-h-[40px]"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              Import Bulk Excel/CSV
-            </button>
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".xlsx,.xls,.csv"
-              onChange={handleFileImport}
-              className="hidden"
-            />
-
-            <button
-              type="button"
-              onClick={() => exportInventoryExcel(db)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3.5 py-2 text-xs font-bold text-[#0A1628] hover:bg-[#c5a02e] min-h-[40px]"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Export Inventory Excel
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={handleExportExcel}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3.5 py-2 text-xs font-bold text-[#0A1628] hover:bg-[#c5a02e] min-h-[40px]"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Export Inventory Excel
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -260,9 +244,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           </div>
         </div>
 
-        {importSummary && (
-          <p className="rounded-lg border border-emerald-500/40 bg-emerald-950/60 px-3 py-2 text-xs text-emerald-200">
-            {importSummary}
+        {excelError && (
+          <p role="alert" className="rounded-lg border border-red-500/40 bg-red-950/60 px-3 py-2 text-xs text-red-200">
+            {excelError}
           </p>
         )}
       </div>

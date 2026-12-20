@@ -10,6 +10,7 @@ import {
   Camera,
   CheckSquare,
   Download,
+  FileText,
   Globe,
   MessageSquare,
   Newspaper,
@@ -35,6 +36,7 @@ import {
   computeDashboardMetrics,
   formatPKR,
 } from '../utils/calculations';
+import { isAuthorizedExcelUser } from '../utils/appVersion';
 import { translateScreenLabel, usePopupBackGuard, useUI } from '../utils/i18n';
 
 interface DashboardScreenProps {
@@ -54,6 +56,7 @@ const SCREEN_CARDS: {
   icon: React.FC<{ className?: string }>;
 }[] = [
   { id: 'rozana_entry', icon: Wallet },
+  { id: 'carry_invoice', icon: FileText },
   { id: 'sale', icon: ShoppingCart },
   { id: 'sale_return', icon: RotateCcw },
   { id: 'purchase', icon: ShoppingBag },
@@ -91,6 +94,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   const scannerRef = useRef<{ stop: () => Promise<void>; clear: () => void } | null>(null);
 
   const isOwner = currentUser.role === 'Owner';
+  const canDownloadExcel = isAuthorizedExcelUser(currentUser.email);
   const metrics = computeDashboardMetrics(db);
   const roleLabel = currentUser.role === 'Owner' ? t.owner : t.staff;
 
@@ -99,6 +103,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     if (sc.id === 'settings' && !isOwner) return false;
     if (sc.id === 'news_rates') return true;
     if (sc.id === 'rozana_entry') return true;
+    if (sc.id === 'carry_invoice') return true;
     if (sc.id === 'sale_return') return canUserViewSaleReturn(currentUser);
     if (isOwner) return true;
     return currentUser.allowedScreens.includes(sc.id);
@@ -237,7 +242,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           </div>
         </div>
 
-        {isOwner && (
+        {canDownloadExcel && (
           <button
             type="button"
             disabled={excelBusy}
@@ -271,22 +276,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {/* 1. Cash Sale */}
-          <button
-            type="button"
-            onClick={() => openRozana('cash_sale')}
-            className="flex items-center gap-3 rounded-xl border border-sky-500/40 bg-sky-950/35 px-4 py-4 text-start hover:border-sky-400 transition-colors min-h-[82px]"
-          >
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-sky-500/20 text-sky-300">
-              <ShoppingCart className="w-6 h-6" />
-            </div>
-            <div className="min-w-0">
-              <span className="block text-base font-bold text-white">{t.cashSale}</span>
-              <span className="block text-[11px] text-sky-200/80">{t.cashSaleHint}</span>
-            </div>
-          </button>
-
-          {/* 2. Customer Receiving */}
+          {/* 1. Received Payment */}
           <button
             type="button"
             onClick={() => openRozana('customer_receiving')}
@@ -301,7 +291,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             </div>
           </button>
 
-          {/* 3. Vendor Payment */}
+          {/* 2. Vendor Payment */}
           <button
             type="button"
             onClick={() => openRozana('vendor_payment')}
@@ -316,7 +306,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             </div>
           </button>
 
-          {/* 4. Expense */}
+          {/* 3. Expense */}
           <button
             type="button"
             onClick={() => openRozana('expense')}
@@ -330,21 +320,25 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
               <span className="block text-[11px] text-red-200/80">{t.expenseHint}</span>
             </div>
           </button>
+
+          {/* Carry Invoice (separate feature shortcut) */}
+          <button
+            type="button"
+            onClick={() => onNavigate('carry_invoice')}
+            className="flex items-center gap-3 rounded-xl border border-[#D4AF37]/50 bg-[#0A1628] px-4 py-4 text-start hover:border-[#D4AF37] transition-colors min-h-[82px]"
+          >
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#D4AF37]/20 text-[#D4AF37]">
+              <FileText className="w-6 h-6" />
+            </div>
+            <div className="min-w-0">
+              <span className="block text-base font-bold text-white">{t.carryInvoice}</span>
+              <span className="block text-[11px] text-slate-300">{t.carryInvoiceStockNote}</span>
+            </div>
+          </button>
         </div>
 
         {/* Daily Summary Cards */}
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 pt-1">
-          <button
-            type="button"
-            onClick={() => openRozana('aaj_ka_hisab')}
-            className="text-start rounded-xl border border-sky-500/40 bg-[#0A1628] p-3.5 hover:border-sky-400 transition-colors"
-          >
-            <span className="block text-xs font-bold text-sky-300">{t.todaysCashSale}</span>
-            <span className="mt-1.5 block font-mono-num text-lg font-bold text-sky-100">
-              {formatPKR(metrics.todayCashSale)}
-            </span>
-            <span className="mt-0.5 block text-[11px] text-slate-400">{t.cashSalesTodayDesc}</span>
-          </button>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
 
           <button
             type="button"

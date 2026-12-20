@@ -5,6 +5,7 @@ import { getTranslations } from '../utils/i18n';
 import { OWNER_EMAIL } from '../utils/seedData';
 import { PWAInstallButton } from './PWAInstallButton';
 import { LanguageToggle, ThemeToggle } from './ThemeLangControls';
+import { UserManualModal } from './UserManualModal';
 
 interface LoginScreenProps {
   companySettings: CompanySettings;
@@ -310,55 +311,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         </div>
       )}
 
-      {showManual && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-lg max-h-[85vh] overflow-y-auto rounded-xl border border-[#243B61] bg-[#13233F] p-6">
-            <h2 className="text-lg font-bold text-[#D4AF37]">
-              {t.manualTitle} — {companySettings.companyName}
-            </h2>
-            {language === 'ur' ? (
-              <div className="mt-4 space-y-3 text-xs text-slate-200 leading-relaxed">
-                <p>
-                  <strong>1. مالک لاگ ان:</strong> مالک کا ای میل{' '}
-                  <span className="font-mono-num text-[#D4AF37]">{OWNER_EMAIL}</span> مکمل اختیارات رکھتا ہے۔ گوگل یا پاس ورڈ سے لاگ ان کریں۔
-                </p>
-                <p>
-                  <strong>2. عملے کی رسائی:</strong> مالک ترتیبات میں جا کر عملے کے اکاؤنٹ اور اجازتیں مقرر کر سکتا ہے۔
-                </p>
-                <p>
-                  <strong>3. روزانہ اندراج:</strong> ڈیش بورڈ سے نقد فروخت، کسٹمر سے وصولی، وینڈر کو ادائیگی، اور اخراجات کا فوری اندراج کریں۔
-                </p>
-                <p>
-                  <strong>4. زبان اور تھیم:</strong> اوپر والے بٹن سے انگریزی یا اردو اور لائٹ یا ڈارک موڈ کسی بھی وقت تبدیل کریں۔
-                </p>
-              </div>
-            ) : (
-              <div className="mt-4 space-y-3 text-xs text-slate-200 leading-relaxed">
-                <p>
-                  <strong>1. Owner Login:</strong> Owner email{' '}
-                  <span className="font-mono-num text-[#D4AF37]">{OWNER_EMAIL}</span> has full locked access. Sign in with Google Sign-In or set your Owner password on first login.
-                </p>
-                <p>
-                  <strong>2. Staff Access:</strong> Owner creates staff accounts in Settings &gt; Role Assign and ticks allowed screens, reports (1–13), and permissions.
-                </p>
-                <p>
-                  <strong>3. Rozana Entry:</strong> Use the 4 big Dashboard buttons for Cash Sale, Customer Receiving, Vendor Payment, and Expense.
-                </p>
-                <p>
-                  <strong>4. Theme &amp; Language:</strong> Switch Light/Dark mode and EN/اردو anytime from the top header, login screen, menu, or Settings.
-                </p>
-              </div>
-            )}
-            <button
-              type="button"
-              onClick={() => setShowManual(false)}
-              className="mt-5 w-full rounded-lg bg-[#D4AF37] py-2.5 text-sm font-bold text-[#0A1628]"
-            >
-              {t.closeManual}
-            </button>
-          </div>
-        </div>
-      )}
+      <UserManualModal
+        isOpen={showManual}
+        onClose={() => setShowManual(false)}
+        language={language}
+        companyName={companySettings.companyName}
+      />
     </div>
   );
 };

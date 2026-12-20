@@ -2,10 +2,12 @@ import React, { useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
+  BookOpen,
   Boxes,
   CalendarCheck,
   Check,
   Copy,
+  FileText,
   Gem,
   Globe,
   LayoutDashboard,
@@ -23,6 +25,7 @@ import {
   UserCheck,
   Users,
   Wallet,
+  Wrench,
   X,
 } from 'lucide-react';
 import type {
@@ -51,6 +54,8 @@ interface AppShellProps {
   onToggleTheme: () => void;
   onNavigate: (screen: ScreenId) => void;
   onGoBack?: () => void;
+  onOpenAutoResolve?: () => void;
+  onOpenManual?: () => void;
   onLogout: () => void;
   children: React.ReactNode;
 }
@@ -61,6 +66,7 @@ const NAV_ITEMS: {
 }[] = [
   { id: 'dashboard', icon: LayoutDashboard },
   { id: 'rozana_entry', icon: Wallet },
+  { id: 'carry_invoice', icon: FileText },
   { id: 'sale', icon: ShoppingCart },
   { id: 'sale_return', icon: RotateCcw },
   { id: 'purchase', icon: ShoppingBag },
@@ -89,6 +95,8 @@ export const AppShell: React.FC<AppShellProps> = ({
   onToggleTheme,
   onNavigate,
   onGoBack,
+  onOpenAutoResolve,
+  onOpenManual,
   onLogout,
   children,
 }) => {
@@ -161,6 +169,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     if (item.id === 'settings' && !isOwner) return false;
     if (item.id === 'news_rates') return true;
     if (item.id === 'rozana_entry') return true;
+    if (item.id === 'carry_invoice') return true;
     if (item.id === 'sale_return') return canUserViewSaleReturn(currentUser);
     if (isOwner) return true;
     return currentUser.allowedScreens.includes(item.id);
@@ -238,6 +247,28 @@ export const AppShell: React.FC<AppShellProps> = ({
             <Share2 className="w-4 h-4 shrink-0 text-[#D4AF37]" />
             <span className="truncate">{shareAppLabel}</span>
           </button>
+          {onOpenAutoResolve && (
+            <button
+              type="button"
+              onClick={onOpenAutoResolve}
+              className="w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors min-h-[42px] whitespace-nowrap text-slate-300 hover:bg-[#13233F] hover:text-white"
+            >
+              <Wrench className="w-4 h-4 shrink-0 text-[#D4AF37]" />
+              <span className="truncate">
+                {language === 'ur' ? 'مسئلہ خود ٹھیک کریں' : 'Auto Resolve'}
+              </span>
+            </button>
+          )}
+          {onOpenManual && (
+            <button
+              type="button"
+              onClick={onOpenManual}
+              className="w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors min-h-[42px] whitespace-nowrap text-slate-300 hover:bg-[#13233F] hover:text-white"
+            >
+              <BookOpen className="w-4 h-4 shrink-0 text-[#D4AF37]" />
+              <span className="truncate">{t.userManual}</span>
+            </button>
+          )}
         </nav>
 
         <div className="border-t border-[#243B61] p-4 space-y-3 bg-[#13233F]/50">
@@ -445,6 +476,34 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <Share2 className="w-4 h-4 shrink-0 text-[#D4AF37]" />
                 <span className="truncate">{shareAppLabel}</span>
               </button>
+              {onOpenAutoResolve && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenAutoResolve();
+                  }}
+                  className="w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium min-h-[44px] text-slate-200 hover:bg-[#13233F]"
+                >
+                  <Wrench className="w-4 h-4 shrink-0 text-[#D4AF37]" />
+                  <span className="truncate">
+                    {language === 'ur' ? 'مسئلہ خود ٹھیک کریں' : 'Auto Resolve'}
+                  </span>
+                </button>
+              )}
+              {onOpenManual && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenManual();
+                  }}
+                  className="w-full flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium min-h-[44px] text-slate-200 hover:bg-[#13233F]"
+                >
+                  <BookOpen className="w-4 h-4 shrink-0 text-[#D4AF37]" />
+                  <span className="truncate">{t.userManual}</span>
+                </button>
+              )}
             </div>
             <button
               type="button"

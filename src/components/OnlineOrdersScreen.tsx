@@ -1,6 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { FileText, Plus, Trash2, Upload } from 'lucide-react';
-import { parseYuplifyOrdersFile } from '../services/excelExportService';
+import React, { useMemo, useState } from 'react';
+import { FileText, Plus, Trash2 } from 'lucide-react';
 import type {
   ABMSDatabase,
   OnlineOrder,
@@ -15,7 +14,6 @@ interface OnlineOrdersScreenProps {
   db: ABMSDatabase;
   currentUser: UserAccount;
   onAddOrder: (order: OnlineOrder) => void;
-  onImportYuplifyOrders: (orders: OnlineOrder[]) => void;
   onUpdateOrderStatus: (id: string, status: OnlineOrderStatus) => void;
   onCreateInvoiceFromOrder: (order: OnlineOrder) => void;
   onDeleteOrder: (id: string) => void;
@@ -34,7 +32,6 @@ export const OnlineOrdersScreen: React.FC<OnlineOrdersScreenProps> = ({
   db,
   currentUser,
   onAddOrder,
-  onImportYuplifyOrders,
   onUpdateOrderStatus,
   onCreateInvoiceFromOrder,
   onDeleteOrder,
@@ -46,8 +43,6 @@ export const OnlineOrdersScreen: React.FC<OnlineOrdersScreenProps> = ({
   const [city, setCity] = useState('');
   const [itemDetail, setItemDetail] = useState('');
   const [amount, setAmount] = useState('');
-  const [importNote, setImportNote] = useState('');
-  const yuplifyRef = useRef<HTMLInputElement | null>(null);
 
   const canDelete = currentUser.role === 'Owner' || currentUser.permissions.canDelete;
 
@@ -78,15 +73,6 @@ export const OnlineOrdersScreen: React.FC<OnlineOrdersScreenProps> = ({
     setAmount('');
   };
 
-  const handleYuplifyFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const imported = await parseYuplifyOrdersFile(file);
-    onImportYuplifyOrders(imported);
-    setImportNote(`Imported ${imported.length} Yuplify order(s).`);
-    e.target.value = '';
-  };
-
   return (
     <div className="space-y-6">
       <form
@@ -97,33 +83,10 @@ export const OnlineOrdersScreen: React.FC<OnlineOrdersScreenProps> = ({
           <div>
             <h2 className="text-lg font-bold text-white">Online Orders</h2>
             <p className="text-xs text-slate-400">
-              Manage Daraz, eBay, Shopify, Yuplify, and Alibaba orders and convert any order into an N.A GEM&apos;S invoice.
+              Manage Daraz, eBay, Shopify, Yuplify, and Alibaba orders and convert any order into an invoice.
             </p>
           </div>
-          <div>
-            <button
-              type="button"
-              onClick={() => yuplifyRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37] bg-[#D4AF37]/15 px-3.5 py-2 text-xs font-semibold text-[#D4AF37] min-h-[40px]"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              Import Yuplify Excel/CSV
-            </button>
-            <input
-              ref={yuplifyRef}
-              type="file"
-              accept=".xlsx,.xls,.csv"
-              onChange={handleYuplifyFile}
-              className="hidden"
-            />
-          </div>
         </div>
-
-        {importNote && (
-          <p className="rounded-lg border border-emerald-500/40 bg-emerald-950/60 px-3 py-2 text-xs text-emerald-200">
-            {importNote}
-          </p>
-        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
           <select
@@ -226,7 +189,7 @@ export const OnlineOrdersScreen: React.FC<OnlineOrdersScreenProps> = ({
               {filtered.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="py-6 text-center text-slate-400">
-                    No online orders yet. Add manually or import Yuplify spreadsheet.
+                    No online orders yet. Add an order manually above.
                   </td>
                 </tr>
               ) : (
@@ -267,7 +230,7 @@ export const OnlineOrdersScreen: React.FC<OnlineOrdersScreenProps> = ({
                           className="inline-flex items-center gap-1 rounded bg-[#D4AF37] px-2.5 py-1.5 text-[11px] font-bold text-[#0A1628]"
                         >
                           <FileText className="w-3.5 h-3.5" />
-                          {ord.linkedInvoiceNo ? `Open ${ord.linkedInvoiceNo}` : 'Invoice Banao'}
+                          {ord.linkedInvoiceNo ? `Open ${ord.linkedInvoiceNo}` : 'Create Invoice'}
                         </button>
                         {canDelete && (
                           <button

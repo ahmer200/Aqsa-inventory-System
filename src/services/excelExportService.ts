@@ -8,6 +8,14 @@ import type {
   OnlineOrder,
   OnlinePlatformId,
 } from '../types/abms';
+import {
+  getUnauthorizedExcelMessage,
+  isAuthorizedExcelUser,
+} from '../utils/appVersion';
+import {
+  buildUnifiedDailyEntries,
+  computeAajKaHisabTotals,
+} from '../utils/calculations';
 import { formatDateDDMMYYYY } from '../utils/dateUtils';
 import { translateExpenseCategory, translatePaymentMethod } from '../utils/i18n';
 
@@ -30,8 +38,10 @@ export const FULL_WORKBOOK_SHEET_ORDER = [
   'Manual',
   'Vendor Payments',
   'Expenses',
-  'Customer Receiving',
+  'Received Payment',
   'Cash Sales',
+  'Carry Invoice',
+  'Aaj ka Hisab',
 ] as const;
 
 const FORMULA_ROW_START = 4;
@@ -521,7 +531,7 @@ export async function buildFullSoftwareWorkbookBuffer(
   setFormulaCell(wsCust, 'G3', 'SUM(G4:G503)', 'n', undefined, '#,##0');
   for (let r = FORMULA_ROW_START; r <= FORMULA_ROW_END; r++) {
     setFormulaCell(wsCust, `E${r}`, `IF(A${r}="",0,SUMIF(Sale!$C$4:$C$503,A${r},Sale!$J$4:$J$503))`, 'n', undefined, '#,##0');
-    setFormulaCell(wsCust, `F${r}`, `IF(A${r}="",0,SUMIF(Sale!$C$4:$C$503,A${r},Sale!$K$4:$K$503)+SUMIF('Customer Receiving'!$C$4:$C$503,A${r},'Customer Receiving'!$D$4:$D$503))`, 'n', undefined, '#,##0');
+    setFormulaCell(wsCust, `F${r}`, `IF(A${r}="",0,SUMIF(Sale!$C$4:$C$503,A${r},Sale!$K$4:$K$503)+SUMIF('Received Payment'!$C$4:$C$503,A${r},'Received Payment'!$D$4:$D$503))`, 'n', undefined, '#,##0');
     setFormulaCell(wsCust, `G${r}`, `IF(A${r}="",0,D${r}+E${r}-F${r})`, 'n', undefined, '#,##0');
   }
   wsCust['!ref'] = `A1:J${FORMULA_ROW_END}`;
@@ -545,7 +555,7 @@ export async function buildFullSoftwareWorkbookBuffer(
     ['13a. Cash Received (PKR)', 0, 'SUMIF Payment Method = Cash'],
     ['13b. Bank Received (PKR)', 0, 'SUMIF Payment Method = Bank'],
     ['13c. JazzCash Received (PKR)', 0, 'SUMIF Payment Method = JazzCash'],
-    ['13d. EasyPaisa Received (PKR)', 0, 'SUMIF Payment Method = EasyPaisa'],
+    ['13d. Easypaisa Received (PKR)', 0, 'SUMIF Payment Method = Easypaisa'],
   ];
   const wsRpt = makeSheetFromRows(
     isUr
@@ -583,7 +593,7 @@ export async function buildFullSoftwareWorkbookBuffer(
     ['Cash In (PKR)', 0],
     ['Bank In (PKR)', 0],
     ['JazzCash In (PKR)', 0],
-    ['EasyPaisa In (PKR)', 0],
+    ['Easypaisa In (PKR)', 0],
     ['Total In (PKR)', 0],
     ['Today Purchase Paid (PKR)', 0],
     ['Extra Expense (PKR)', 0],
@@ -803,7 +813,7 @@ export async function buildFullSoftwareWorkbookBuffer(
   wsExpensesFull['!ref'] = `A1:G${Math.max(20, 3 + expSheetRows.length)}`;
   XLSX.utils.book_append_sheet(wb, wsExpensesFull, 'Expenses');
 
-  // 19) Customer Receiving
+  // 19) Received Payment
   const crHeaders = isUr
     ? ['تاریخ', 'وقت', 'کسٹمر', 'رقم', 'طریقہ ادائیگی', 'پیشگی', 'نوٹ', 'درج کنندہ']
     : ['Date', 'Time', 'Customer', 'Amount', 'Method', 'Advance', 'Note', 'Added By'];
@@ -822,17 +832,17 @@ export async function buildFullSoftwareWorkbookBuffer(
   ]);
   const wsCr = makeSheetFromRows(
     isUr
-      ? 'ہدایت: کسٹمر سے وصولی (نئی فروخت نہیں)۔ کسٹمر شیٹ کے ادا شدہ کالم میں خودکار شامل ہوتی ہے۔'
-      : 'Hidayat: Customer se udhaar wasooli (NOT New Sale). Customers sheet ke Paid column mein automatic SUMIF se shamil hoti hain.',
+      ? 'ہدایت: کسٹمر سے وصول شدہ ادائیگی (نئی فروخت نہیں)۔ کسٹمر شیٹ کے ادا شدہ کالم میں خودکار شامل ہوتی ہے۔'
+      : 'Received Payment from customers (NOT a new sale). Automatically summed into the Customers Paid column.',
     crHeaders,
     [crTotals, ...crRows],
     [13, 20, 26, 16, 14, 14, 34, 18],
   );
   setFormulaCell(wsCr, 'D3', 'SUM(D4:D503)', 'n', undefined, '#,##0');
   wsCr['!ref'] = `A1:H${Math.max(20, 3 + crRows.length)}`;
-  XLSX.utils.book_append_sheet(wb, wsCr, 'Customer Receiving');
+  XLSX.utils.book_append_sheet(wb, wsCr, 'Received Payment');
 
-  // 20) Cash Sales
+  // 20) Cash Sales (preserved historical data)
   const csHeaders = isUr
     ? ['تاریخ', 'وقت', 'SKU', 'آئٹم', 'تعداد', 'نرخ', 'رعایت', 'کل', 'کسٹمر', 'طریقہ ادائیگی', 'نوٹ', 'درج کنندہ']
     : ['Date', 'Time', 'SKU', 'Item', 'Qty', 'Rate', 'Discount', 'Total', 'Customer', 'Method', 'Note', 'Added By'];
@@ -853,8 +863,8 @@ export async function buildFullSoftwareWorkbookBuffer(
   ]);
   const wsCs = makeSheetFromRows(
     isUr
-      ? 'ہدایت: روزانہ نقد فروخت۔ اسٹاک کم ہوتا ہے اور آج کی فروخت و منافع میں شامل ہوتا ہے۔'
-      : 'Daily Cash Sales (reduces stock, counted in sales & profit, does not alter customer balance).',
+      ? 'ہدایت: محفوظ شدہ نقد فروخت کا پرانا ریکارڈ۔'
+      : 'Historical Cash Sales records (preserved safely without deletion).',
     csHeaders,
     [csTotals, ...csRows],
     [13, 20, 14, 28, 10, 12, 12, 15, 22, 14, 30, 18],
@@ -864,6 +874,113 @@ export async function buildFullSoftwareWorkbookBuffer(
   setFormulaCell(wsCs, 'H3', 'SUM(H4:H503)', 'n', undefined, '#,##0');
   wsCs['!ref'] = `A1:L${Math.max(20, 3 + csRows.length)}`;
   XLSX.utils.book_append_sheet(wb, wsCs, 'Cash Sales');
+
+  // 21) Carry Invoice
+  const ciHeaders = isUr
+    ? [
+        'انوائس نمبر',
+        'تاریخ',
+        'کسٹمر',
+        'بکس/بیل کی تعداد',
+        'ذریعہ',
+        'کل وزن',
+        'ریٹ',
+        'رقم',
+        'نوٹ',
+        'درج کنندہ',
+      ]
+    : [
+        'Invoice No',
+        'Date',
+        'Customer',
+        'No. of Box/Bale',
+        'Via (By Sea/By Air)',
+        'Total Weight',
+        'Rate',
+        'Amount',
+        'Note',
+        'Added By',
+      ];
+  const ciTotals = [isUr ? 'کل ->' : 'TOTAL ->', '', '', 0, '', 0, '', 0, '', ''];
+  const ciRows = (db.carryInvoices || []).map((ci) => [
+    ci.invoiceNo,
+    ci.date,
+    ci.customerName,
+    ci.boxCount,
+    isUr ? (ci.via === 'By Sea' ? 'بحری راستے سے' : 'ہوائی راستے سے') : ci.via,
+    ci.totalWeightKg,
+    ci.ratePerKg,
+    ci.amount,
+    ci.note || '',
+    ci.createdBy || 'Owner',
+  ]);
+  const wsCi = makeSheetFromRows(
+    isUr
+      ? 'ہدایت: کیری انوائس کا ریکارڈ۔ اس سے اسٹاک تبدیل نہیں ہوتا۔'
+      : 'Carry Invoice records (separate billing; does not change inventory stock).',
+    ciHeaders,
+    [ciTotals, ...ciRows],
+    [14, 13, 24, 16, 20, 14, 12, 16, 28, 18],
+  );
+  setFormulaCell(wsCi, 'D3', 'SUM(D4:D503)', 'n', undefined, '#,##0');
+  setFormulaCell(wsCi, 'F3', 'SUM(F4:F503)', 'n', undefined, '#,##0.##');
+  setFormulaCell(wsCi, 'H3', 'SUM(H4:H503)', 'n', undefined, '#,##0');
+  wsCi['!ref'] = `A1:J${Math.max(20, 3 + ciRows.length)}`;
+  XLSX.utils.book_append_sheet(wb, wsCi, 'Carry Invoice');
+
+  // 22) Aaj ka Hisab
+  const unifiedEntries = buildUnifiedDailyEntries(db);
+  const unifiedTotals = computeAajKaHisabTotals(unifiedEntries);
+  const akhHeaders = isUr
+    ? ['تاریخ', 'وقت', 'قسم', 'نام / قسم', 'تفصیل', 'طریقہ ادائیگی', 'آمد / خرچ', 'رقم', 'درج کنندہ']
+    : ['Date', 'Time', 'Type', 'Party / Category', 'Details', 'Method', 'Direction', 'Amount', 'Added By'];
+  const akhTotals = [
+    isUr ? 'خلاصہ ->' : 'SUMMARY ->',
+    '',
+    isUr ? `نقد آمد: ${unifiedTotals.cashIn}` : `Cash In: ${unifiedTotals.cashIn}`,
+    isUr ? `نقد خرچ: ${unifiedTotals.cashOut}` : `Cash Out: ${unifiedTotals.cashOut}`,
+    isUr ? `اختتامی نقد: ${unifiedTotals.closingCash}` : `Closing Cash: ${unifiedTotals.closingCash}`,
+    '',
+    '',
+    unifiedTotals.netAllMethods,
+    '',
+  ];
+  const akhTypeLabel = (type: string) => {
+    if (isUr) {
+      if (type === 'customer_receiving') return 'وصول شدہ ادائیگی';
+      if (type === 'vendor_payment') return 'وینڈر کو ادائیگی';
+      if (type === 'expense') return 'اخراجات';
+      return 'نقد فروخت';
+    }
+    if (type === 'customer_receiving') return 'Received Payment';
+    if (type === 'vendor_payment') return 'Vendor Payment';
+    if (type === 'expense') return 'Expense';
+    return 'Cash Sale';
+  };
+  const akhRows = unifiedEntries.map((entry) => [
+    entry.date,
+    entry.createdAt,
+    akhTypeLabel(entry.type),
+    entry.type === 'expense'
+      ? translateExpenseCategory(entry.partyOrCategory, language)
+      : entry.partyOrCategory,
+    entry.note || '',
+    translatePaymentMethod(entry.method, language),
+    entry.direction === 'in' ? (isUr ? 'آمد' : 'In') : (isUr ? 'خرچ' : 'Out'),
+    entry.direction === 'in' ? entry.amount : -entry.amount,
+    entry.createdBy,
+  ]);
+  const wsAkh = makeSheetFromRows(
+    isUr
+      ? 'ہدایت: آج کا حساب — تمام روزمرہ اندراجات کا مکمل خلاصہ۔'
+      : 'Aaj ka Hisab — Unified daily summary of Received Payment, Vendor Payment, Expense, and preserved historical entries.',
+    akhHeaders,
+    [akhTotals, ...akhRows],
+    [13, 20, 20, 24, 34, 14, 12, 16, 18],
+  );
+  setFormulaCell(wsAkh, 'H3', 'SUM(H4:H503)', 'n', unifiedTotals.netAllMethods, '#,##0');
+  wsAkh['!ref'] = `A1:I${Math.max(20, 3 + akhRows.length)}`;
+  XLSX.utils.book_append_sheet(wb, wsAkh, 'Aaj ka Hisab');
 
   // Define named range RMB_Rate & Print_Area
   wb.Workbook = wb.Workbook || {};
@@ -1115,19 +1232,56 @@ function colLettersToIndex(letters: string): number {
   return n;
 }
 
+export async function verifyExcelExportAuthorization(
+  email: string | null | undefined,
+  language: LanguageOption = 'en',
+): Promise<{ ok: boolean; error?: string }> {
+  if (!isAuthorizedExcelUser(email)) {
+    return { ok: false, error: getUnauthorizedExcelMessage(language) };
+  }
+  try {
+    const res = await fetch('/api/excel/authorize', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, language }),
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      return { ok: false, error: data.error || getUnauthorizedExcelMessage(language) };
+    }
+    return { ok: true };
+  } catch {
+    // Allow fallback strictly if offline AND client email already matched AUTHORIZED_EXCEL_EMAIL
+    return { ok: isAuthorizedExcelUser(email) };
+  }
+}
+
 export async function downloadFullSoftwareExcel(
   db: ABMSDatabase,
   language: LanguageOption = 'en',
-): Promise<void> {
+  userEmail?: string | null,
+): Promise<{ ok: boolean; error?: string }> {
+  const authCheck = await verifyExcelExportAuthorization(userEmail, language);
+  if (!authCheck.ok) {
+    return authCheck;
+  }
   const bytes = await buildFullSoftwareWorkbookBuffer(db, language);
   triggerDownload(
     bytes,
     'ABMS_Full_Software.xlsx',
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   );
+  return { ok: true };
 }
 
-export function downloadSampleInventoryExcel(): void {
+export async function downloadSampleInventoryExcel(
+  userEmail?: string | null,
+  language: LanguageOption = 'en',
+): Promise<{ ok: boolean; error?: string }> {
+  const authCheck = await verifyExcelExportAuthorization(userEmail, language);
+  if (!authCheck.ok) {
+    return authCheck;
+  }
   const headers = [
     'SKU',
     'Name',
@@ -1164,7 +1318,7 @@ export function downloadSampleInventoryExcel(): void {
     10,
     14500,
     'Wuzhou CZ Factory',
-    'Sample bulk import row',
+    'Sample inventory row',
   ];
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet([headers, sampleRow]);
@@ -1176,9 +1330,18 @@ export function downloadSampleInventoryExcel(): void {
     'ABMS_Sample_Inventory.xlsx',
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   );
+  return { ok: true };
 }
 
-export function exportInventoryExcel(db: ABMSDatabase): void {
+export async function exportInventoryExcel(
+  db: ABMSDatabase,
+  userEmail?: string | null,
+  language: LanguageOption = 'en',
+): Promise<{ ok: boolean; error?: string }> {
+  const authCheck = await verifyExcelExportAuthorization(userEmail, language);
+  if (!authCheck.ok) {
+    return authCheck;
+  }
   const headers = [
     'SKU',
     'Name',
@@ -1231,94 +1394,7 @@ export function exportInventoryExcel(db: ABMSDatabase): void {
     'ABMS_Inventory_Export.xlsx',
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   );
-}
-
-export async function parseBulkInventoryFile(
-  file: File,
-  existingSkus: Set<string>,
-): Promise<{ added: InventoryItem[]; skipped: string[] }> {
-  const buf = await file.arrayBuffer();
-  const wb = XLSX.read(buf, { type: 'array' });
-  const sheet = wb.Sheets[wb.SheetNames[0]];
-  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
-
-  const added: InventoryItem[] = [];
-  const skipped: string[] = [];
-  const seen = new Set(Array.from(existingSkus).map((s) => s.toUpperCase()));
-  const today = formatDateDDMMYYYY();
-
-  rows.forEach((row, idx) => {
-    const sku = String(row['SKU'] || row['sku'] || '').trim();
-    const name = String(row['Name'] || row['name'] || '').trim();
-    if (!sku || !name) return;
-    if (seen.has(sku.toUpperCase())) {
-      skipped.push(sku);
-      return;
-    }
-    seen.add(sku.toUpperCase());
-    const freightModeRaw = String(row['Freight Mode'] || 'By Sea').trim();
-    const freightMode: FreightMode = freightModeRaw.toLowerCase().includes('air') ? 'By Air' : 'By Sea';
-    added.push({
-      id: `inv_${Date.now()}_${idx}`,
-      sku,
-      name,
-      category: String(row['Category'] || 'CZ').trim(),
-      subCategory: String(row['Sub Category'] || '').trim(),
-      colour: String(row['Colour'] || 'White').trim(),
-      size: String(row['Size'] || '').trim(),
-      shape: String(row['Shape'] || 'Round').trim(),
-      oneTp: String(row['1TP'] || '1TP').trim(),
-      unit: String(row['Unit'] || 'KG').trim(),
-      batch: String(row['Batch #'] || row['Batch'] || '').trim(),
-      centRmb: Number(row['Cent (RMB)'] || row['Cent'] || 0) || 0,
-      freight: Number(row['Freight'] || 0) || 0,
-      freightMode,
-      inHand: Math.max(0, Number(row['Qty'] || row['In Hand'] || 0) || 0),
-      salePricePkr: Math.max(0, Number(row['Sale Price PKR'] || row['Sale Price'] || 0) || 0),
-      supplier: String(row['Supplier'] || '').trim(),
-      remarks: String(row['Remarks'] || '').trim(),
-      updatedAt: today,
-    });
-  });
-
-  return { added, skipped };
-}
-
-export async function parseYuplifyOrdersFile(
-  file: File,
-): Promise<OnlineOrder[]> {
-  const buf = await file.arrayBuffer();
-  const wb = XLSX.read(buf, { type: 'array' });
-  const sheet = wb.Sheets[wb.SheetNames[0]];
-  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
-  const today = formatDateDDMMYYYY();
-
-  return rows
-    .map((row, idx): OnlineOrder | null => {
-      const orderId = String(
-        row['Order ID'] || row['Order #'] || row['order_id'] || row['ID'] || '',
-      ).trim();
-      const customerName = String(
-        row['Customer'] || row['Customer Name'] || row['customer'] || row['Buyer'] || '',
-      ).trim();
-      const itemDetail = String(
-        row['Item'] || row['Product'] || row['Lineitem name'] || row['Detail'] || '',
-      ).trim();
-      const amount = Number(row['Amount'] || row['Total'] || row['total'] || 0) || 0;
-      if (!orderId && !customerName && !itemDetail) return null;
-      return {
-        id: `ord_yup_${Date.now()}_${idx}`,
-        platform: 'yuplify' as OnlinePlatformId,
-        orderId: orderId || `YUP-${Date.now()}-${idx + 1}`,
-        date: String(row['Date'] || today).trim(),
-        customerName: customerName || 'Yuplify Customer',
-        city: String(row['City'] || row['Shipping City'] || '').trim(),
-        itemDetail: itemDetail || 'Gemstone Order',
-        amount,
-        status: 'Pending',
-      };
-    })
-    .filter((x): x is OnlineOrder => x !== null);
+  return { ok: true };
 }
 
 export function triggerDownload(bytes: Uint8Array, filename: string, mimeType: string) {

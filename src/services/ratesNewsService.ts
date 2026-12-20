@@ -32,10 +32,30 @@ export function saveRatesCache(cache: RatesCacheState): void {
   }
 }
 
+async function fetchWithRetry(
+  url: string,
+  init: RequestInit,
+  retries = 2,
+): Promise<Response> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url, init);
+      if (res.ok || attempt === retries) return res;
+      lastError = new Error(`HTTP ${res.status}`);
+    } catch (err) {
+      lastError = err;
+      if (attempt === retries) throw err;
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 600 * (attempt + 1)));
+  }
+  throw lastError instanceof Error ? lastError : new Error('Network error');
+}
+
 export async function refreshLiveRates(prevCache: RatesCacheState): Promise<RatesCacheState> {
   const attemptIso = new Date().toISOString();
   try {
-    const res = await fetch('/api/rates', { cache: 'no-store' });
+    const res = await fetchWithRetry('/api/rates', { cache: 'no-store' }, 2);
     if (!res.ok) throw new Error(`Server returned HTTP ${res.status}`);
     const payload = (await res.json()) as LiveRatesApiPayload;
     const merged = mergeRatesCacheFromApi(prevCache, payload, attemptIso);
@@ -82,7 +102,7 @@ export function saveNewsCache(cache: NewsCacheState): void {
 
 export async function refreshLiveNews(prevCache: NewsCacheState): Promise<NewsCacheState> {
   try {
-    const res = await fetch('/api/news', { cache: 'no-store' });
+    const res = await fetchWithRetry('/api/news', { cache: 'no-store' }, 2);
     const data = (await res.json()) as {
       fetchedAt?: string;
       articles?: NewsCacheState['articles'];

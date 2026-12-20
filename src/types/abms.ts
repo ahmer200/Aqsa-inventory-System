@@ -13,7 +13,8 @@ export type ScreenId =
   | 'settings'
   | 'online'
   | 'news_rates'
-  | 'rozana_entry';
+  | 'rozana_entry'
+  | 'carry_invoice';
 
 export type RozanaTabId =
   | 'cash_sale'
@@ -286,6 +287,24 @@ export interface CashSaleEntry {
   updatedAt?: string;
 }
 
+export interface CarryInvoice {
+  id: string;
+  invoiceNo: string; // e.g. CI-1001
+  date: string; // DD.MM.YYYY
+  customerName: string;
+  boxCount: number;
+  via: FreightMode; // 'By Sea' | 'By Air'
+  totalWeightKg: number;
+  ratePerKg: number;
+  amount: number; // totalWeightKg * ratePerKg
+  note?: string;
+  createdAt: string; // DD.MM.YYYY HH:MM PKT
+  createdAtMs: number;
+  createdBy: string;
+  createdByEmail: string;
+  updatedAt?: string;
+}
+
 export interface TaskItem {
   id: string;
   title: string;
@@ -457,6 +476,7 @@ export interface ABMSDatabase {
   vendorPayments?: VendorPaymentEntry[];
   customerReceivings?: CustomerReceivingEntry[];
   cashSales?: CashSaleEntry[];
+  carryInvoices?: CarryInvoice[];
   tasks: TaskItem[];
   chatMessages: ChatMessage[];
   auditLogs: AuditLog[];

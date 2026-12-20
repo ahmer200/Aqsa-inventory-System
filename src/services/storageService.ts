@@ -12,6 +12,7 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from '../config/firebaseConfig';
 import type {
   ABMSDatabase,
+  CarryInvoice,
   CashSaleEntry,
   CustomerReceivingEntry,
   LedgerEntry,
@@ -83,6 +84,7 @@ export function loadLocalDatabase(): ABMSDatabase {
       vendorPayments: Array.isArray(parsed.vendorPayments) ? parsed.vendorPayments : [],
       customerReceivings: Array.isArray(parsed.customerReceivings) ? parsed.customerReceivings : [],
       cashSales: Array.isArray(parsed.cashSales) ? parsed.cashSales : [],
+      carryInvoices: Array.isArray(parsed.carryInvoices) ? parsed.carryInvoices : [],
       users: (parsed.users && parsed.users.length > 0 ? parsed.users : seed.users).map((u) => ({
         ...u,
         permissions: {
@@ -268,6 +270,10 @@ export async function syncDatabaseFromFirestore(): Promise<ABMSDatabase | null> 
         ledgerEntries.filter((e) => e.kind === 'cash_sale').length > 0
           ? (ledgerEntries.filter((e) => e.kind === 'cash_sale') as unknown as CashSaleEntry[])
           : local.cashSales || [],
+      carryInvoices:
+        ledgerEntries.filter((e) => e.kind === 'carry_invoice').length > 0
+          ? (ledgerEntries.filter((e) => e.kind === 'carry_invoice') as unknown as CarryInvoice[])
+          : local.carryInvoices || [],
       tasks,
       chatMessages,
       auditLogs: auditLogs.length > 0 ? auditLogs : local.auditLogs,
@@ -329,6 +335,7 @@ export async function pushWorkspaceSnapshotToFirestore(data: ABMSDatabase): Prom
 export async function syncRozanaEntryToFirestore(
   entry:
     | (CashSaleEntry & { kind: 'cash_sale' })
+    | (CarryInvoice & { kind: 'carry_invoice' })
     | (VendorPaymentEntry & { kind: 'vendor_payment' })
     | (CustomerReceivingEntry & { kind: 'customer_receiving' })
     | LedgerEntry,

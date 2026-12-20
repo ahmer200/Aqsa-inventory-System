@@ -1,5 +1,6 @@
 import type {
   ABMSDatabase,
+  CarryInvoice,
   CustomerReceivingEntry,
   InventoryItem,
   LedgerEntry,
@@ -59,6 +60,18 @@ export function generateNextInvoiceNo(sales: SaleInvoice[]): string {
     }
   }
   return `NA-${maxNum + 1}`;
+}
+
+export function generateNextCarryInvoiceNo(carryInvoices: CarryInvoice[] = []): string {
+  let maxNum = 1000;
+  for (const inv of carryInvoices) {
+    const match = /^CI-(\d+)$/i.exec((inv.invoiceNo || '').trim());
+    if (match) {
+      const n = Number(match[1]);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+  return `CI-${maxNum + 1}`;
 }
 
 export function calculatePricedRate(

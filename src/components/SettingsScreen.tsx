@@ -1,11 +1,11 @@
 import React, { useRef, useState } from 'react';
-import { BookOpen, Download, Pencil, Plus, RefreshCw, Shield, Trash2, Upload, X } from 'lucide-react';
+import { BookOpen, Download, Pencil, Plus, RefreshCw, Shield, Trash2, Upload, Wrench, X } from 'lucide-react';
 import { syncAlibabaOrders, testAlibabaConnection } from '../services/alibabaService';
 import { syncDarazOrders, testDarazConnection } from '../services/darazService';
 import { syncEbayOrders, testEbayConnection } from '../services/ebayService';
-import { parseYuplifyOrdersFile } from '../services/excelExportService';
 import { syncShopifyOrders, testShopifyConnection } from '../services/shopifyService';
 import { getAutoBackupList } from '../services/storageService';
+import { APP_VERSION } from '../utils/appVersion';
 import type {
   ABMSDatabase,
   CompanySettings,
@@ -47,8 +47,8 @@ interface SettingsScreenProps {
   onSavePlatformConfig: (platform: OnlinePlatformId, config: PlatformCredentialConfig) => void;
   onRemovePlatformConfig: (platform: OnlinePlatformId) => void;
   onLogAudit: (action: string) => void;
-  onImportYuplifyOrders: (orders: OnlineOrder[]) => void;
   onRestoreBackup: (restored: ABMSDatabase) => void;
+  onOpenAutoResolve?: () => void;
 }
 
 const PLATFORM_DEFS: {
@@ -128,12 +128,9 @@ const PLATFORM_DEFS: {
     storeLabel: 'Store Name',
     fields: [],
     manualSteps: [
-      '1) Yuplify ki API abhi aayi nahi, website par Developer APIs "coming soon" hai.',
-      '2) Order khud-ba-khud nahi aa sakta.',
-      '3) Yuplify dashboard > Orders kholo.',
-      '4) Spreadsheet export karo, Pro plan me hai.',
-      '5) File yahan Import button se import karo, order Online Orders me aa jayenge.',
-      '6) Jab API aayegi tab key wala option khulega.',
+      '1) Yuplify API is currently marked "coming soon" on their website.',
+      '2) Automatic order syncing will be enabled when Yuplify releases their API.',
+      '3) Until then, you can add Yuplify orders manually on the Online Orders screen.',
     ],
   },
   {
@@ -170,8 +167,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onSavePlatformConfig,
   onRemovePlatformConfig,
   onLogAudit,
-  onImportYuplifyOrders,
   onRestoreBackup,
+  onOpenAutoResolve,
 }) => {
   const { language, theme, t: ui, setLanguage, toggleTheme } = useUI();
   const [tab, setTab] = useState<'roles' | 'company' | 'master' | 'online' | 'backup' | 'audit'>('roles');
@@ -228,7 +225,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   }));
   const [platformStatusMsg, setPlatformStatusMsg] = useState<Record<string, string>>({});
   const [manualModalId, setManualModalId] = useState<OnlinePlatformId | null>(null);
-  const yuplifyInputRef = useRef<HTMLInputElement | null>(null);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
   const [backupMsg, setBackupMsg] = useState('');
 
@@ -476,8 +472,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       res = {
         ok: Boolean(mergedCfg.storeName),
         message: mergedCfg.storeName
-          ? 'Yuplify store saved. Use Import Yuplify Excel/CSV button (API coming soon).'
-          : 'Pehle Store Name lagao, manual parho',
+          ? 'Yuplify store saved. Add orders manually in Online Orders (API coming soon).'
+          : 'Please enter a Store Name first.',
       };
     }
 
@@ -565,6 +561,16 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <LanguageToggle language={language} onChange={setLanguage} />
           <ThemeToggle theme={theme} language={language} onToggle={toggleTheme} showLabel />
+          {onOpenAutoResolve && (
+            <button
+              type="button"
+              onClick={onOpenAutoResolve}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#0A1628] px-3 py-1.5 text-xs font-semibold text-[#D4AF37] hover:bg-[#D4AF37]/10 min-h-[34px] whitespace-nowrap"
+            >
+              <Wrench className="w-3.5 h-3.5 shrink-0" />
+              {language === 'ur' ? 'مسئلہ خود ٹھیک کریں' : 'Auto Resolve'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -1435,35 +1441,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                         Attach / Save
                       </button>
 
-                      {def.id === 'yuplify' ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => yuplifyInputRef.current?.click()}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#D4AF37] px-3 py-2 text-xs font-semibold text-[#D4AF37] min-h-[38px]"
-                          >
-                            <Upload className="w-3.5 h-3.5" />
-                            Import Yuplify Orders Excel/CSV
-                          </button>
-                          <input
-                            ref={yuplifyInputRef}
-                            type="file"
-                            accept=".xlsx,.xls,.csv"
-                            onChange={async (e) => {
-                              const file = e.target.files?.[0];
-                              if (!file) return;
-                              const imported = await parseYuplifyOrdersFile(file);
-                              onImportYuplifyOrders(imported);
-                              setPlatformStatusMsg((p) => ({
-                                ...p,
-                                yuplify: `Imported ${imported.length} Yuplify order(s).`,
-                              }));
-                              e.target.value = '';
-                            }}
-                            className="hidden"
-                          />
-                        </>
-                      ) : (
+                      {def.id !== 'yuplify' && (
                         <>
                           <button
                             type="button"
@@ -1580,11 +1558,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           <div className="rounded-xl border border-[#243B61] bg-[#13233F] p-5 flex flex-wrap items-center justify-between gap-4">
             <div>
               <h2 className="text-lg font-bold text-white">App Info</h2>
+              <p className="text-sm font-bold text-[#D4AF37] mt-1">
+                Version {APP_VERSION}
+              </p>
               <p className="text-xs text-slate-300 mt-1">
-                ABMS - Paid Version · N.A GEM&apos;S (Nazim Ahmer Nagina Farosh) · PKR (Rs) · DD.MM.YYYY
+                Aqsa Inventory System · Business Management System · PKR (Rs) · DD.MM.YYYY
               </p>
               <p className="text-xs text-slate-400 mt-0.5">
-                Firebase Config File: <span className="font-mono-num text-[#D4AF37]">src/config/firebaseConfig.ts</span>
+                {db.settings.companyName} · {db.settings.ownerName}
               </p>
             </div>
             <PWAInstallButton />

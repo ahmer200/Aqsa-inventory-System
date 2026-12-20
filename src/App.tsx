@@ -7,6 +7,8 @@ import {
   signOut,
 } from 'firebase/auth';
 import { AppShell } from './components/AppShell';
+import { AutoResolveModal } from './components/AutoResolveModal';
+import { CarryInvoiceScreen } from './components/CarryInvoiceScreen';
 import { ChatScreen } from './components/ChatScreen';
 import { DailyClosingScreen } from './components/DailyClosingScreen';
 import { DashboardScreen } from './components/DashboardScreen';
@@ -27,6 +29,7 @@ import { SaleReturnScreen } from './components/SaleReturnScreen';
 import { SaleScreen } from './components/SaleScreen';
 import { SettingsScreen } from './components/SettingsScreen';
 import { ShipmentsScreen } from './components/ShipmentsScreen';
+import { UserManualModal } from './components/UserManualModal';
 import {
   auth,
   googleProvider,
@@ -44,6 +47,7 @@ import {
 } from './services/storageService';
 import type {
   ABMSDatabase,
+  CarryInvoice,
   CashSaleEntry,
   CustomerReceivingEntry,
   FontSizeOption,
@@ -62,6 +66,11 @@ import type {
   UserAccount,
   VendorPaymentEntry,
 } from './types/abms';
+import {
+  APP_VERSION,
+  getUnauthorizedExcelMessage,
+  isAuthorizedExcelUser,
+} from './utils/appVersion';
 import { hashPassword, verifyPassword } from './utils/authCrypto';
 import {
   applyCreateSaleReturn,
@@ -91,36 +100,101 @@ interface NavEntry {
 
 class ErrorBoundary extends Component<
   { children: React.ReactNode },
-  { hasError: boolean; message: string }
+  { hasError: boolean; message: string; showAutoResolve: boolean; retryKey: number }
 > {
   constructor(props: { children: React.ReactNode }) {
     super(props);
-    this.state = { hasError: false, message: '' };
+    this.state = { hasError: false, message: '', showAutoResolve: false, retryKey: 0 };
   }
 
   static getDerivedStateFromError(error: Error) {
-    return { hasError: true, message: error.message };
+    return { hasError: true, message: error.message || 'Unknown error' };
+  }
+
+  componentDidCatch() {
+    // Auto-retry once automatically before showing the friendly error screen
+    try {
+      const retried = sessionStorage.getItem('abms_error_auto_retried');
+      if (!retried) {
+        sessionStorage.setItem('abms_error_auto_retried', '1');
+        window.setTimeout(() => {
+          this.setState((prev) => ({
+            hasError: false,
+            message: '',
+            showAutoResolve: false,
+            retryKey: prev.retryKey + 1,
+          }));
+        }, 120);
+      }
+    } catch {
+      // Ignore storage errors
+    }
   }
 
   render() {
     if (this.state.hasError) {
+      const savedLang = (() => {
+        try {
+          return localStorage.getItem(PREF_LANG_KEY) === 'ur' ? 'ur' : 'en';
+        } catch {
+          return 'en';
+        }
+      })() as LanguageOption;
+      const isUr = savedLang === 'ur';
+      const errCode = `UI_ERR_${this.state.message.replace(/[^a-zA-Z0-9]/g, '').slice(0, 12).toUpperCase() || 'UNKNOWN'}`;
+
       return (
-        <div className="min-h-screen bg-[#0A1628] text-slate-100 flex items-center justify-center p-6">
-          <div className="max-w-md rounded-xl border border-red-500/40 bg-[#13233F] p-6 space-y-3">
-            <h2 className="text-lg font-bold text-red-300">Application Error</h2>
-            <p className="text-xs text-slate-300 break-words">{this.state.message}</p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="rounded-lg bg-[#D4AF37] px-4 py-2 text-xs font-bold text-[#0A1628]"
-            >
-              Reload ABMS
-            </button>
+        <div
+          dir={isUr ? 'rtl' : 'ltr'}
+          className="min-h-screen bg-[#0A1628] text-slate-100 flex items-center justify-center p-6"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[#D4AF37]/60 bg-[#13233F] p-6 space-y-4 text-center shadow-2xl">
+            <h2 className="text-xl font-bold text-[#D4AF37]">
+              {isUr ? 'کچھ مسئلہ آ گیا' : 'Something went wrong'}
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+              {isUr
+                ? 'پریشان نہ ہوں، آپ کا کاروباری ڈیٹا مکمل محفوظ ہے۔ نیچے دیے گئے بٹن سے مسئلہ خود ٹھیک کریں یا دوبارہ کوشش کریں۔'
+                : 'Do not worry — your business data is completely safe. Tap Auto Resolve to fix common issues or try again.'}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => this.setState({ showAutoResolve: true })}
+                className="rounded-lg bg-[#D4AF37] px-5 py-2.5 text-sm font-bold text-[#0A1628] min-h-[44px]"
+              >
+                {isUr ? 'مسئلہ خود ٹھیک کریں' : 'Auto Resolve'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    sessionStorage.removeItem('abms_error_auto_retried');
+                  } catch {
+                    // Ignore
+                  }
+                  window.location.reload();
+                }}
+                className="rounded-lg border border-[#243B61] bg-[#0A1628] px-5 py-2.5 text-sm font-semibold text-slate-200 hover:border-[#D4AF37] min-h-[44px]"
+              >
+                {isUr ? 'دوبارہ کوشش کریں' : 'Try Again'}
+              </button>
+            </div>
+            <p dir="ltr" className="pt-2 font-mono-num text-[10px] text-slate-400 break-words">
+              Code: {errCode}
+            </p>
           </div>
+
+          <AutoResolveModal
+            isOpen={this.state.showAutoResolve}
+            onClose={() => this.setState({ showAutoResolve: false })}
+            language={savedLang}
+            triggeredFromCrash
+          />
         </div>
       );
     }
-    return this.props.children;
+    return <React.Fragment key={this.state.retryKey}>{this.props.children}</React.Fragment>;
   }
 }
 
@@ -130,7 +204,7 @@ function ABMSAppContent() {
     localStorage.getItem(SESSION_KEY),
   );
   const [activeScreen, setActiveScreen] = useState<ScreenId>('dashboard');
-  const [rozanaTab, setRozanaTab] = useState<RozanaTabId>('cash_sale');
+  const [rozanaTab, setRozanaTab] = useState<RozanaTabId>('customer_receiving');
   const [rozanaViewMode, setRozanaViewMode] = useState<'list' | 'add'>('list');
   const [navStack, setNavStack] = useState<NavEntry[]>([{ screen: 'dashboard' }]);
   const navStackRef = useRef<NavEntry[]>([{ screen: 'dashboard' }]);
@@ -163,7 +237,13 @@ function ABMSAppContent() {
   const [openReturnInvoice, setOpenReturnInvoice] = useState<SaleReturnInvoice | null>(null);
   const [saleReturnPrefillInv, setSaleReturnPrefillInv] = useState<string>('');
   const [stickerItem, setStickerItem] = useState<InventoryItem | null>(null);
+  const [showAutoResolve, setShowAutoResolve] = useState(false);
+  const [showManual, setShowManual] = useState(false);
   const [qrBanner, setQrBanner] = useState<string>('');
+  const [excelErrorBanner, setExcelErrorBanner] = useState<string>('');
+  const [updateAvailableVersion, setUpdateAvailableVersion] = useState<string | null>(null);
+  const [showUpdateConfirmModal, setShowUpdateConfirmModal] = useState(false);
+  const [updateInProgress, setUpdateInProgress] = useState(false);
   const [handledUrlQr, setHandledUrlQr] = useState(false);
   const [showPostLoginSplash, setShowPostLoginSplash] = useState(false);
   const handleSplashComplete = useCallback(() => {
@@ -237,6 +317,90 @@ function ABMSAppContent() {
     return () => unsub();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Auto-update check across all deployed copies (never forces re-login or deletes data)
+  useEffect(() => {
+    let cancelled = false;
+    const checkForAppUpdate = async () => {
+      try {
+        if (navigator.serviceWorker) {
+          const reg = await navigator.serviceWorker.getRegistration();
+          if (reg) {
+            await reg.update().catch(() => {});
+          }
+        }
+        const res = await fetch(`/version.json?t=${Date.now()}`, {
+          cache: 'no-store',
+          headers: { 'Cache-Control': 'no-cache' },
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { version?: string };
+        const remoteVersion = typeof data?.version === 'string' ? data.version.trim() : '';
+        if (!cancelled && remoteVersion && remoteVersion !== APP_VERSION) {
+          setUpdateAvailableVersion(remoteVersion);
+        }
+      } catch {
+        // Offline or transient network issue — ignore silently
+      }
+    };
+
+    checkForAppUpdate();
+    const intervalId = window.setInterval(checkForAppUpdate, 5 * 60 * 1000);
+    const onFocus = () => {
+      checkForAppUpdate();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkForAppUpdate();
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  const executeSafeAppUpdate = useCallback(async () => {
+    setUpdateInProgress(true);
+    try {
+      if ('caches' in window) {
+        const cacheNames = await caches.keys();
+        await Promise.all(cacheNames.map((name) => caches.delete(name)));
+      }
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg) {
+          await reg.update().catch(() => {});
+          if (reg.waiting) {
+            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          }
+        }
+      }
+    } catch {
+      // Proceed to reload even if cache clearing fails
+    }
+    window.location.reload();
+  }, []);
+
+  const handleRequestAppUpdate = useCallback(() => {
+    let isDirty = false;
+    for (const val of dirtyFormsRef.current.values()) {
+      if (val) {
+        isDirty = true;
+        break;
+      }
+    }
+    if (isDirty) {
+      setShowUpdateConfirmModal(true);
+      return;
+    }
+    executeSafeAppUpdate();
+  }, [executeSafeAppUpdate]);
 
   // Handle QR deep link ?inv=NA-1215&cust=...&amt=... AFTER login
   useEffect(() => {
@@ -378,6 +542,14 @@ function ABMSAppContent() {
       setShowUnsavedModal(false);
       return;
     }
+    if (showAutoResolve) {
+      setShowAutoResolve(false);
+      return;
+    }
+    if (showManual) {
+      setShowManual(false);
+      return;
+    }
     if (openInvoiceId) {
       setOpenInvoiceId(null);
       return;
@@ -402,7 +574,7 @@ function ABMSAppContent() {
     }
     // 3. Step back one level (or show "You are on Dashboard" toast)
     executePopBack();
-  }, [showUnsavedModal, openInvoiceId, openReturnInvoice, stickerItem, hasDirtyForm, executePopBack]);
+  }, [showUnsavedModal, showAutoResolve, showManual, openInvoiceId, openReturnInvoice, stickerItem, hasDirtyForm, executePopBack]);
 
   // Guard browser / hardware Back button
   useEffect(() => {
@@ -648,7 +820,7 @@ function ABMSAppContent() {
     setQrBanner('');
     setShowPostLoginSplash(false);
     setActiveScreen('dashboard');
-    setRozanaTab('cash_sale');
+    setRozanaTab('customer_receiving');
     setRozanaViewMode('list');
     setNavStack([{ screen: 'dashboard' }]);
     navStackRef.current = [{ screen: 'dashboard' }];
@@ -733,6 +905,7 @@ function ABMSAppContent() {
     if (
       screen !== 'news_rates' &&
       screen !== 'rozana_entry' &&
+      screen !== 'carry_invoice' &&
       screen !== 'sale_return' &&
       currentUser.role !== 'Owner' &&
       !currentUser.allowedScreens.includes(screen)
@@ -1150,9 +1323,56 @@ function ABMSAppContent() {
     deleteRozanaEntryFromFirestore(id).catch(() => {});
   };
 
+  // ---------------- Carry Invoice Handlers ----------------
+  const handleAddCarryInvoice = (invoice: CarryInvoice) => {
+    updateDatabase(
+      (prev) => ({
+        ...prev,
+        carryInvoices: [invoice, ...(prev.carryInvoices || [])],
+      }),
+      `Carry Invoice created: ${invoice.invoiceNo} (${invoice.customerName}, ${invoice.via}, Rs ${invoice.amount})`,
+    );
+    syncRozanaEntryToFirestore({ ...invoice, kind: 'carry_invoice' }).catch(() => {});
+  };
+
+  const handleUpdateCarryInvoice = (invoice: CarryInvoice) => {
+    if (!currentUser || currentUser.role !== 'Owner') return;
+    updateDatabase(
+      (prev) => ({
+        ...prev,
+        carryInvoices: (prev.carryInvoices || []).map((ci) =>
+          ci.id === invoice.id ? invoice : ci,
+        ),
+      }),
+      `Carry Invoice updated: ${invoice.invoiceNo} (${invoice.customerName}, Rs ${invoice.amount})`,
+    );
+    syncRozanaEntryToFirestore({ ...invoice, kind: 'carry_invoice' }).catch(() => {});
+  };
+
+  const handleDeleteCarryInvoice = (id: string) => {
+    if (!currentUser || currentUser.role !== 'Owner') return;
+    const target = (db.carryInvoices || []).find((ci) => ci.id === id);
+    updateDatabase(
+      (prev) => ({
+        ...prev,
+        carryInvoices: (prev.carryInvoices || []).filter((ci) => ci.id !== id),
+      }),
+      `Carry Invoice deleted: ${target?.invoiceNo || id} (${target?.customerName || ''})`,
+    );
+    deleteRozanaEntryFromFirestore(id).catch(() => {});
+  };
+
   const handleDownloadFullExcel = async () => {
-    if (currentUser?.role !== 'Owner') return;
-    await downloadFullSoftwareExcel(db, language);
+    if (!isAuthorizedExcelUser(currentUser?.email)) {
+      setExcelErrorBanner(getUnauthorizedExcelMessage(language));
+      return;
+    }
+    const res = await downloadFullSoftwareExcel(db, language, currentUser?.email);
+    if (!res.ok) {
+      setExcelErrorBanner(res.error || getUnauthorizedExcelMessage(language));
+      return;
+    }
+    setExcelErrorBanner('');
     updateDatabase((prev) => prev, 'Downloaded Full Software Excel (ABMS_Full_Software.xlsx)');
   };
 
@@ -1251,8 +1471,51 @@ function ABMSAppContent() {
         onToggleTheme={handleToggleTheme}
         onNavigate={handleNavigate}
         onGoBack={handleGoBack}
+        onOpenAutoResolve={() => setShowAutoResolve(true)}
+        onOpenManual={() => setShowManual(true)}
         onLogout={handleLogout}
       >
+        {updateAvailableVersion && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="no-print mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#D4AF37] bg-[#13233F] px-4 py-3 text-xs sm:text-sm text-[#F5E6B3] shadow-lg"
+          >
+            <div className="flex items-center gap-2 font-semibold">
+              <span>
+                {language === 'ur' ? 'نیا اپڈیٹ آ گیا ہے' : 'New update aa gaya hai'}
+              </span>
+              <span className="font-mono-num text-[11px] opacity-80">
+                (v{updateAvailableVersion})
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={updateInProgress}
+              onClick={handleRequestAppUpdate}
+              className="rounded-lg bg-[#D4AF37] px-4 py-1.5 text-xs font-bold text-[#0A1628] hover:bg-[#c29f30] disabled:opacity-60 min-h-[36px]"
+            >
+              {language === 'ur' ? 'اپڈیٹ کریں' : 'Update Karen'}
+            </button>
+          </div>
+        )}
+
+        {excelErrorBanner && (
+          <div
+            role="alert"
+            className="no-print mb-4 flex items-center justify-between gap-3 rounded-xl border border-rose-500/50 bg-rose-950/60 px-4 py-3 text-xs sm:text-sm text-rose-100"
+          >
+            <span className="font-semibold">{excelErrorBanner}</span>
+            <button
+              type="button"
+              onClick={() => setExcelErrorBanner('')}
+              className="rounded border border-rose-400/40 px-2.5 py-1 text-xs text-rose-100"
+            >
+              {uiContextValue.t.close}
+            </button>
+          </div>
+        )}
+
         {qrBanner && (
           <div className="no-print mb-4 flex items-center justify-between gap-3 rounded-xl border border-[#D4AF37] bg-[#13233F] px-4 py-3 text-xs sm:text-sm text-[#F5E6B3]">
             <span className="font-semibold">{qrBanner}</span>
@@ -1331,6 +1594,16 @@ function ABMSAppContent() {
           />
         )}
 
+        {activeScreen === 'carry_invoice' && (
+          <CarryInvoiceScreen
+            db={db}
+            currentUser={currentUser}
+            onAddCarryInvoice={handleAddCarryInvoice}
+            onUpdateCarryInvoice={handleUpdateCarryInvoice}
+            onDeleteCarryInvoice={handleDeleteCarryInvoice}
+          />
+        )}
+
         {activeScreen === 'sale' && (
           <SaleScreen
             db={db}
@@ -1397,15 +1670,6 @@ function ABMSAppContent() {
               updateDatabase(
                 (prev) => ({ ...prev, settings: { ...prev.settings, rmbRate: rate } }),
                 `Updated RMB to PKR rate: ${rate}`,
-              )
-            }
-            onImportBulkItems={(added, skipped) =>
-              updateDatabase(
-                (prev) => ({
-                  ...prev,
-                  inventory: [...added, ...prev.inventory],
-                }),
-                `Bulk Inventory Import: Added ${added.length}, Skipped ${skipped.length}`,
               )
             }
             onUpdateItem={(updated) =>
@@ -1567,18 +1831,6 @@ function ABMSAppContent() {
                 `Added online order: ${order.orderId} (${order.platform})`,
               )
             }
-            onImportYuplifyOrders={(orders) =>
-              updateDatabase(
-                (prev) => ({
-                  ...prev,
-                  onlineState: {
-                    ...prev.onlineState,
-                    orders: [...orders, ...prev.onlineState.orders],
-                  },
-                }),
-                `Imported ${orders.length} Yuplify order(s)`,
-              )
-            }
             onUpdateOrderStatus={(id: string, status: OnlineOrderStatus) =>
               updateDatabase(
                 (prev) => ({
@@ -1690,21 +1942,10 @@ function ABMSAppContent() {
               )
             }
             onLogAudit={(action) => updateDatabase((prev) => prev, action)}
-            onImportYuplifyOrders={(orders) =>
-              updateDatabase(
-                (prev) => ({
-                  ...prev,
-                  onlineState: {
-                    ...prev.onlineState,
-                    orders: [...orders, ...prev.onlineState.orders],
-                  },
-                }),
-                `Imported ${orders.length} Yuplify order(s)`,
-              )
-            }
             onRestoreBackup={(restored) =>
               updateDatabase(() => restored, 'Restored database from JSON backup')
             }
+            onOpenAutoResolve={() => setShowAutoResolve(true)}
           />
         )}
       </AppShell>
@@ -1728,6 +1969,21 @@ function ABMSAppContent() {
         onClose={() => setOpenReturnInvoice(null)}
       />
       <QRStickerModal item={stickerItem} onClose={() => setStickerItem(null)} />
+      <AutoResolveModal
+        isOpen={showAutoResolve}
+        onClose={() => setShowAutoResolve(false)}
+        language={language}
+        db={db}
+        onResetTheme={handleThemeChange}
+        onResetLanguage={handleLanguageChange}
+        onInvalidSession={handleLogout}
+      />
+      <UserManualModal
+        isOpen={showManual}
+        onClose={() => setShowManual(false)}
+        language={language}
+        companyName={db.settings.companyName}
+      />
       <OfflineIndicator />
       {showPostLoginSplash && (
         <PostLoginSplash
@@ -1774,6 +2030,45 @@ function ABMSAppContent() {
                 className="rounded-lg bg-[#D4AF37] px-4 py-2 text-xs font-bold text-[#0A1628] min-h-[40px]"
               >
                 {uiContextValue.t.discardAndGoBack}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Update With Unsaved Form Changes */}
+      {showUpdateConfirmModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="no-print fixed inset-0 z-[96] flex items-center justify-center bg-black/75 p-4"
+        >
+          <div className="w-full max-w-md rounded-xl border border-[#D4AF37] bg-[#13233F] p-5 space-y-4">
+            <h3 className="text-base font-bold text-[#D4AF37]">
+              {language === 'ur' ? 'نیا اپڈیٹ آ گیا ہے' : 'New update aa gaya hai'}
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-200">
+              {language === 'ur'
+                ? 'آپ کے فارم میں غیر محفوظ تبدیلیاں ہیں۔ اپڈیٹ کرنے سے یہ صفحہ ریفریش ہو جائے گا۔ آپ کا محفوظ ڈیٹا اور لاگ ان برقرار رہے گا۔'
+                : 'You have unsaved changes in your form. Updating will refresh the page. Your saved data and login session will remain safe.'}
+            </p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowUpdateConfirmModal(false)}
+                className="rounded-lg border border-[#243B61] px-4 py-2 text-xs font-semibold text-slate-200 min-h-[40px]"
+              >
+                {language === 'ur' ? 'پہلے محفوظ کریں' : 'Stay & Save'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowUpdateConfirmModal(false);
+                  executeSafeAppUpdate();
+                }}
+                className="rounded-lg bg-[#D4AF37] px-4 py-2 text-xs font-bold text-[#0A1628] min-h-[40px]"
+              >
+                {language === 'ur' ? 'اپڈیٹ کریں' : 'Update Karen'}
               </button>
             </div>
           </div>

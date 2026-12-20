@@ -690,7 +690,7 @@ export const SaleScreen: React.FC<SaleScreenProps> = ({
                 <option value="Cash">Cash</option>
                 <option value="Bank">Bank</option>
                 <option value="JazzCash">JazzCash</option>
-                <option value="EasyPaisa">EasyPaisa</option>
+                <option value="EasyPaisa">Easypaisa</option>
               </select>
             </div>
             <div>

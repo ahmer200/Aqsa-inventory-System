@@ -5,7 +5,7 @@ import * as XLSX from 'xlsx';
 import { buildFullSoftwareWorkbookBuffer, FULL_WORKBOOK_SHEET_ORDER } from './excelExportService';
 import { createInitialDatabase } from '../utils/seedData';
 
-test('ABMS_Full_Software.xlsx generates 16 sheets in exact order with live formulas and excludes online secrets', async () => {
+test('ABMS_Full_Software.xlsx generates all sheets in exact order with live formulas and excludes online secrets', async () => {
   const db = createInitialDatabase();
   db.onlineState.active = true;
   db.onlineState.platforms.daraz.storeName = 'SecretDarazStore';
@@ -25,6 +25,24 @@ test('ABMS_Full_Software.xlsx generates 16 sheets in exact order with live formu
     amount: 5500,
     status: 'Pending',
   });
+  db.carryInvoices = [
+    {
+      id: 'ci_test_1',
+      invoiceNo: 'CI-1001',
+      date: '20.12.2026',
+      customerName: 'Test Carry Customer',
+      boxCount: 3,
+      via: 'By Air',
+      totalWeightKg: 12.5,
+      ratePerKg: 1200,
+      amount: 15000,
+      note: 'Fragile',
+      createdAt: '20.12.2026 10:00 PKT',
+      createdAtMs: 1766206800000,
+      createdBy: 'Owner',
+      createdByEmail: 'ahmer.iqbal.khan@gmail.com',
+    },
+  ];
 
   const buffer = await buildFullSoftwareWorkbookBuffer(db);
   const wb = XLSX.read(buffer, { type: 'array' });
@@ -43,6 +61,10 @@ test('ABMS_Full_Software.xlsx generates 16 sheets in exact order with live formu
   assert.match(wb.Sheets['Shipments']['L4'].f || '', /"Paid"/);
   assert.match(wb.Sheets['Vendors']['E4'].f || '', /SUMIF\(Purchase!/);
   assert.match(wb.Sheets['Customers']['E4'].f || '', /SUMIF\(Sale!/);
+  assert.match(wb.Sheets['Customers']['F4'].f || '', /'Received Payment'!/);
+  assert.equal(wb.Sheets['Carry Invoice']['A4'].v, 'CI-1001');
+  assert.equal(wb.Sheets['Carry Invoice']['H4'].v, 15000);
+  assert.ok(wb.Sheets['Aaj ka Hisab']);
 
   // Verify named range RMB_Rate and Print_Area
   const names = (wb.Workbook?.Names || []).map((n) => n.Name);

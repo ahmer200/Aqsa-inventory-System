@@ -81,7 +81,7 @@ const PAYMENT_METHODS: PaymentMethod[] = ['Cash', 'Bank', 'EasyPaisa', 'JazzCash
 export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
   db,
   currentUser,
-  initialTab = 'cash_sale',
+  initialTab = 'customer_receiving',
   activeTabOverride,
   viewModeOverride,
   onChangeTab,
@@ -138,7 +138,6 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
   );
 
   const tabItems: { id: RozanaTabId; label: string; icon: React.FC<{ className?: string }> }[] = [
-    { id: 'cash_sale', label: t.cashSale, icon: ShoppingCart },
     { id: 'customer_receiving', label: t.customerReceiving, icon: ArrowDownLeft },
     { id: 'vendor_payment', label: t.vendorPayment, icon: ArrowUpRight },
     { id: 'expense', label: t.expense, icon: Receipt },
@@ -1737,13 +1736,7 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
       {activeTab === 'aaj_ka_hisab' && (
         <div className="space-y-5">
           {/* Summary Totals */}
-          <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3">
-            <div className="rounded-xl border border-sky-500/40 bg-[#13233F] p-3.5">
-              <span className="block text-[11px] font-bold text-sky-300">{t.todaysCashSale}</span>
-              <span className="mt-1 block font-mono-num text-base font-bold text-white">
-                {formatPKR(totals.totalCashSale)}
-              </span>
-            </div>
+          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
             <div className="rounded-xl border border-emerald-500/40 bg-[#13233F] p-3.5">
               <span className="block text-[11px] font-bold text-emerald-300">{t.todaysReceiving}</span>
               <span className="mt-1 block font-mono-num text-base font-bold text-white">
@@ -1788,7 +1781,6 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
               {(
                 [
                   { id: 'all', label: t.all },
-                  { id: 'cash_sale', label: t.cashSale },
                   { id: 'customer_receiving', label: t.customerReceiving },
                   { id: 'vendor_payment', label: t.vendorPayment },
                   { id: 'expense', label: t.expense },

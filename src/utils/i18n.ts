@@ -9,6 +9,7 @@ export interface Translations {
   expense: string;
   dashboard: string;
   rozanaEntry: string;
+  carryInvoice: string;
   todaysAccount: string;
   customer: string;
   vendor: string;
@@ -309,15 +310,42 @@ export interface Translations {
   stayLoggedIn: string;
   logoutNow: string;
   loggedOutIdleMsg: string;
+
+  // Carry Invoice
+  carryInvoiceDesc: string;
+  addCarryInvoice: string;
+  editCarryInvoice: string;
+  invoiceNo: string;
+  noOfBoxBale: string;
+  via: string;
+  bySea: string;
+  byAir: string;
+  totalWeightKg: string;
+  ratePerKg: string;
+  totalAmount: string;
+  thankYou: string;
+  carryInvoiceFooterNote: string;
+  saveCarryInvoice: string;
+  carryInvoiceSaved: string;
+  carryInvoiceUpdated: string;
+  carryInvoiceDeleted: string;
+  shareWhatsApp: string;
+  printDownloadPdf: string;
+  noCarryInvoices: string;
+  customerRequiredError: string;
+  weightRequiredError: string;
+  boxCountRequiredError: string;
+  carryInvoiceStockNote: string;
 }
 
 const EN: Translations = {
   cashSale: 'Cash Sale',
-  customerReceiving: 'Customer Receiving',
+  customerReceiving: 'Received Payment',
   vendorPayment: 'Vendor Payment',
   expense: 'Expense',
   dashboard: 'Dashboard',
-  rozanaEntry: 'Rozana Entry',
+  rozanaEntry: 'Quick Entry',
+  carryInvoice: 'Carry Invoice',
   todaysAccount: "Today's Account",
   customer: 'Customer',
   vendor: 'Vendor',
@@ -384,19 +412,19 @@ const EN: Translations = {
   downloadFullExcel: 'DOWNLOAD FULL SOFTWARE AS EXCEL',
   buildingWorkbook: 'Building Workbook...',
   rozanaEntryDesc:
-    'Quick daily entries for Cash Sale, Customer Receiving, Vendor Payment, and Expense.',
+    'Quick daily entries for Received Payment, Vendor Payment, and Expense.',
   cashSaleHint: 'Reduces stock · Adds to sales & profit',
-  customerReceivingHint: 'Reduces customer balance · Not new sale',
-  vendorPaymentHint: 'Reduces vendor payable · Not expense',
+  customerReceivingHint: 'Reduces customer balance · Not a new sale',
+  vendorPaymentHint: 'Reduces vendor payable · Not an expense',
   expenseHint: 'Non-refundable · Deducted in profit/loss',
   todaysCashSale: "Today's Cash Sale",
-  todaysReceiving: "Today's Receiving",
+  todaysReceiving: "Today's Received Payment",
   todaysExpense: "Today's Expense",
   todaysVendorPayment: "Today's Vendor Payment",
   totalPaymentDue: 'Total Payment Due',
   netCustomerReceivable: 'Net customer receivable',
   cashSalesTodayDesc: 'Cash sales recorded today',
-  receivingsTodayDesc: 'Customer payments received today',
+  receivingsTodayDesc: 'Payments received from customers today',
   expensesTodayDesc: 'Non-refundable expenses today',
   vendorPaymentsTodayDesc: 'Paid to vendors today',
   paymentDueCap: 'PAYMENT DUE',
@@ -483,13 +511,13 @@ const EN: Translations = {
   udhaarBeforeReceiving: 'Receivable Balance (Before)',
   balanceAfterReceiving: 'Balance (After)',
   advanceAmount: 'Advance',
-  receivingSaved: 'Customer receiving saved. Customer balance updated.',
-  receivingUpdated: 'Customer receiving updated. Balance auto-corrected.',
-  receivingDeleted: 'Customer receiving deleted. Balance auto-corrected.',
+  receivingSaved: 'Received payment saved. Customer balance updated.',
+  receivingUpdated: 'Received payment updated. Balance auto-corrected.',
+  receivingDeleted: 'Received payment deleted. Balance auto-corrected.',
   receivingAccountingNote: 'Reduces customer receivable balance. This is NOT a new sale and is not double-counted in sales.',
-  saveReceiving: 'Save Customer Receiving',
-  recentReceivings: 'Recent Customer Receivings',
-  customerAdvanceTitle: 'Advance Receiving Warning',
+  saveReceiving: 'Save Received Payment',
+  recentReceivings: 'Recent Received Payments',
+  customerAdvanceTitle: 'Advance Payment Warning',
   customerAdvanceBody: 'Amount is greater than the customer balance. Extra amount will be saved as customer advance.',
 
   selectVendor: 'Select Vendor',
@@ -553,7 +581,7 @@ const EN: Translations = {
   grossProfit: 'Gross Profit (Sales + Cash Sales - Cost)',
   totalExpenses: 'Total Expenses (Non-Refundable)',
   netProfit: 'Net Profit (After Expenses)',
-  profitLossNote: 'Note: Vendor Payments are not counted as expenses and Customer Receivings are not counted as new sales.',
+  profitLossNote: 'Note: Vendor Payments are not counted as expenses and Received Payments are not counted as new sales.',
   dailyClosingTitle: 'Daily Closing',
   dailyClosingDesc: 'Live cash and digital closing calculated from real transactions on',
   todaySale: 'Today Sale',
@@ -561,7 +589,7 @@ const EN: Translations = {
   returnsLabel: 'Returns',
   bankIn: 'Bank In',
   jazzCashIn: 'JazzCash In',
-  easyPaisaIn: 'EasyPaisa In',
+  easyPaisaIn: 'Easypaisa In',
   todayPurchasePaid: 'Today Purchase (Paid)',
   extraExpense: 'Extra Expense',
   carry: 'Carry',
@@ -598,7 +626,7 @@ const EN: Translations = {
   stayOnForm: 'Stay on Form',
   discardAndGoBack: 'Discard & Go Back',
   addCashSale: 'Add Cash Sale',
-  addCustomerReceiving: 'Add Customer Receiving',
+  addCustomerReceiving: 'Add Received Payment',
   addVendorPayment: 'Add Vendor Payment',
   addExpense: 'Add Expense',
 
@@ -608,16 +636,42 @@ const EN: Translations = {
   stayLoggedIn: 'Stay Logged In',
   logoutNow: 'Logout Now',
   loggedOutIdleMsg: 'You were logged out due to 10 minutes of inactivity.',
+
+  carryInvoiceDesc: 'Create, print, download PDF, and share shipping/carry bills without changing stock.',
+  addCarryInvoice: 'New Carry Invoice',
+  editCarryInvoice: 'Edit Carry Invoice',
+  invoiceNo: 'Invoice No',
+  noOfBoxBale: 'No. of Box/Bale',
+  via: 'Via',
+  bySea: 'By Sea',
+  byAir: 'By Air',
+  totalWeightKg: 'Total Weight (kg)',
+  ratePerKg: 'Rate (per kg)',
+  totalAmount: 'Total Amount',
+  thankYou: 'Thank You',
+  carryInvoiceFooterNote: 'Note: Please pay this bill in cash.',
+  saveCarryInvoice: 'Save Carry Invoice',
+  carryInvoiceSaved: 'Carry invoice saved.',
+  carryInvoiceUpdated: 'Carry invoice updated.',
+  carryInvoiceDeleted: 'Carry invoice deleted.',
+  shareWhatsApp: 'Share on WhatsApp',
+  printDownloadPdf: 'Print / PDF',
+  noCarryInvoices: 'No carry invoices found.',
+  customerRequiredError: 'Customer name is required.',
+  weightRequiredError: 'Total weight must be greater than 0.',
+  boxCountRequiredError: 'No. of Box/Bale must be greater than 0.',
+  carryInvoiceStockNote: 'Carry Invoice is a separate bill and does not change inventory stock.',
 };
 
 const UR: Translations = {
   // Exact requested Urdu script translations
   cashSale: 'نقد فروخت',
-  customerReceiving: 'کسٹمر سے وصولی',
+  customerReceiving: 'وصول شدہ ادائیگی',
   vendorPayment: 'وینڈر کو ادائیگی',
   expense: 'اخراجات',
   dashboard: 'ڈیش بورڈ',
-  rozanaEntry: 'روزانہ اندراج',
+  rozanaEntry: 'فوری اندراج',
+  carryInvoice: 'کیری انوائس',
   todaysAccount: 'آج کا حساب',
   customer: 'کسٹمر',
   vendor: 'وینڈر',
@@ -684,13 +738,13 @@ const UR: Translations = {
   downloadFullExcel: 'مکمل سافٹ ویئر ایکسل میں ڈاؤن لوڈ کریں',
   buildingWorkbook: 'فائل تیار ہو رہی ہے...',
   rozanaEntryDesc:
-    'نقد فروخت، کسٹمر سے وصولی، وینڈر کو ادائیگی، اور اخراجات کا فوری روزانہ اندراج۔',
+    'وصول شدہ ادائیگی، وینڈر کو ادائیگی، اور اخراجات کا فوری اندراج۔',
   cashSaleHint: 'اسٹاک کم ہوگا · فروخت اور منافع میں شامل',
   customerReceivingHint: 'کسٹمر کا ادھار کم ہوگا · نئی فروخت نہیں',
   vendorPaymentHint: 'وینڈر کا قابل ادا بیلنس کم ہوگا · اخراجات نہیں',
   expenseHint: 'ناقابل واپسی · منافع و نقصان سے منہا',
   todaysCashSale: 'آج کی نقد فروخت',
-  todaysReceiving: 'آج کی وصولی',
+  todaysReceiving: 'آج کی وصول شدہ ادائیگی',
   todaysExpense: 'آج کے اخراجات',
   todaysVendorPayment: 'آج کی وینڈر ادائیگی',
   totalPaymentDue: 'کل واجب الوصول رقم',
@@ -783,12 +837,12 @@ const UR: Translations = {
   udhaarBeforeReceiving: 'وصولی سے پہلے واجب الوصول بیلنس',
   balanceAfterReceiving: 'وصولی کے بعد بیلنس',
   advanceAmount: 'پیشگی رقم',
-  receivingSaved: 'کسٹمر سے وصولی محفوظ ہو گئی۔ بیلنس اپ ڈیٹ ہو گیا۔',
-  receivingUpdated: 'کسٹمر سے وصولی اپ ڈیٹ ہو گئی۔ بیلنس خودکار درست ہو گیا۔',
-  receivingDeleted: 'کسٹمر سے وصولی حذف ہو گئی۔ بیلنس خودکار درست ہو گیا۔',
+  receivingSaved: 'وصول شدہ ادائیگی محفوظ ہو گئی۔ بیلنس اپ ڈیٹ ہو گیا۔',
+  receivingUpdated: 'وصول شدہ ادائیگی اپ ڈیٹ ہو گئی۔ بیلنس خودکار درست ہو گیا۔',
+  receivingDeleted: 'وصول شدہ ادائیگی حذف ہو گئی۔ بیلنس خودکار درست ہو گیا۔',
   receivingAccountingNote: 'یہ کسٹمر کا ادھار کم کرے گا۔ یہ نئی فروخت نہیں ہے اور فروخت میں دوبارہ شمار نہیں ہوگا۔',
-  saveReceiving: 'وصولی محفوظ کریں',
-  recentReceivings: 'حالیہ کسٹمر وصولیاں',
+  saveReceiving: 'وصول شدہ ادائیگی محفوظ کریں',
+  recentReceivings: 'حالیہ وصول شدہ ادائیگیاں',
   customerAdvanceTitle: 'پیشگی وصولی کی تنبیہ',
   customerAdvanceBody: 'رقم کسٹمر کے بیلنس سے زیادہ ہے۔ اضافی رقم کسٹمر کی پیشگی رقم کے طور پر محفوظ ہوگی۔',
 
@@ -898,7 +952,7 @@ const UR: Translations = {
   stayOnForm: 'فارم پر رہیں',
   discardAndGoBack: 'چھوڑ کر واپس جائیں',
   addCashSale: 'نقد فروخت شامل کریں',
-  addCustomerReceiving: 'کسٹمر وصولی شامل کریں',
+  addCustomerReceiving: 'وصول شدہ ادائیگی شامل کریں',
   addVendorPayment: 'وینڈر ادائیگی شامل کریں',
   addExpense: 'اخراجات شامل کریں',
 
@@ -908,6 +962,31 @@ const UR: Translations = {
   stayLoggedIn: 'لاگ ان رہیں',
   logoutNow: 'ابھی لاگ آؤٹ کریں',
   loggedOutIdleMsg: '10 منٹ تک غیر فعال رہنے کی وجہ سے آپ کو خودکار لاگ آؤٹ کر دیا گیا ہے۔',
+
+  carryInvoiceDesc: 'اسٹاک تبدیل کیے بغیر کیری انوائس بنائیں، پرنٹ کریں، پی ڈی ایف ڈاؤن لوڈ اور واٹس ایپ پر شیئر کریں۔',
+  addCarryInvoice: 'نئی کیری انوائس',
+  editCarryInvoice: 'کیری انوائس میں ترمیم کریں',
+  invoiceNo: 'انوائس نمبر',
+  noOfBoxBale: 'بکس/بیل کی تعداد',
+  via: 'ذریعہ',
+  bySea: 'بحری راستے سے',
+  byAir: 'ہوائی راستے سے',
+  totalWeightKg: 'کل وزن',
+  ratePerKg: 'ریٹ',
+  totalAmount: 'کل رقم',
+  thankYou: 'شکریہ',
+  carryInvoiceFooterNote: 'نوٹ: براہ کرم یہ بل نقد ادا کریں۔',
+  saveCarryInvoice: 'کیری انوائس محفوظ کریں',
+  carryInvoiceSaved: 'کیری انوائس محفوظ ہو گئی۔',
+  carryInvoiceUpdated: 'کیری انوائس اپ ڈیٹ ہو گئی۔',
+  carryInvoiceDeleted: 'کیری انوائس حذف ہو گئی۔',
+  shareWhatsApp: 'واٹس ایپ پر شیئر کریں',
+  printDownloadPdf: 'پرنٹ / پی ڈی ایف',
+  noCarryInvoices: 'کوئی کیری انوائس نہیں ملی۔',
+  customerRequiredError: 'کسٹمر کا نام درج کرنا ضروری ہے۔',
+  weightRequiredError: 'کل وزن صفر سے زیادہ ہونا چاہیے۔',
+  boxCountRequiredError: 'بکس/بیل کی تعداد صفر سے زیادہ ہونی چاہیے۔',
+  carryInvoiceStockNote: 'کیری انوائس الگ بل ہے اور اس سے اسٹاک تبدیل نہیں ہوتا۔',
 };
 
 export const EXPENSE_CATEGORY_UR: Record<string, string> = {
@@ -954,7 +1033,7 @@ export function translateExpenseCategory(cat: string, lang: LanguageOption): str
 }
 
 export function translatePaymentMethod(method: PaymentMethod | string, lang: LanguageOption): string {
-  if (lang === 'en') return method;
+  if (lang === 'en') return method === 'EasyPaisa' ? 'Easypaisa' : method;
   return PAYMENT_METHOD_UR[method as PaymentMethod] || method;
 }
 
@@ -963,6 +1042,7 @@ export function translateScreenLabel(id: ScreenId, lang: LanguageOption): string
   switch (id) {
     case 'dashboard': return t.dashboard;
     case 'rozana_entry': return t.rozanaEntry;
+    case 'carry_invoice': return t.carryInvoice;
     case 'sale': return t.navSale;
     case 'sale_return': return t.navSaleReturn;
     case 'purchase': return t.navPurchase;
