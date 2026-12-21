@@ -59,7 +59,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   return (
     <div className="rounded-xl border border-[#243B61] bg-[#13233F] p-5 flex flex-col h-[70vh] min-h-[420px]">
       <div className="border-b border-[#243B61] pb-3 mb-3">
-        <h2 className="text-lg font-bold text-white">ABMS Group Chat</h2>
+        <h2 className="text-lg font-bold text-white">Group Chat</h2>
         <p className="text-xs text-slate-400">
           Team discussion for {db.settings.companyName} · Share invoices, QRs, PDFs, or notes.
         </p>
@@ -176,7 +176,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
           type="text"
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Type message to ABMS Group..."
+          placeholder="Type message to Group Chat..."
           className="flex-1 rounded-lg border border-[#243B61] bg-[#0A1628] px-3.5 py-2.5 text-sm text-white min-h-[44px]"
         />
         <button

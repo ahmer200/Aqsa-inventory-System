@@ -5,7 +5,7 @@ import * as XLSX from 'xlsx';
 import { buildFullSoftwareWorkbookBuffer, FULL_WORKBOOK_SHEET_ORDER } from './excelExportService';
 import { createInitialDatabase } from '../utils/seedData';
 
-test('ABMS_Full_Software.xlsx generates all sheets in exact order with live formulas and excludes online secrets', async () => {
+test('Aqsa_Inventory_Full_Software.xlsx generates all sheets in exact order with live formulas and excludes online secrets', async () => {
   const db = createInitialDatabase();
   db.onlineState.active = true;
   db.onlineState.platforms.daraz.storeName = 'SecretDarazStore';
@@ -63,8 +63,14 @@ test('ABMS_Full_Software.xlsx generates all sheets in exact order with live form
   assert.match(wb.Sheets['Customers']['E4'].f || '', /SUMIF\(Sale!/);
   assert.match(wb.Sheets['Customers']['F4'].f || '', /'Received Payment'!/);
   assert.equal(wb.Sheets['Carry Invoice']['A4'].v, 'CI-1001');
-  assert.equal(wb.Sheets['Carry Invoice']['H4'].v, 15000);
+  assert.equal(wb.Sheets['Carry Invoice']['O4'].v, 15000);
+  assert.equal(wb.Sheets['Carry Invoice']['J2'].v, 'No. of Box / Ball (Packets)');
   assert.ok(wb.Sheets['Aaj ka Hisab']);
+  assert.ok(wb.Sheets['Opening Balance']);
+  assert.ok(wb.Sheets['Bank Accounts']);
+  assert.ok(wb.Sheets['Easypaisa Accounts']);
+  assert.ok(wb.Sheets['JazzCash Accounts']);
+  assert.equal(String(wb.Sheets['Carry Invoice']['J2'].v).toLowerCase().includes('bale'), false);
 
   // Verify named range RMB_Rate and Print_Area
   const names = (wb.Workbook?.Names || []).map((n) => n.Name);

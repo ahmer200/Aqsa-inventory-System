@@ -16,6 +16,7 @@ import {
 } from '../utils/calculations';
 import { formatDateDDMMYYYY } from '../utils/dateUtils';
 import { useUI } from '../utils/i18n';
+import { SearchableAttributeDropdown } from './SearchableAttributeDropdown';
 
 interface InventoryScreenProps {
   db: ABMSDatabase;
@@ -24,6 +25,7 @@ interface InventoryScreenProps {
   onUpdateItem: (item: InventoryItem) => void;
   onDeleteItem: (itemId: string) => void;
   onOpenSticker: (item: InventoryItem) => void;
+  onAddMasterAttribute: (field: 'sizes' | 'colours' | 'shapes', value: string) => void;
 }
 
 export const InventoryScreen: React.FC<InventoryScreenProps> = ({
@@ -33,8 +35,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   onUpdateItem,
   onDeleteItem,
   onOpenSticker,
+  onAddMasterAttribute,
 }) => {
   const { language } = useUI();
+  const isUr = language === 'ur';
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [subCategoryFilter, setSubCategoryFilter] = useState('All');
@@ -133,6 +137,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       ...editingItem,
       name: editingItem.name.trim(),
       subCategory: (editingItem.subCategory || '').trim(),
+      colour: (editingItem.colour || '').trim(),
+      size: (editingItem.size || '').trim(),
+      shape: (editingItem.shape || '').trim(),
       batch: editingItem.batch.trim(),
       remarks: editingItem.remarks.trim(),
       updatedAt: formatDateDDMMYYYY(),
@@ -466,59 +473,44 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </select>
               </div>
 
-              <div>
-                <label htmlFor="edit-item-colour" className="block text-xs text-slate-300 mb-1">
-                  Colour
-                </label>
-                <select
-                  id="edit-item-colour"
-                  value={editingItem.colour}
-                  onChange={(e) => setEditingItem({ ...editingItem, colour: e.target.value })}
-                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
-                >
-                  {db.masterData.colours.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <SearchableAttributeDropdown
+                id="edit-item-size"
+                label={isUr ? 'سائز (اختیاری)' : 'Size (Optional)'}
+                value={editingItem.size || ''}
+                options={db.masterData.sizes}
+                placeholder={isUr ? 'اختیاری / خالی' : 'Optional / None'}
+                searchPlaceholder={isUr ? 'سائز تلاش کریں...' : 'Search size (e.g. 2.00 mm)...'}
+                emptyLabel={isUr ? 'کوئی سائز نہیں ملا' : 'No matching size.'}
+                addNewLabel={isUr ? '+ نیا شامل کریں' : '+ Add New'}
+                onChange={(val) => setEditingItem({ ...editingItem, size: val })}
+                onAddNew={(val) => onAddMasterAttribute('sizes', val)}
+              />
 
-              <div>
-                <label htmlFor="edit-item-size" className="block text-xs text-slate-300 mb-1">
-                  Size
-                </label>
-                <select
-                  id="edit-item-size"
-                  value={editingItem.size}
-                  onChange={(e) => setEditingItem({ ...editingItem, size: e.target.value })}
-                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
-                >
-                  {db.masterData.sizes.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <SearchableAttributeDropdown
+                id="edit-item-colour"
+                label={isUr ? 'رنگ (اختیاری)' : 'Colour (Optional)'}
+                value={editingItem.colour || ''}
+                options={db.masterData.colours}
+                placeholder={isUr ? 'اختیاری / خالی' : 'Optional / None'}
+                searchPlaceholder={isUr ? 'رنگ تلاش کریں...' : 'Search colour...'}
+                emptyLabel={isUr ? 'کوئی رنگ نہیں ملا' : 'No matching colour.'}
+                addNewLabel={isUr ? '+ نیا شامل کریں' : '+ Add New'}
+                onChange={(val) => setEditingItem({ ...editingItem, colour: val })}
+                onAddNew={(val) => onAddMasterAttribute('colours', val)}
+              />
 
-              <div>
-                <label htmlFor="edit-item-shape" className="block text-xs text-slate-300 mb-1">
-                  Shape
-                </label>
-                <select
-                  id="edit-item-shape"
-                  value={editingItem.shape}
-                  onChange={(e) => setEditingItem({ ...editingItem, shape: e.target.value })}
-                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
-                >
-                  {db.masterData.shapes.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <SearchableAttributeDropdown
+                id="edit-item-shape"
+                label={isUr ? 'شکل (اختیاری)' : 'Shape (Optional)'}
+                value={editingItem.shape || ''}
+                options={db.masterData.shapes}
+                placeholder={isUr ? 'اختیاری / خالی' : 'Optional / None'}
+                searchPlaceholder={isUr ? 'شکل تلاش کریں...' : 'Search shape...'}
+                emptyLabel={isUr ? 'کوئی شکل نہیں ملی' : 'No matching shape.'}
+                addNewLabel={isUr ? '+ نیا شامل کریں' : '+ Add New'}
+                onChange={(val) => setEditingItem({ ...editingItem, shape: val })}
+                onAddNew={(val) => onAddMasterAttribute('shapes', val)}
+              />
 
               <div>
                 <label htmlFor="edit-item-unit" className="block text-xs text-slate-300 mb-1">

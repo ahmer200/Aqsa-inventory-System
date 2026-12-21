@@ -16,12 +16,15 @@ import {
   getSubCategoriesForCategory,
 } from '../utils/calculations';
 import { formatDateDDMMYYYY } from '../utils/dateUtils';
+import { useUI } from '../utils/i18n';
+import { SearchableAttributeDropdown } from './SearchableAttributeDropdown';
 
 interface PurchaseScreenProps {
   db: ABMSDatabase;
   currentUser: UserAccount;
   onAddPurchase: (purchase: PurchaseRecord, inventoryItem: InventoryItem) => void;
   onOpenSticker: (item: InventoryItem) => void;
+  onAddMasterAttribute: (field: 'sizes' | 'colours' | 'shapes', value: string) => void;
 }
 
 export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
@@ -29,14 +32,17 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
   currentUser,
   onAddPurchase,
   onOpenSticker,
+  onAddMasterAttribute,
 }) => {
+  const { language } = useUI();
+  const isUr = language === 'ur';
   const isOwner = currentUser.role === 'Owner';
   const [name, setName] = useState('');
   const [category, setCategory] = useState(db.masterData.categories[0] || 'CZ');
   const [subCategory, setSubCategory] = useState('');
-  const [colour, setColour] = useState(db.masterData.colours[0] || 'White');
-  const [size, setSize] = useState(db.masterData.sizes[0] || '');
-  const [shape, setShape] = useState(db.masterData.shapes[0] || 'Round');
+  const [colour, setColour] = useState('');
+  const [size, setSize] = useState('');
+  const [shape, setShape] = useState('');
   const [oneTp, setOneTp] = useState(db.masterData.oneTps[0] || '1TP');
   const [unit, setUnit] = useState(db.masterData.units[0] || 'KG');
   const [batch, setBatch] = useState('');
@@ -273,44 +279,44 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
             </select>
           </div>
 
-          <div>
-            <label className="block text-xs text-slate-300 mb-1">Colour</label>
-            <select
-              value={colour}
-              onChange={(e) => setColour(e.target.value)}
-              className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
-            >
-              {db.masterData.colours.map((c) => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
-          </div>
+          <SearchableAttributeDropdown
+            id="purchase-size"
+            label={isUr ? 'سائز (اختیاری)' : 'Size (Optional)'}
+            value={size}
+            options={db.masterData.sizes}
+            placeholder={isUr ? 'اختیاری / خالی' : 'Optional / None'}
+            searchPlaceholder={isUr ? 'سائز تلاش کریں...' : 'Search size (e.g. 2.00 mm)...'}
+            emptyLabel={isUr ? 'کوئی سائز نہیں ملا' : 'No matching size.'}
+            addNewLabel={isUr ? '+ نیا شامل کریں' : '+ Add New'}
+            onChange={setSize}
+            onAddNew={(val) => onAddMasterAttribute('sizes', val)}
+          />
 
-          <div>
-            <label className="block text-xs text-slate-300 mb-1">Size</label>
-            <select
-              value={size}
-              onChange={(e) => setSize(e.target.value)}
-              className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
-            >
-              {db.masterData.sizes.map((s) => (
-                <option key={s} value={s}>{s}</option>
-              ))}
-            </select>
-          </div>
+          <SearchableAttributeDropdown
+            id="purchase-colour"
+            label={isUr ? 'رنگ (اختیاری)' : 'Colour (Optional)'}
+            value={colour}
+            options={db.masterData.colours}
+            placeholder={isUr ? 'اختیاری / خالی' : 'Optional / None'}
+            searchPlaceholder={isUr ? 'رنگ تلاش کریں...' : 'Search colour...'}
+            emptyLabel={isUr ? 'کوئی رنگ نہیں ملا' : 'No matching colour.'}
+            addNewLabel={isUr ? '+ نیا شامل کریں' : '+ Add New'}
+            onChange={setColour}
+            onAddNew={(val) => onAddMasterAttribute('colours', val)}
+          />
 
-          <div>
-            <label className="block text-xs text-slate-300 mb-1">Shape</label>
-            <select
-              value={shape}
-              onChange={(e) => setShape(e.target.value)}
-              className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
-            >
-              {db.masterData.shapes.map((s) => (
-                <option key={s} value={s}>{s}</option>
-              ))}
-            </select>
-          </div>
+          <SearchableAttributeDropdown
+            id="purchase-shape"
+            label={isUr ? 'شکل (اختیاری)' : 'Shape (Optional)'}
+            value={shape}
+            options={db.masterData.shapes}
+            placeholder={isUr ? 'اختیاری / خالی' : 'Optional / None'}
+            searchPlaceholder={isUr ? 'شکل تلاش کریں...' : 'Search shape...'}
+            emptyLabel={isUr ? 'کوئی شکل نہیں ملی' : 'No matching shape.'}
+            addNewLabel={isUr ? '+ نیا شامل کریں' : '+ Add New'}
+            onChange={setShape}
+            onAddNew={(val) => onAddMasterAttribute('shapes', val)}
+          />
 
           <div>
             <label className="block text-xs text-slate-300 mb-1">1TP</label>

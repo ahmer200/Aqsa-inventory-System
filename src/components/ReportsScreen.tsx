@@ -425,7 +425,7 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
         : extraTab === 'customer_receiving'
         ? 'Customer_Receiving'
         : `${activeReport}_${REPORT_TITLES[activeReport].replace(/\s+/g, '_')}`;
-    a.download = `ABMS_Report_${reportTitleName}.csv`;
+    a.download = `Report_${reportTitleName}.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);

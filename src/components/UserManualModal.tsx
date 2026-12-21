@@ -119,17 +119,22 @@ export const UserManualModal: React.FC<UserManualModalProps> = ({
         titleEn: '4. Carry Invoice',
         titleUr: '4. کیری انوائس',
         keywords:
-          'carry invoice box bale by sea by air weight rate amount print pdf whatsapp کیری انوائس بکس بیل بحری ہوائی وزن ریٹ رقم پرنٹ واٹس ایپ',
+          'carry invoice box ball packets by sea by air shipment customer match lock actual goods consignment service uan tracking weight rate amount print pdf whatsapp کیری انوائس بکس بال پیکٹس بحری ہوائی شپمنٹ کسٹمر اصل سامان کنسائنمنٹ سروس ٹریکنگ وزن ریٹ رقم پرنٹ واٹس ایپ',
         contentEn: (
           <div className="space-y-2">
             <p>
-              Open <strong>Carry Invoice</strong> from the side menu or Dashboard (available to both Owner and Staff).
+              Open <strong>Carry Invoice</strong> from the side menu or Dashboard (available to both Owner and Staff). It uses a 5-step screen on the left and a live Print preview on the right:
             </p>
+            <ol className="list-decimal ps-5 space-y-1">
+              <li><strong>Shipment &amp; Mode:</strong> Auto Shipment No (<span className="font-mono-num">SHP-YYYY-NNNNN</span>) and choose <strong>BY SEA</strong> or <strong>BY AIR</strong>.</li>
+              <li><strong>Customers in Shipment:</strong> Use <strong>Search Customer</strong> to pick a saved customer (auto-loads name &amp; phone) or click <strong>Add New Customer</strong>.</li>
+              <li><strong>Selected Customer:</strong> Link Invoice No (green <strong>Matched</strong> lock badge) and set Delivered Date.</li>
+              <li><strong>Actual Goods Received:</strong> Locked Invoice No, <strong>No. of Box / Ball (Packets)</strong>, Total Weight (kg), Rate, and Cargo Freight Charges. Uncheck items not received so only actual goods are billed.</li>
+              <li><strong>Consignment Service:</strong> Select TCS, Leopards, M&amp;P, Train, Shalimar Express, Daewoo FastEx, or add a new service. UAN fills automatically on screen (not printed as &ldquo;Auto-filled&rdquo;). Add Tracking ID and Expected Delivery Date, then tap <strong>Generate Carry Invoice</strong>.</li>
+            </ol>
             <ul className="list-disc ps-5 space-y-1">
-              <li>Invoice No generates automatically (<span className="font-mono-num">CI-1001</span>, etc.).</li>
-              <li>Enter Date, Customer Name, No. of Box/Bale, Via (By Sea / By Air), Total Weight (kg), Rate (per kg), and optional Note. Amount calculates automatically.</li>
               <li>Carry Invoices do <strong>not</strong> change inventory stock.</li>
-              <li>Open any invoice to Print/PDF or share on WhatsApp.</li>
+              <li>Print/PDF shows your company logo (header &amp; watermark), large company name, <strong>BY SEA / BY AIR</strong> badge, barcode, and signature line.</li>
               <li>Owner can add, edit, and delete Carry Invoices. Staff can add and view only.</li>
             </ul>
           </div>
@@ -137,22 +142,114 @@ export const UserManualModal: React.FC<UserManualModalProps> = ({
         contentUr: (
           <div className="space-y-2">
             <p>
-              سائیڈ مینو یا ڈیش بورڈ سے <strong>کیری انوائس</strong> کھولیں (مالک اور عملہ دونوں کے لیے دستیاب)۔
+              سائیڈ مینو یا ڈیش بورڈ سے <strong>کیری انوائس</strong> کھولیں (مالک اور عملہ دونوں کے لیے)۔ بائیں طرف 5 مراحل کا فارم اور دائیں طرف لائیو پرنٹ پری ویو نظر آتا ہے:
             </p>
+            <ol className="list-decimal ps-5 space-y-1">
+              <li><strong>شپمنٹ اور ذریعہ:</strong> شپمنٹ نمبر خودکار بنتا ہے، نیچے سے <strong>BY SEA</strong> یا <strong>BY AIR</strong> منتخب کریں۔</li>
+              <li><strong>گاہک کا انتخاب:</strong> <strong>گاہک تلاش کریں</strong> سے محفوظ گاہک چنیں یا <strong>نیا گاہک شامل کریں</strong> دبائیں۔</li>
+              <li><strong>منتخب گاہک:</strong> انوائس نمبر لنک کریں (سبز لاک نشان) اور ڈیلیوری تاریخ درج کریں۔</li>
+              <li><strong>اصل وصول شدہ سامان:</strong> <strong>بکس / بال (پیکٹس) کی تعداد</strong>، کل وزن، ریٹ اور کارگو کرایہ درج کریں۔ جو سامان نہ ملا ہو اسے اَن چیک کریں۔</li>
+              <li><strong>کنسائنمنٹ سروس:</strong> سروس منتخب کریں (UAN خودکار بھر جائے گا)، ٹریکنگ آئی ڈی اور متوقع تاریخ لکھ کر انوائس بنائیں۔</li>
+            </ol>
             <ul className="list-disc ps-5 space-y-1">
-              <li>انوائس نمبر خودکار بنتا ہے (<span className="font-mono-num">CI-1001</span> وغیرہ)۔</li>
-              <li>تاریخ، کسٹمر کا نام، بکس/بیل کی تعداد، ذریعہ (بحری راستے سے / ہوائی راستے سے)، کل وزن، ریٹ اور نوٹ درج کریں۔ رقم خودکار نکل آتی ہے۔</li>
               <li>کیری انوائس سے اسٹاک میں کوئی تبدیلی نہیں ہوتی۔</li>
-              <li>کسی بھی انوائس کو پرنٹ/پی ڈی ایف کریں یا واٹس ایپ پر شیئر کریں۔</li>
+              <li>پرنٹ میں آپ کی کمپنی کا لوگو (اوپر اور واٹر مارک)، بڑا کمپنی نام اور <strong>BY SEA / BY AIR</strong> بیج آتا ہے۔</li>
               <li>مالک شامل، ترمیم اور حذف کر سکتا ہے۔ عملہ صرف شامل اور دیکھ سکتا ہے۔</li>
             </ul>
           </div>
         ),
       },
       {
+        id: 'opening_accounts',
+        titleEn: '5. Cash, Bank, Easypaisa & JazzCash Opening Balance',
+        titleUr: '5. کیش، بینک، ایزی پیسہ اور جاز کیش اوپننگ کیسے ڈالیں',
+        keywords:
+          'opening balance cash in hand bank accounts easypaisa jazzcash account title mobile number total balance اوپننگ بیلنس ہاتھ میں کیش بینک اکاؤنٹس ایزی پیسہ جاز کیش اکاؤنٹ ٹائٹل موبائل نمبر کل بیلنس',
+        contentEn: (
+          <div className="space-y-2">
+            <p>
+              Enter and manage Opening Balances from either <strong>Settings &gt; Opening Balance &amp; Accounts</strong> or <strong>Aaj ka Hisab</strong> (Today&apos;s Account):
+            </p>
+            <ol className="list-decimal ps-5 space-y-1">
+              <li><strong>Cash Opening (Cash in Hand):</strong> Enter starting cash amount and Opening Date, then save.</li>
+              <li><strong>Bank Accounts:</strong> Add one or more banks with Bank Name, Account Title, Account Number (optional), Opening Balance, and Opening Date.</li>
+              <li><strong>Easypaisa Accounts:</strong> Add Account Title, Mobile Number, Opening Balance, and Opening Date.</li>
+              <li><strong>JazzCash Accounts:</strong> Add Account Title, Mobile Number, Opening Balance, and Opening Date.</li>
+            </ol>
+            <ul className="list-disc ps-5 space-y-1">
+              <li>Each account calculates live balance separately: <strong>Opening + Received − Vendor Payment − Expense</strong>.</li>
+              <li>When entering Bank, Easypaisa, or JazzCash in Quick Entry, you must select which specific account was used.</li>
+              <li>Only the <strong>Owner</strong> can add or edit Opening Balances and accounts. <strong>Staff</strong> can view them (read-only).</li>
+              <li>If an opening balance is wrong, Owner can edit it anytime and all balances recalculate automatically.</li>
+            </ul>
+          </div>
+        ),
+        contentUr: (
+          <div className="space-y-2">
+            <p>
+              اوپننگ بیلنس درج کرنے کے لیے <strong>ترتیبات &gt; اوپننگ بیلنس</strong> یا <strong>آج کا حساب</strong> کھولیں:
+            </p>
+            <ol className="list-decimal ps-5 space-y-1">
+              <li><strong>کیش اوپننگ (ہاتھ میں کیش):</strong> شروع کی نقد رقم اور تاریخ درج کر کے محفوظ کریں۔</li>
+              <li><strong>بینک اکاؤنٹس:</strong> ایک یا زیادہ بینک شامل کریں (بینک نام، اکاؤنٹ ٹائٹل، اکاؤنٹ نمبر اختیاری، اوپننگ بیلنس اور تاریخ)۔</li>
+              <li><strong>ایزی پیسہ اکاؤنٹس:</strong> اکاؤنٹ ٹائٹل، موبائل نمبر، اوپننگ بیلنس اور تاریخ درج کریں۔</li>
+              <li><strong>جاز کیش اکاؤنٹس:</strong> اکاؤنٹ ٹائٹل، موبائل نمبر، اوپننگ بیلنس اور تاریخ درج کریں۔</li>
+            </ol>
+            <ul className="list-disc ps-5 space-y-1">
+              <li>ہر اکاؤنٹ کا بیلنس الگ خودکار بنتا ہے: <strong>اوپننگ + وصولی − وینڈر ادائیگی − اخراجات</strong>۔</li>
+              <li>فوری اندراج میں بینک، ایزی پیسہ یا جاز کیش منتخب کرنے پر متعلقہ اکاؤنٹ منتخب کرنا ضروری ہے۔</li>
+              <li>صرف <strong>مالک</strong> اوپننگ اور اکاؤنٹس شامل یا ترمیم کر سکتا ہے، <strong>عملہ</strong> صرف دیکھ سکتا ہے۔</li>
+            </ul>
+          </div>
+        ),
+      },
+      {
+        id: 'data_reset_emergency',
+        titleEn: '6. Data Reset & Emergency Backup & Reset',
+        titleUr: '6. ڈیٹا ری سیٹ اور ایمرجنسی بیک اپ اور ری سیٹ',
+        keywords:
+          'data reset emergency backup email zip restore gmail password warning ڈیٹا ری سیٹ ایمرجنسی بیک اپ ای میل زپ بحال وارننگ',
+        contentEn: (
+          <div className="space-y-2">
+            <p>
+              Both buttons are inside <strong>Settings</strong> at the bottom under Backup &amp; Reset:
+            </p>
+            <ul className="list-disc ps-5 space-y-1">
+              <li>
+                <strong>Data Reset (Red — Owner Only):</strong> Use only when you want to clear business records (sales, purchases, stock, accounts, entries, invoices) and start fresh while keeping login accounts. Requires Warning → type <strong>RESET</strong> → Owner password.
+              </li>
+              <li>
+                <strong>Emergency Backup &amp; Reset (Big Red — Owner &amp; Staff):</strong> Use when you need to safely clear this company&apos;s workspace with a full emailed backup first. It creates a <strong>.zip</strong> containing the full <strong>Excel (.xlsx)</strong> workbook + complete restorable <strong>JSON</strong> snapshot (settings, logo, accounts, Carry Invoices, users, theme, language), emails it via Gmail to your logged-in address, and <strong>ONLY AFTER Gmail confirms delivery</strong> resets this company&apos;s data. Requires Warning → type <strong>EMERGENCY</strong> → password confirmation.
+              </li>
+            </ul>
+            <p className="rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-2 text-red-200 font-medium">
+              <strong>Warning:</strong> If backup creation fails or email fails (e.g., no internet or cancelled Gmail permission), <strong>NO data is deleted</strong>. You can also download the ZIP manually from the dialog. Other companies&apos; data is never touched.
+            </p>
+          </div>
+        ),
+        contentUr: (
+          <div className="space-y-2">
+            <p>
+              دونوں بٹن <strong>ترتیبات</strong> میں نیچے بیک اپ اور ری سیٹ سیکشن میں موجود ہیں:
+            </p>
+            <ul className="list-disc ps-5 space-y-1">
+              <li>
+                <strong>ڈیٹا ری سیٹ (سرخ — صرف مالک):</strong> جب صرف کاروباری ریکارڈ (فروخت، خرید، اسٹاک، اکاؤنٹس، انوائسز) صاف کر کے نیا آغاز کرنا ہو۔ لاگ ان اکاؤنٹس محفوظ رہتے ہیں۔ مراحل: وارننگ → <strong>RESET</strong> لکھیں → مالک کا پاس ورڈ۔
+              </li>
+              <li>
+                <strong>ایمرجنسی بیک اپ اور ری سیٹ (بڑا سرخ — مالک اور عملہ):</strong> پہلے مکمل <strong>.zip</strong> بیک اپ (مکمل ایکسل <strong>.xlsx</strong> + بحال ہونے والی <strong>JSON</strong> فائل جس میں سیٹنگز، لوگو، اکاؤنٹس، کیری انوائسز، صارفین، تھیم اور زبان شامل ہیں) آپ کے لاگ ان ای میل پر بھیجتا ہے، اور <strong>ای میل کنفرم ہونے کے بعد ہی</strong> صرف اسی کمپنی کا ڈیٹا صاف کرتا ہے۔ مراحل: وارننگ → <strong>EMERGENCY</strong> لکھیں → پاس ورڈ۔
+              </li>
+            </ul>
+            <p className="rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-2 text-red-200 font-medium">
+              <strong>انتباہ:</strong> اگر بیک اپ یا ای میل فیل ہو جائے (انٹرنیٹ نہ ہو یا اجازت منسوخ ہو) تو <strong>کوئی ڈیٹا حذف نہیں ہوگا</strong>۔ دوسری کمپنیوں کا ڈیٹا کبھی متاثر نہیں ہوتا۔
+            </p>
+          </div>
+        ),
+      },
+      {
         id: 'excel_download',
-        titleEn: '5. Excel Download (Authorized ID Only)',
-        titleUr: '5. ایکسل ڈاؤن لوڈ (صرف مجاز آئی ڈی)',
+        titleEn: '7. Excel Download (Authorized ID Only)',
+        titleUr: '7. ایکسل ڈاؤن لوڈ (صرف مجاز آئی ڈی)',
         keywords:
           'excel download workbook report authorized email sheet ایکسل ڈاؤن لوڈ رپورٹ مجاز ای میل شیٹ',
         contentEn: (
@@ -170,8 +267,8 @@ export const UserManualModal: React.FC<UserManualModalProps> = ({
       },
       {
         id: 'auto_update',
-        titleEn: '6. Auto Update',
-        titleUr: '6. خودکار اپ ڈیٹ',
+        titleEn: '8. Auto Update',
+        titleUr: '8. خودکار اپ ڈیٹ',
         keywords:
           'auto update version new update cache refresh safe login خودکار اپ ڈیٹ ورژن نیا اپڈیٹ کیش محفوظ لاگ ان',
         contentEn: (
@@ -201,8 +298,8 @@ export const UserManualModal: React.FC<UserManualModalProps> = ({
       },
       {
         id: 'theme_lang',
-        titleEn: '7. Theme & Language',
-        titleUr: '7. زبان اور تھیم',
+        titleEn: '9. Theme & Language',
+        titleUr: '9. زبان اور تھیم',
         keywords: 'theme dark light language english urdu rtl زبان تھیم ڈارک لائٹ اردو انگریزی',
         contentEn: (
           <p>
@@ -217,8 +314,8 @@ export const UserManualModal: React.FC<UserManualModalProps> = ({
       },
       {
         id: 'auto_resolve',
-        titleEn: '8. Auto Resolve',
-        titleUr: '8. مسئلہ خود ٹھیک کریں',
+        titleEn: '10. Auto Resolve',
+        titleUr: '10. مسئلہ خود ٹھیک کریں',
         keywords:
           'auto resolve fix problem stuck white screen loading old version cache login error tick list safe data مسئلہ خود ٹھیک کریں سفید اسکرین اٹک لوڈ پرانا ورژن کیش لاگ ان ایرر ٹک ڈیٹا محفوظ',
         contentEn: (

@@ -14,7 +14,9 @@ import {
 } from '../utils/appVersion';
 import {
   buildUnifiedDailyEntries,
+  computeAccountBalances,
   computeAajKaHisabTotals,
+  resolveCarryInvoiceCustomer,
 } from '../utils/calculations';
 import { formatDateDDMMYYYY } from '../utils/dateUtils';
 import { translateExpenseCategory, translatePaymentMethod } from '../utils/i18n';
@@ -42,6 +44,10 @@ export const FULL_WORKBOOK_SHEET_ORDER = [
   'Cash Sales',
   'Carry Invoice',
   'Aaj ka Hisab',
+  'Opening Balance',
+  'Bank Accounts',
+  'Easypaisa Accounts',
+  'JazzCash Accounts',
 ] as const;
 
 const FORMULA_ROW_START = 4;
@@ -119,7 +125,7 @@ export async function buildFullSoftwareWorkbookBuffer(
     isUr
       ? 'ہدایت: ڈیش بورڈ کے تمام اعداد و شمار خودکار فارمولوں سے چلتے ہیں۔ سفید فارمولا خانوں کو نہ چھیڑیں۔'
       : 'Hidayat: Dashboard ke saare numbers automatic formulas se chalte hain. White formula cells ko mat chhedo.',
-    isUr ? ['اشاریہ', 'براہ راست رقم / تعداد', 'تفصیل'] : ['ABMS KPI', 'Live Value', 'Details'],
+    isUr ? ['اشاریہ', 'براہ راست رقم / تعداد', 'تفصیل'] : ['KPI', 'Live Value', 'Details'],
     dashRows.slice(1),
     [32, 22, 46],
   );
@@ -751,7 +757,7 @@ export async function buildFullSoftwareWorkbookBuffer(
     ['8. Dropdowns', 'Master_Data sheet me naya Supplier, Category ya Size add karein to sab sheets ke dropdowns update ho jate hain.'],
   ];
   const wsManual = makeSheetFromRows(
-    'ABMS - Paid Version | N.A GEM\'S Excel Workbook Manual (Roman Urdu)',
+    'Aqsa Inventory System Excel Workbook Manual (Roman Urdu)',
     ['Section', 'Hidayat (Instructions)'],
     manualRows,
     [28, 92],
@@ -875,57 +881,100 @@ export async function buildFullSoftwareWorkbookBuffer(
   wsCs['!ref'] = `A1:L${Math.max(20, 3 + csRows.length)}`;
   XLSX.utils.book_append_sheet(wb, wsCs, 'Cash Sales');
 
-  // 21) Carry Invoice
+  // 21) Carry Invoice (includes both Invoice Numbers, Shipment No, Delivered Date, By Sea/By Air, Consignment Service, UAN, Tracking ID, Expected Delivery Date)
   const ciHeaders = isUr
     ? [
         'انوائس نمبر',
+        'شپمنٹ نمبر',
+        'لنک انوائس نمبر',
+        'اصل سامان انوائس نمبر',
         'تاریخ',
-        'کسٹمر',
-        'بکس/بیل کی تعداد',
+        'ڈیلیوری تاریخ',
+        'کسٹمر کا نام',
+        'موبائل نمبر',
         'ذریعہ',
+        'بکس / بال (پیکٹس)',
         'کل وزن',
         'ریٹ',
-        'رقم',
+        'ذیلی کل',
+        'کارگو کرایہ',
+        'کل رقم',
+        'کنسائنمنٹ سروس',
+        'UAN نمبر',
+        'ٹریکنگ آئی ڈی',
+        'متوقع ڈیلیوری تاریخ',
         'نوٹ',
         'درج کنندہ',
       ]
     : [
         'Invoice No',
+        'Shipment Number',
+        'Linked Invoice No',
+        'Actual Goods Invoice No',
         'Date',
-        'Customer',
-        'No. of Box/Bale',
+        'Delivered Date',
+        'Customer Name',
+        'Mobile Number',
         'Via (By Sea/By Air)',
+        'No. of Box / Ball (Packets)',
         'Total Weight',
         'Rate',
-        'Amount',
+        'Sub Total',
+        'Cargo Freight',
+        'Total Amount',
+        'Consignment Service',
+        'UAN Number',
+        'Tracking ID',
+        'Expected Delivery Date',
         'Note',
         'Added By',
       ];
-  const ciTotals = [isUr ? 'کل ->' : 'TOTAL ->', '', '', 0, '', 0, '', 0, '', ''];
-  const ciRows = (db.carryInvoices || []).map((ci) => [
-    ci.invoiceNo,
-    ci.date,
-    ci.customerName,
-    ci.boxCount,
-    isUr ? (ci.via === 'By Sea' ? 'بحری راستے سے' : 'ہوائی راستے سے') : ci.via,
-    ci.totalWeightKg,
-    ci.ratePerKg,
-    ci.amount,
-    ci.note || '',
-    ci.createdBy || 'Owner',
-  ]);
+  const ciTotals = [
+    isUr ? 'کل ->' : 'TOTAL ->',
+    '', '', '', '', '', '', '', '',
+    0, 0, '', 0, 0, 0,
+    '', '', '', '', '', '',
+  ];
+  const ciRows = (db.carryInvoices || []).map((ci) => {
+    const live = resolveCarryInvoiceCustomer(ci, db.parties);
+    return [
+      ci.invoiceNo,
+      ci.shipmentNumber || '',
+      ci.linkedInvoiceNo || '',
+      ci.actualInvoiceNo || '',
+      ci.date,
+      ci.deliveredDate || ci.date,
+      live.name,
+      live.phone || '',
+      isUr ? (ci.via === 'By Sea' ? 'بحری راستے سے' : 'ہوائی راستے سے') : ci.via,
+      ci.boxCount,
+      ci.totalWeightKg,
+      ci.ratePerKg,
+      ci.subTotal ?? ci.amount,
+      ci.cargoFreightCharges ?? 0,
+      ci.amount,
+      ci.consignmentServiceName || '',
+      ci.consignmentUan || '',
+      ci.trackingId || '',
+      ci.expectedDeliveryDate || '',
+      ci.note || '',
+      ci.createdBy || 'Owner',
+    ];
+  });
   const wsCi = makeSheetFromRows(
     isUr
-      ? 'ہدایت: کیری انوائس کا ریکارڈ۔ اس سے اسٹاک تبدیل نہیں ہوتا۔'
-      : 'Carry Invoice records (separate billing; does not change inventory stock).',
+      ? 'ہدایت: کیری انوائس کا مکمل ریکارڈ (دونوں انوائس نمبرز، شپمنٹ نمبر اور ٹریکنگ سمیت)۔ اس سے اسٹاک تبدیل نہیں ہوتا۔'
+      : 'Carry Invoice complete records (includes Shipment No, both Invoice Numbers for tracking, Delivered Date, By Sea/By Air, Consignment Service, UAN & Tracking ID).',
     ciHeaders,
     [ciTotals, ...ciRows],
-    [14, 13, 24, 16, 20, 14, 12, 16, 28, 18],
+    [13, 18, 16, 18, 12, 13, 22, 15, 16, 20, 12, 11, 14, 14, 15, 18, 14, 16, 16, 24, 16],
   );
-  setFormulaCell(wsCi, 'D3', 'SUM(D4:D503)', 'n', undefined, '#,##0');
-  setFormulaCell(wsCi, 'F3', 'SUM(F4:F503)', 'n', undefined, '#,##0.##');
-  setFormulaCell(wsCi, 'H3', 'SUM(H4:H503)', 'n', undefined, '#,##0');
-  wsCi['!ref'] = `A1:J${Math.max(20, 3 + ciRows.length)}`;
+  setFormulaCell(wsCi, 'J3', 'SUM(J4:J503)', 'n', undefined, '#,##0');
+  setFormulaCell(wsCi, 'K3', 'SUM(K4:K503)', 'n', undefined, '#,##0.##');
+  setFormulaCell(wsCi, 'M3', 'SUM(M4:M503)', 'n', undefined, '#,##0');
+  setFormulaCell(wsCi, 'N3', 'SUM(N4:N503)', 'n', undefined, '#,##0');
+  setFormulaCell(wsCi, 'O3', 'SUM(O4:O503)', 'n', undefined, '#,##0');
+  wsCi['!ref'] = `A1:U${Math.max(20, 3 + ciRows.length)}`;
   XLSX.utils.book_append_sheet(wb, wsCi, 'Carry Invoice');
 
   // 22) Aaj ka Hisab
@@ -981,6 +1030,79 @@ export async function buildFullSoftwareWorkbookBuffer(
   setFormulaCell(wsAkh, 'H3', 'SUM(H4:H503)', 'n', unifiedTotals.netAllMethods, '#,##0');
   wsAkh['!ref'] = `A1:I${Math.max(20, 3 + akhRows.length)}`;
   XLSX.utils.book_append_sheet(wb, wsAkh, 'Aaj ka Hisab');
+
+  // 23–26) Opening Balance, Bank Accounts, Easypaisa Accounts, JazzCash Accounts
+  const acctBalances = computeAccountBalances(db);
+  const acctHeaders = isUr
+    ? ['اکاؤنٹ ٹائٹل', 'نمبر', 'اوپننگ بیلنس', 'کل وصول شدہ', 'کل ادا شدہ', 'موجودہ بیلنس', 'اوپننگ تاریخ']
+    : ['Account Title', 'Number', 'Opening Balance', 'Total Received', 'Total Paid', 'Current Balance', 'Opening Date'];
+
+  const buildAccountSheet = (
+    sheetName: string,
+    instruction: string,
+    rows: { label: string; subtitle?: string; opening: number; received: number; vendorPaid: number; expense: number; balance: number; openingDate?: string }[],
+  ) => {
+    const dataRows = rows.map((r) => [
+      r.label,
+      r.subtitle || '',
+      r.opening,
+      r.received,
+      Math.round((r.vendorPaid + r.expense) * 100) / 100,
+      r.balance,
+      r.openingDate || '',
+    ]);
+    const totalRow = [isUr ? 'کل بیلنس ->' : 'TOTAL ->', '', 0, 0, 0, 0, ''];
+    const ws = makeSheetFromRows(
+      instruction,
+      acctHeaders,
+      [totalRow, ...dataRows],
+      [28, 22, 16, 16, 16, 18, 14],
+    );
+    dataRows.forEach((_, idx) => {
+      const rNum = 4 + idx;
+      setFormulaCell(ws, `F${rNum}`, `C${rNum}+D${rNum}-E${rNum}`, 'n', dataRows[idx][5] as number, '#,##0');
+    });
+    setFormulaCell(ws, 'C3', 'SUM(C4:C503)', 'n', undefined, '#,##0');
+    setFormulaCell(ws, 'D3', 'SUM(D4:D503)', 'n', undefined, '#,##0');
+    setFormulaCell(ws, 'E3', 'SUM(E4:E503)', 'n', undefined, '#,##0');
+    setFormulaCell(ws, 'F3', 'SUM(F4:F503)', 'n', undefined, '#,##0');
+    ws['!ref'] = `A1:G${Math.max(20, 3 + dataRows.length)}`;
+    XLSX.utils.book_append_sheet(wb, ws, sheetName);
+  };
+
+  buildAccountSheet(
+    'Opening Balance',
+    isUr
+      ? 'اوپننگ بیلنس اور تمام کیش، بینک، ایزی پیسہ اور جاز کیش اکاؤنٹس کا مجموعی خلاصہ۔'
+      : 'Opening Balance summary across Cash in Hand, Bank, Easypaisa, and JazzCash accounts.',
+    [
+      { ...acctBalances.cash, label: isUr ? 'ہاتھ میں کیش' : 'Cash in Hand', subtitle: 'Cash' },
+      ...acctBalances.bank,
+      ...acctBalances.easypaisa,
+      ...acctBalances.jazzcash,
+    ],
+  );
+  buildAccountSheet(
+    'Bank Accounts',
+    isUr
+      ? 'بینک اکاؤنٹس کا الگ حساب: اوپننگ بیلنس + وصول شدہ − ادا شدہ (وینڈر و اخراجات)۔'
+      : 'Bank Accounts separate ledger: Opening Balance + Total Received − Total Paid.',
+    acctBalances.bank,
+  );
+  buildAccountSheet(
+    'Easypaisa Accounts',
+    isUr
+      ? 'ایزی پیسہ اکاؤنٹس کا الگ حساب: اوپننگ بیلنس + وصول شدہ − ادا شدہ۔'
+      : 'Easypaisa Accounts separate ledger: Opening Balance + Total Received − Total Paid.',
+    acctBalances.easypaisa,
+  );
+  buildAccountSheet(
+    'JazzCash Accounts',
+    isUr
+      ? 'جاز کیش اکاؤنٹس کا الگ حساب: اوپننگ بیلنس + وصول شدہ − ادا شدہ۔'
+      : 'JazzCash Accounts separate ledger: Opening Balance + Total Received − Total Paid.',
+    acctBalances.jazzcash,
+  );
 
   // Define named range RMB_Rate & Print_Area
   wb.Workbook = wb.Workbook || {};
@@ -1268,7 +1390,7 @@ export async function downloadFullSoftwareExcel(
   const bytes = await buildFullSoftwareWorkbookBuffer(db, language);
   triggerDownload(
     bytes,
-    'ABMS_Full_Software.xlsx',
+    'Aqsa_Inventory_Full_Software.xlsx',
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   );
   return { ok: true };
@@ -1327,7 +1449,7 @@ export async function downloadSampleInventoryExcel(
   const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
   triggerDownload(
     new Uint8Array(buf),
-    'ABMS_Sample_Inventory.xlsx',
+    'Aqsa_Sample_Inventory.xlsx',
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   );
   return { ok: true };
@@ -1391,7 +1513,7 @@ export async function exportInventoryExcel(
   const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
   triggerDownload(
     new Uint8Array(buf),
-    'ABMS_Inventory_Export.xlsx',
+    'Aqsa_Inventory_Export.xlsx',
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   );
   return { ok: true };

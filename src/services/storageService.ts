@@ -13,9 +13,12 @@ import { auth, db, handleFirestoreError, OperationType } from '../config/firebas
 import type {
   ABMSDatabase,
   CarryInvoice,
+  CashOpeningBalance,
   CashSaleEntry,
+  ConsignmentService,
   CustomerReceivingEntry,
   LedgerEntry,
+  PaymentAccount,
   VendorPaymentEntry,
 } from '../types/abms';
 import { formatDateDDMMYYYY } from '../utils/dateUtils';
@@ -24,18 +27,31 @@ import {
   DEFAULT_COMPANY_LOGO,
   DEFAULT_COMPANY_NAME,
   DEFAULT_COMPANY_OWNER,
+  getConsignmentServices,
   getExpenseCategories,
+  getItemColours,
+  getItemShapes,
+  getItemSizes,
   OWNER_EMAIL,
   OWNER_NAME,
 } from '../utils/seedData';
 
 const STORAGE_KEY = 'abms_na_gems_db_v1';
 const AUTO_BACKUP_HISTORY_KEY = 'abms_auto_backups_30d_v1';
+const EMERGENCY_BACKUP_KEY = 'abms_emergency_backups_v1';
 const WORKSPACE_ID = 'na_gems';
 
 export interface AutoBackupEntry {
   date: string;
   createdAt: string;
+  data: ABMSDatabase;
+}
+
+export interface EmergencyBackupEntry {
+  id: string;
+  date: string;
+  createdAt: string;
+  reason: string;
   data: ABMSDatabase;
 }
 
@@ -76,6 +92,9 @@ export function loadLocalDatabase(): ABMSDatabase {
       masterData: {
         ...seed.masterData,
         ...(parsed.masterData || {}),
+        colours: getItemColours(parsed.masterData?.colours),
+        sizes: getItemSizes(parsed.masterData?.sizes),
+        shapes: getItemShapes(parsed.masterData?.shapes),
         subCategories: Array.isArray(parsed.masterData?.subCategories)
           ? parsed.masterData.subCategories
           : seed.masterData.subCategories,
@@ -85,6 +104,15 @@ export function loadLocalDatabase(): ABMSDatabase {
       customerReceivings: Array.isArray(parsed.customerReceivings) ? parsed.customerReceivings : [],
       cashSales: Array.isArray(parsed.cashSales) ? parsed.cashSales : [],
       carryInvoices: Array.isArray(parsed.carryInvoices) ? parsed.carryInvoices : [],
+      cashOpening: parsed.cashOpening
+        ? {
+            amount: Number(parsed.cashOpening.amount) || 0,
+            date: parsed.cashOpening.date || formatDateDDMMYYYY(),
+            updatedAt: parsed.cashOpening.updatedAt,
+          }
+        : { amount: 0, date: formatDateDDMMYYYY() },
+      paymentAccounts: Array.isArray(parsed.paymentAccounts) ? parsed.paymentAccounts : [],
+      consignmentServices: getConsignmentServices(parsed.consignmentServices),
       users: (parsed.users && parsed.users.length > 0 ? parsed.users : seed.users).map((u) => ({
         ...u,
         permissions: {
@@ -143,6 +171,37 @@ export function getAutoBackupList(): AutoBackupEntry[] {
   try {
     const raw = localStorage.getItem(AUTO_BACKUP_HISTORY_KEY);
     return raw ? (JSON.parse(raw) as AutoBackupEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function createEmergencyBackupSnapshot(
+  data: ABMSDatabase,
+  reason: string,
+): EmergencyBackupEntry {
+  const entry: EmergencyBackupEntry = {
+    id: `emg_${Date.now()}`,
+    date: formatDateDDMMYYYY(),
+    createdAt: new Date().toISOString(),
+    reason,
+    data,
+  };
+  try {
+    const raw = localStorage.getItem(EMERGENCY_BACKUP_KEY);
+    const list: EmergencyBackupEntry[] = raw ? (JSON.parse(raw) as EmergencyBackupEntry[]) : [];
+    const next = [entry, ...list].slice(0, 10);
+    localStorage.setItem(EMERGENCY_BACKUP_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota issues; JSON file download still runs
+  }
+  return entry;
+}
+
+export function getEmergencyBackupList(): EmergencyBackupEntry[] {
+  try {
+    const raw = localStorage.getItem(EMERGENCY_BACKUP_KEY);
+    return raw ? (JSON.parse(raw) as EmergencyBackupEntry[]) : [];
   } catch {
     return [];
   }
@@ -228,18 +287,45 @@ export async function syncDatabaseFromFirestore(): Promise<ABMSDatabase | null> 
             ? wsData.defaultCourierCharges
             : local.settings.defaultCourierCharges,
       },
-      masterData: {
-        ...local.masterData,
-        ...(wsData.masterData || {}),
-        subCategories: Array.isArray(wsData.masterData?.subCategories)
-          ? wsData.masterData.subCategories
-          : local.masterData.subCategories,
-        expenseCategories: getExpenseCategories(
-          Array.isArray(wsData.masterData?.expenseCategories)
-            ? [...wsData.masterData.expenseCategories, ...(local.masterData.expenseCategories || [])]
-            : local.masterData.expenseCategories,
-        ),
-      },
+      masterData: (() => {
+        const attrEntries = ledgerEntries.filter((e) => e.kind === 'item_attribute');
+        const remoteColours = attrEntries
+          .filter((e) => e.attribute === 'colours' && typeof e.value === 'string')
+          .map((e) => e.value as string);
+        const remoteSizes = attrEntries
+          .filter((e) => e.attribute === 'sizes' && typeof e.value === 'string')
+          .map((e) => e.value as string);
+        const remoteShapes = attrEntries
+          .filter((e) => e.attribute === 'shapes' && typeof e.value === 'string')
+          .map((e) => e.value as string);
+        return {
+          ...local.masterData,
+          ...(wsData.masterData || {}),
+          colours: getItemColours([
+            ...(Array.isArray(wsData.masterData?.colours) ? wsData.masterData.colours : []),
+            ...(local.masterData.colours || []),
+            ...remoteColours,
+          ]),
+          sizes: getItemSizes([
+            ...(Array.isArray(wsData.masterData?.sizes) ? wsData.masterData.sizes : []),
+            ...(local.masterData.sizes || []),
+            ...remoteSizes,
+          ]),
+          shapes: getItemShapes([
+            ...(Array.isArray(wsData.masterData?.shapes) ? wsData.masterData.shapes : []),
+            ...(local.masterData.shapes || []),
+            ...remoteShapes,
+          ]),
+          subCategories: Array.isArray(wsData.masterData?.subCategories)
+            ? wsData.masterData.subCategories
+            : local.masterData.subCategories,
+          expenseCategories: getExpenseCategories(
+            Array.isArray(wsData.masterData?.expenseCategories)
+              ? [...wsData.masterData.expenseCategories, ...(local.masterData.expenseCategories || [])]
+              : local.masterData.expenseCategories,
+          ),
+        };
+      })(),
       inventory: inventory.length > 0 ? inventory : local.inventory,
       sales: (sales.length > 0 ? sales : local.sales).map((s) => ({
         ...s,
@@ -274,6 +360,27 @@ export async function syncDatabaseFromFirestore(): Promise<ABMSDatabase | null> 
         ledgerEntries.filter((e) => e.kind === 'carry_invoice').length > 0
           ? (ledgerEntries.filter((e) => e.kind === 'carry_invoice') as unknown as CarryInvoice[])
           : local.carryInvoices || [],
+      cashOpening: (() => {
+        const remote = ledgerEntries.find(
+          (e) => e.kind === 'opening_balance' && e.id === 'cash_opening_balance',
+        );
+        if (remote) {
+          return {
+            amount: Number(remote.amount) || 0,
+            date: typeof remote.date === 'string' ? remote.date : formatDateDDMMYYYY(),
+            updatedAt: typeof remote.updatedAt === 'string' ? remote.updatedAt : undefined,
+          } as CashOpeningBalance;
+        }
+        return local.cashOpening || { amount: 0, date: formatDateDDMMYYYY() };
+      })(),
+      paymentAccounts:
+        ledgerEntries.filter((e) => e.kind === 'payment_account').length > 0
+          ? (ledgerEntries.filter((e) => e.kind === 'payment_account') as unknown as PaymentAccount[])
+          : local.paymentAccounts || [],
+      consignmentServices: getConsignmentServices([
+        ...(local.consignmentServices || []),
+        ...(ledgerEntries.filter((e) => e.kind === 'consignment_service') as unknown as ConsignmentService[]),
+      ]),
       tasks,
       chatMessages,
       auditLogs: auditLogs.length > 0 ? auditLogs : local.auditLogs,
@@ -364,6 +471,131 @@ export async function deleteRozanaEntryFromFirestore(entryId: string): Promise<v
     await deleteDoc(doc(db, 'workspaces', WORKSPACE_ID, 'ledgerEntries', entryId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, colPath);
+  }
+}
+
+export async function syncCashOpeningToFirestore(opening: CashOpeningBalance): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
+  if (auth.currentUser.email?.toLowerCase() !== OWNER_EMAIL.toLowerCase()) return;
+  const colPath = `workspaces/${WORKSPACE_ID}/ledgerEntries/cash_opening_balance`;
+  try {
+    await setDoc(
+      doc(db, 'workspaces', WORKSPACE_ID, 'ledgerEntries', 'cash_opening_balance'),
+      {
+        id: 'cash_opening_balance',
+        kind: 'opening_balance',
+        amount: Number(opening.amount) || 0,
+        date: opening.date,
+        updatedAt: opening.updatedAt || new Date().toISOString(),
+        ownerUid: auth.currentUser.uid,
+      },
+      { merge: true },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
+export async function syncPaymentAccountToFirestore(account: PaymentAccount): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
+  if (auth.currentUser.email?.toLowerCase() !== OWNER_EMAIL.toLowerCase()) return;
+  const colPath = `workspaces/${WORKSPACE_ID}/ledgerEntries/${account.id}`;
+  try {
+    await setDoc(
+      doc(db, 'workspaces', WORKSPACE_ID, 'ledgerEntries', account.id),
+      {
+        ...account,
+        kind: 'payment_account',
+        ownerUid: auth.currentUser.uid,
+      },
+      { merge: true },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
+export async function deletePaymentAccountFromFirestore(accountId: string): Promise<void> {
+  return deleteRozanaEntryFromFirestore(accountId);
+}
+
+export async function syncConsignmentServiceToFirestore(service: ConsignmentService): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
+  const colPath = `workspaces/${WORKSPACE_ID}/ledgerEntries/${service.id}`;
+  try {
+    await setDoc(
+      doc(db, 'workspaces', WORKSPACE_ID, 'ledgerEntries', service.id),
+      {
+        ...service,
+        kind: 'consignment_service',
+        ownerUid: auth.currentUser.uid,
+      },
+      { merge: true },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
+export async function syncItemAttributeToFirestore(
+  attribute: 'sizes' | 'colours' | 'shapes',
+  value: string,
+): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
+  const clean = value.trim();
+  if (!clean) return;
+  const slug = clean
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 60);
+  const docId = `attr_${attribute}_${slug || Date.now()}`;
+  const colPath = `workspaces/${WORKSPACE_ID}/ledgerEntries/${docId}`;
+  try {
+    await setDoc(
+      doc(db, 'workspaces', WORKSPACE_ID, 'ledgerEntries', docId),
+      {
+        id: docId,
+        kind: 'item_attribute',
+        attribute,
+        value: clean,
+        ownerUid: auth.currentUser.uid,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
+/**
+ * Deletes ONLY this workspace's business subcollection documents.
+ * Never touches other companies/workspaces or login accounts (staffMembers / users).
+ */
+export async function clearWorkspaceDataInFirestore(): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
+  if (auth.currentUser.email?.toLowerCase() !== OWNER_EMAIL.toLowerCase()) return;
+  const collections = [
+    'inventory',
+    'sales',
+    'purchases',
+    'shipments',
+    'parties',
+    'ledgerEntries',
+    'tasks',
+    'chatMessages',
+    'onlineOrders',
+  ];
+  for (const subName of collections) {
+    const colPath = `workspaces/${WORKSPACE_ID}/${subName}`;
+    try {
+      const q = query(collection(db, colPath), where('ownerUid', '!=', ''), limit(500));
+      const snap = await getDocs(q);
+      await Promise.all(snap.docs.map((d) => deleteDoc(d.ref)));
+    } catch {
+      // Continue clearing other collections even if one is empty or restricted
+    }
   }
 }
 

@@ -1,5 +1,6 @@
 import React, { Component, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  GoogleAuthProvider,
   onAuthStateChanged,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
@@ -34,21 +35,30 @@ import {
   auth,
   googleProvider,
   isFirebaseConfigured,
+  setCachedGmailToken,
   testFirebaseConnection,
 } from './config/firebaseConfig';
 import { downloadFullSoftwareExcel } from './services/excelExportService';
 import {
+  clearWorkspaceDataInFirestore,
+  deletePaymentAccountFromFirestore,
   deleteRozanaEntryFromFirestore,
   loadLocalDatabase,
   pushWorkspaceSnapshotToFirestore,
   saveLocalDatabase,
+  syncCashOpeningToFirestore,
+  syncConsignmentServiceToFirestore,
   syncDatabaseFromFirestore,
+  syncItemAttributeToFirestore,
+  syncPaymentAccountToFirestore,
   syncRozanaEntryToFirestore,
 } from './services/storageService';
 import type {
   ABMSDatabase,
   CarryInvoice,
+  CashOpeningBalance,
   CashSaleEntry,
+  ConsignmentService,
   CustomerReceivingEntry,
   FontSizeOption,
   InventoryItem,
@@ -57,6 +67,8 @@ import type {
   OnlineOrder,
   OnlineOrderStatus,
   OnlinePlatformId,
+  PartyRecord,
+  PaymentAccount,
   PlatformCredentialConfig,
   RozanaTabId,
   SaleInvoice,
@@ -738,6 +750,10 @@ function ABMSAppContent() {
     }
     try {
       const cred = await signInWithPopup(auth, googleProvider);
+      const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
+      if (oauthCred?.accessToken) {
+        setCachedGmailToken(oauthCred.accessToken);
+      }
       const email = cred.user.email?.toLowerCase();
       if (!email) {
         return { ok: false, error: 'Google account has no email address.' };
@@ -749,7 +765,7 @@ function ABMSAppContent() {
         await signOut(auth);
         return {
           ok: false,
-          error: `Email ${email} is not registered in ABMS. Owner must add Staff first.`,
+          error: `Email ${email} is not registered in Aqsa Inventory System. Owner must add Staff first.`,
         };
       }
       const cloudDb = await syncDatabaseFromFirestore();
@@ -901,12 +917,12 @@ function ABMSAppContent() {
   const handleNavigate = (screen: ScreenId) => {
     if (!currentUser) return;
     if (screen === 'online' && !db.onlineState.active) return;
-    if (screen === 'settings' && currentUser.role !== 'Owner') return;
     if (
       screen !== 'news_rates' &&
       screen !== 'rozana_entry' &&
       screen !== 'carry_invoice' &&
       screen !== 'sale_return' &&
+      screen !== 'settings' &&
       currentUser.role !== 'Owner' &&
       !currentUser.allowedScreens.includes(screen)
     ) {
@@ -1362,6 +1378,166 @@ function ABMSAppContent() {
     deleteRozanaEntryFromFirestore(id).catch(() => {});
   };
 
+  const handleSaveCashOpening = (opening: CashOpeningBalance) => {
+    if (!currentUser || currentUser.role !== 'Owner') return;
+    updateDatabase(
+      (prev) => ({
+        ...prev,
+        cashOpening: opening,
+      }),
+      `Updated Cash Opening Balance: Rs ${opening.amount} (Date: ${opening.date})`,
+    );
+    syncCashOpeningToFirestore(opening).catch(() => {});
+  };
+
+  const handleSavePaymentAccount = (account: PaymentAccount) => {
+    if (!currentUser || currentUser.role !== 'Owner') return;
+    updateDatabase((prev) => {
+      const existing = prev.paymentAccounts || [];
+      const exists = existing.some((a) => a.id === account.id);
+      return {
+        ...prev,
+        paymentAccounts: exists
+          ? existing.map((a) => (a.id === account.id ? account : a))
+          : [...existing, account],
+      };
+    }, `Saved ${account.type} account: ${account.name && account.title && account.name !== account.title ? `${account.name} - ${account.title}` : account.name || account.title} (Opening Rs ${account.openingBalance})`);
+    syncPaymentAccountToFirestore(account).catch(() => {});
+  };
+
+  const handleDeletePaymentAccount = (accountId: string) => {
+    if (!currentUser || currentUser.role !== 'Owner') return;
+    const target = (db.paymentAccounts || []).find((a) => a.id === accountId);
+    updateDatabase(
+      (prev) => ({
+        ...prev,
+        paymentAccounts: (prev.paymentAccounts || []).filter((a) => a.id !== accountId),
+      }),
+      `Deleted ${target?.type || 'payment'} account: ${target?.name || target?.title || accountId}`,
+    );
+    deletePaymentAccountFromFirestore(accountId).catch(() => {});
+  };
+
+  const handleAddCustomer = (customer: PartyRecord) => {
+    updateDatabase(
+      (prev) => ({
+        ...prev,
+        parties: [customer, ...prev.parties],
+      }),
+      `Added new customer: ${customer.name} (${customer.phone || 'No phone'})`,
+    );
+  };
+
+  const handleResetCompanyData = async () => {
+    if (!currentUser || currentUser.role !== 'Owner') return;
+    await clearWorkspaceDataInFirestore().catch(() => {});
+    const today = formatDateDDMMYYYY();
+    updateDatabase(
+      (prev) => ({
+        ...prev,
+        cashOpening: { amount: 0, date: today, updatedAt: new Date().toISOString() },
+        paymentAccounts: [],
+        inventory: [],
+        sales: [],
+        saleReturns: [],
+        purchases: [],
+        shipments: [],
+        parties: [],
+        expenses: [],
+        carries: [],
+        vendorPayments: [],
+        customerReceivings: [],
+        cashSales: [],
+        carryInvoices: [],
+        tasks: [],
+        chatMessages: [],
+        onlineState: {
+          ...prev.onlineState,
+          orders: [],
+        },
+      }),
+      'Company business data reset to zero (login accounts preserved, emergency backup saved)',
+    );
+    setActiveScreen('dashboard');
+  };
+
+  const handleAddConsignmentService = (service: ConsignmentService) => {
+    updateDatabase((prev) => {
+      const existing = prev.consignmentServices || [];
+      if (existing.some((s) => s.name.trim().toLowerCase() === service.name.trim().toLowerCase())) {
+        return prev;
+      }
+      return {
+        ...prev,
+        consignmentServices: [...existing, service],
+      };
+    }, `Added consignment service: ${service.name} (UAN: ${service.uanNumber || '—'})`);
+    syncConsignmentServiceToFirestore(service).catch(() => {});
+  };
+
+  const handleAddMasterAttribute = (
+    field: 'sizes' | 'colours' | 'shapes',
+    rawValue: string,
+  ) => {
+    const clean = rawValue.trim();
+    if (!clean) return;
+    updateDatabase((prev) => {
+      const existing = prev.masterData[field] || [];
+      if (existing.some((v) => v.trim().toLowerCase() === clean.toLowerCase())) {
+        return prev;
+      }
+      return {
+        ...prev,
+        masterData: {
+          ...prev.masterData,
+          [field]: [...existing, clean],
+        },
+      };
+    }, `Added new ${field.slice(0, -1)}: ${clean}`);
+    syncItemAttributeToFirestore(field, clean).catch(() => {});
+  };
+
+  const handleEmergencyResetAll = async () => {
+    await clearWorkspaceDataInFirestore().catch(() => {});
+    const today = formatDateDDMMYYYY();
+    updateDatabase(
+      (prev) => ({
+        ...prev,
+        settings: {
+          ...prev.settings,
+          logoUrl: undefined,
+          ownerMobile: '',
+          ptclNumber: '',
+          assignedPersonNumber: '',
+          ntnGst: '',
+        },
+        cashOpening: { amount: 0, date: today, updatedAt: new Date().toISOString() },
+        paymentAccounts: [],
+        consignmentServices: [],
+        inventory: [],
+        sales: [],
+        saleReturns: [],
+        purchases: [],
+        shipments: [],
+        parties: [],
+        expenses: [],
+        carries: [],
+        vendorPayments: [],
+        customerReceivings: [],
+        cashSales: [],
+        carryInvoices: [],
+        tasks: [],
+        chatMessages: [],
+        onlineState: {
+          ...prev.onlineState,
+          orders: [],
+        },
+      }),
+      `Emergency Backup emailed to ${currentUser?.email || 'user'} and company workspace reset`,
+    );
+    setActiveScreen('dashboard');
+  };
+
   const handleDownloadFullExcel = async () => {
     if (!isAuthorizedExcelUser(currentUser?.email)) {
       setExcelErrorBanner(getUnauthorizedExcelMessage(language));
@@ -1591,6 +1767,9 @@ function ABMSAppContent() {
             onAddCustomerReceiving={handleAddCustomerReceiving}
             onUpdateCustomerReceiving={handleUpdateCustomerReceiving}
             onDeleteCustomerReceiving={handleDeleteCustomerReceiving}
+            onSaveCashOpening={handleSaveCashOpening}
+            onSavePaymentAccount={handleSavePaymentAccount}
+            onDeletePaymentAccount={handleDeletePaymentAccount}
           />
         )}
 
@@ -1601,6 +1780,8 @@ function ABMSAppContent() {
             onAddCarryInvoice={handleAddCarryInvoice}
             onUpdateCarryInvoice={handleUpdateCarryInvoice}
             onDeleteCarryInvoice={handleDeleteCarryInvoice}
+            onAddCustomer={handleAddCustomer}
+            onAddConsignmentService={handleAddConsignmentService}
           />
         )}
 
@@ -1659,6 +1840,7 @@ function ABMSAppContent() {
               }, `Purchase saved: ${purchase.sku} (${purchase.name}, Qty ${purchase.qty})`)
             }
             onOpenSticker={(item) => setStickerItem(item)}
+            onAddMasterAttribute={handleAddMasterAttribute}
           />
         )}
 
@@ -1691,6 +1873,7 @@ function ABMSAppContent() {
               )
             }
             onOpenSticker={(item) => setStickerItem(item)}
+            onAddMasterAttribute={handleAddMasterAttribute}
           />
         )}
 
@@ -1946,6 +2129,11 @@ function ABMSAppContent() {
               updateDatabase(() => restored, 'Restored database from JSON backup')
             }
             onOpenAutoResolve={() => setShowAutoResolve(true)}
+            onSaveCashOpening={handleSaveCashOpening}
+            onSavePaymentAccount={handleSavePaymentAccount}
+            onDeletePaymentAccount={handleDeletePaymentAccount}
+            onResetCompanyData={handleResetCompanyData}
+            onEmergencyResetAll={handleEmergencyResetAll}
           />
         )}
       </AppShell>

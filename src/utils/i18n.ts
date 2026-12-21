@@ -641,7 +641,7 @@ const EN: Translations = {
   addCarryInvoice: 'New Carry Invoice',
   editCarryInvoice: 'Edit Carry Invoice',
   invoiceNo: 'Invoice No',
-  noOfBoxBale: 'No. of Box/Bale',
+  noOfBoxBale: 'No. of Box / Ball (Packets)',
   via: 'Via',
   bySea: 'By Sea',
   byAir: 'By Air',
@@ -659,7 +659,7 @@ const EN: Translations = {
   noCarryInvoices: 'No carry invoices found.',
   customerRequiredError: 'Customer name is required.',
   weightRequiredError: 'Total weight must be greater than 0.',
-  boxCountRequiredError: 'No. of Box/Bale must be greater than 0.',
+  boxCountRequiredError: 'No. of Box / Ball (Packets) must be greater than 0.',
   carryInvoiceStockNote: 'Carry Invoice is a separate bill and does not change inventory stock.',
 };
 
@@ -967,7 +967,7 @@ const UR: Translations = {
   addCarryInvoice: 'نئی کیری انوائس',
   editCarryInvoice: 'کیری انوائس میں ترمیم کریں',
   invoiceNo: 'انوائس نمبر',
-  noOfBoxBale: 'بکس/بیل کی تعداد',
+  noOfBoxBale: 'بکس / بال (پیکٹس) کی تعداد',
   via: 'ذریعہ',
   bySea: 'بحری راستے سے',
   byAir: 'ہوائی راستے سے',
@@ -985,7 +985,7 @@ const UR: Translations = {
   noCarryInvoices: 'کوئی کیری انوائس نہیں ملی۔',
   customerRequiredError: 'کسٹمر کا نام درج کرنا ضروری ہے۔',
   weightRequiredError: 'کل وزن صفر سے زیادہ ہونا چاہیے۔',
-  boxCountRequiredError: 'بکس/بیل کی تعداد صفر سے زیادہ ہونی چاہیے۔',
+  boxCountRequiredError: 'بکس / بال (پیکٹس) کی تعداد صفر سے زیادہ ہونی چاہیے۔',
   carryInvoiceStockNote: 'کیری انوائس الگ بل ہے اور اس سے اسٹاک تبدیل نہیں ہوتا۔',
 };
 

@@ -35,7 +35,7 @@ export const PWAInstallButton: React.FC<{ className?: string }> = ({ className =
         {showIOSGuide && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 no-print">
             <div className="w-full max-w-sm rounded-xl border border-[#243B61] bg-[#13233F] p-6 text-slate-100">
-              <h3 className="text-lg font-semibold text-[#D4AF37]">Install ABMS on iPhone / iPad</h3>
+              <h3 className="text-lg font-semibold text-[#D4AF37]">Install Aqsa Inventory System on iPhone / iPad</h3>
               <p className="mt-3 text-sm text-slate-300 leading-relaxed">
                 1. Tap the <strong>Share</strong> button in Safari toolbar.<br />
                 2. Scroll down and tap <strong>Add to Home Screen</strong>.

@@ -1,11 +1,13 @@
 import type {
   ABMSDatabase,
+  AccountType,
   CarryInvoice,
   CustomerReceivingEntry,
   InventoryItem,
   LedgerEntry,
   MasterDataLists,
   PartyRecord,
+  PaymentAccount,
   PaymentMethod,
   PurchaseRecord,
   SaleInvoice,
@@ -1043,6 +1045,8 @@ export interface UnifiedDailyEntry {
   partyOrCategory: string;
   note: string;
   method: PaymentMethod;
+  accountId?: string;
+  accountName?: string;
   amount: number;
   direction: 'in' | 'out';
   isAdvance?: boolean;
@@ -1092,6 +1096,8 @@ export function buildUnifiedDailyEntries(db: ABMSDatabase): UnifiedDailyEntry[] 
       partyOrCategory: vp.vendorName,
       note: vp.note || '',
       method: vp.method,
+      accountId: vp.accountId,
+      accountName: vp.accountName,
       amount: vp.amount,
       direction: 'out',
       isAdvance: vp.isAdvance,
@@ -1113,6 +1119,8 @@ export function buildUnifiedDailyEntries(db: ABMSDatabase): UnifiedDailyEntry[] 
       partyOrCategory: category,
       note,
       method: exp.paidBy || 'Cash',
+      accountId: exp.accountId,
+      accountName: exp.accountName,
       amount: exp.amount,
       direction: 'out',
       createdBy: exp.createdBy || 'Owner',
@@ -1130,6 +1138,8 @@ export function buildUnifiedDailyEntries(db: ABMSDatabase): UnifiedDailyEntry[] 
       partyOrCategory: cr.customerName,
       note: cr.note || '',
       method: cr.method,
+      accountId: cr.accountId,
+      accountName: cr.accountName,
       amount: cr.amount,
       direction: 'in',
       isAdvance: cr.isAdvance,
@@ -1205,4 +1215,240 @@ export function calcCashSaleTotal(qty: number, rate: number, discount: number): 
   const r = Number.isFinite(rate) ? Math.max(0, rate) : 0;
   const d = Number.isFinite(discount) ? Math.max(0, discount) : 0;
   return Math.max(0, Math.round((q * r - d) * 100) / 100);
+}
+
+// ============================================================
+// Separate Account Balances (Cash, Bank, Easypaisa, JazzCash)
+// ============================================================
+
+export function paymentMethodToAccountType(method: PaymentMethod): AccountType | null {
+  if (method === 'Bank') return 'bank';
+  if (method === 'EasyPaisa') return 'easypaisa';
+  if (method === 'JazzCash') return 'jazzcash';
+  return null;
+}
+
+export function accountTypeToPaymentMethod(type: AccountType): PaymentMethod {
+  if (type === 'bank') return 'Bank';
+  if (type === 'easypaisa') return 'EasyPaisa';
+  return 'JazzCash';
+}
+
+export interface AccountBalanceRow {
+  id: string;
+  label: string;
+  subtitle?: string;
+  opening: number;
+  openingDate?: string;
+  received: number;
+  vendorPaid: number;
+  expense: number;
+  balance: number;
+  isGeneral?: boolean;
+  account?: PaymentAccount;
+}
+
+export interface AccountTypeTotals {
+  opening: number;
+  received: number;
+  vendorPaid: number;
+  expense: number;
+  balance: number;
+}
+
+export interface AllAccountBalances {
+  cash: AccountBalanceRow;
+  bank: AccountBalanceRow[];
+  easypaisa: AccountBalanceRow[];
+  jazzcash: AccountBalanceRow[];
+  totalBank: AccountTypeTotals;
+  totalEasypaisa: AccountTypeTotals;
+  totalJazzCash: AccountTypeTotals;
+  grandTotal: AccountTypeTotals;
+}
+
+function roundMoney(val: number): number {
+  return Math.round(val * 100) / 100;
+}
+
+function sumBalanceRows(rows: AccountBalanceRow[]): AccountTypeTotals {
+  return rows.reduce<AccountTypeTotals>(
+    (acc, r) => ({
+      opening: roundMoney(acc.opening + r.opening),
+      received: roundMoney(acc.received + r.received),
+      vendorPaid: roundMoney(acc.vendorPaid + r.vendorPaid),
+      expense: roundMoney(acc.expense + r.expense),
+      balance: roundMoney(acc.balance + r.balance),
+    }),
+    { opening: 0, received: 0, vendorPaid: 0, expense: 0, balance: 0 },
+  );
+}
+
+export function formatPaymentAccountLabel(account: PaymentAccount): string {
+  if (account.type === 'bank') {
+    const base = account.name && account.title && account.name !== account.title
+      ? `${account.name} — ${account.title}`
+      : account.name || account.title;
+    return account.accountNumber ? `${base} (${account.accountNumber})` : base;
+  }
+  return account.accountNumber ? `${account.title || account.name} (${account.accountNumber})` : account.title || account.name;
+}
+
+export function computeAccountBalances(db: ABMSDatabase): AllAccountBalances {
+  const accounts = db.paymentAccounts || [];
+  const receivings = db.customerReceivings || [];
+  const vendorPayments = db.vendorPayments || [];
+  const expenses = db.expenses || [];
+
+  // 1) Cash Balance
+  const cashOpening = Number(db.cashOpening?.amount) || 0;
+  const cashReceived = receivings
+    .filter((r) => r.method === 'Cash')
+    .reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  const cashVendorPaid = vendorPayments
+    .filter((v) => v.method === 'Cash')
+    .reduce((s, v) => s + (Number(v.amount) || 0), 0);
+  const cashExpense = expenses
+    .filter((e) => (e.paidBy || 'Cash') === 'Cash')
+    .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  const cash: AccountBalanceRow = {
+    id: 'cash',
+    label: 'Cash in Hand',
+    opening: roundMoney(cashOpening),
+    openingDate: db.cashOpening?.date,
+    received: roundMoney(cashReceived),
+    vendorPaid: roundMoney(cashVendorPaid),
+    expense: roundMoney(cashExpense),
+    balance: roundMoney(cashOpening + cashReceived - cashVendorPaid - cashExpense),
+  };
+
+  // Helper for Bank / Easypaisa / JazzCash
+  const buildGroup = (
+    type: AccountType,
+    method: PaymentMethod,
+    generalLabel: string,
+  ): AccountBalanceRow[] => {
+    const typeAccounts = accounts.filter((a) => a.type === type);
+    const validIds = new Set(typeAccounts.map((a) => a.id));
+
+    const rows: AccountBalanceRow[] = typeAccounts.map((acc) => {
+      const opening = Number(acc.openingBalance) || 0;
+      const received = receivings
+        .filter((r) => r.method === method && r.accountId === acc.id)
+        .reduce((s, r) => s + (Number(r.amount) || 0), 0);
+      const vendorPaid = vendorPayments
+        .filter((v) => v.method === method && v.accountId === acc.id)
+        .reduce((s, v) => s + (Number(v.amount) || 0), 0);
+      const expense = expenses
+        .filter((e) => e.paidBy === method && e.accountId === acc.id)
+        .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      return {
+        id: acc.id,
+        label: type === 'bank' ? acc.name || acc.title : acc.title || acc.name,
+        subtitle:
+          type === 'bank'
+            ? [acc.title && acc.title !== acc.name ? acc.title : '', acc.accountNumber || '']
+                .filter(Boolean)
+                .join(' · ')
+            : acc.accountNumber || '',
+        opening: roundMoney(opening),
+        openingDate: acc.openingDate,
+        received: roundMoney(received),
+        vendorPaid: roundMoney(vendorPaid),
+        expense: roundMoney(expense),
+        balance: roundMoney(opening + received - vendorPaid - expense),
+        account: acc,
+      };
+    });
+
+    // Legacy entries with no selected account (or deleted account) go into General bucket
+    const genRec = receivings
+      .filter((r) => r.method === method && (!r.accountId || !validIds.has(r.accountId)))
+      .reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    const genVp = vendorPayments
+      .filter((v) => v.method === method && (!v.accountId || !validIds.has(v.accountId)))
+      .reduce((s, v) => s + (Number(v.amount) || 0), 0);
+    const genExp = expenses
+      .filter((e) => e.paidBy === method && (!e.accountId || !validIds.has(e.accountId)))
+      .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+
+    if (genRec !== 0 || genVp !== 0 || genExp !== 0) {
+      rows.push({
+        id: `${type}_general`,
+        label: generalLabel,
+        opening: 0,
+        received: roundMoney(genRec),
+        vendorPaid: roundMoney(genVp),
+        expense: roundMoney(genExp),
+        balance: roundMoney(genRec - genVp - genExp),
+        isGeneral: true,
+      });
+    }
+
+    return rows;
+  };
+
+  const bank = buildGroup('bank', 'Bank', 'Bank (General)');
+  const easypaisa = buildGroup('easypaisa', 'EasyPaisa', 'Easypaisa (General)');
+  const jazzcash = buildGroup('jazzcash', 'JazzCash', 'JazzCash (General)');
+
+  const totalBank = sumBalanceRows(bank);
+  const totalEasypaisa = sumBalanceRows(easypaisa);
+  const totalJazzCash = sumBalanceRows(jazzcash);
+
+  const grandTotal: AccountTypeTotals = {
+    opening: roundMoney(cash.opening + totalBank.opening + totalEasypaisa.opening + totalJazzCash.opening),
+    received: roundMoney(cash.received + totalBank.received + totalEasypaisa.received + totalJazzCash.received),
+    vendorPaid: roundMoney(cash.vendorPaid + totalBank.vendorPaid + totalEasypaisa.vendorPaid + totalJazzCash.vendorPaid),
+    expense: roundMoney(cash.expense + totalBank.expense + totalEasypaisa.expense + totalJazzCash.expense),
+    balance: roundMoney(cash.balance + totalBank.balance + totalEasypaisa.balance + totalJazzCash.balance),
+  };
+
+  return {
+    cash,
+    bank,
+    easypaisa,
+    jazzcash,
+    totalBank,
+    totalEasypaisa,
+    totalJazzCash,
+    grandTotal,
+  };
+}
+
+export function resolveCarryInvoiceCustomer(
+  inv: CarryInvoice,
+  parties: PartyRecord[],
+): { name: string; phone: string; party?: PartyRecord } {
+  if (inv.customerId) {
+    const matched = parties.find((p) => p.type === 'customer' && p.id === inv.customerId);
+    if (matched) {
+      return {
+        name: matched.name,
+        phone: matched.phone || inv.customerPhone || '',
+        party: matched,
+      };
+    }
+  }
+  return {
+    name: inv.customerName,
+    phone: inv.customerPhone || '',
+  };
+}
+
+export function generateNextCarryShipmentNo(
+  existingCarryInvoices: CarryInvoice[],
+  year = new Date().getFullYear(),
+): string {
+  const prefix = `SHP-${year}-`;
+  let maxSeq = 0;
+  for (const inv of existingCarryInvoices) {
+    const s = inv.shipmentNumber || '';
+    if (s.startsWith(prefix)) {
+      const n = parseInt(s.slice(prefix.length), 10);
+      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+    }
+  }
+  const next = maxSeq + 1;
+  return `${prefix}${String(next).padStart(5, '0')}`;
 }

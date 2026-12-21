@@ -17,9 +17,11 @@ import {
 } from 'lucide-react';
 import type {
   ABMSDatabase,
+  CashOpeningBalance,
   CashSaleEntry,
   CustomerReceivingEntry,
   LedgerEntry,
+  PaymentAccount,
   PaymentMethod,
   RozanaTabId,
   UserAccount,
@@ -31,8 +33,11 @@ import {
   calcCostPkr,
   canUserManageRozanaEntries,
   computeAajKaHisabTotals,
+  computeAccountBalances,
   computePartyBalance,
+  formatPaymentAccountLabel,
   formatPKR,
+  paymentMethodToAccountType,
   validatePositiveAmount,
   type UnifiedDailyEntry,
   type UnifiedDailyEntryType,
@@ -52,6 +57,7 @@ import {
   useUnsavedGuard,
 } from '../utils/i18n';
 import { getExpenseCategories } from '../utils/seedData';
+import { AccountsOpeningPanel, type AccountsPanelTab } from './AccountsOpeningPanel';
 
 interface RozanaEntryScreenProps {
   db: ABMSDatabase;
@@ -74,6 +80,9 @@ interface RozanaEntryScreenProps {
   onAddCustomerReceiving: (entry: CustomerReceivingEntry) => void;
   onUpdateCustomerReceiving: (entry: CustomerReceivingEntry) => void;
   onDeleteCustomerReceiving: (id: string) => void;
+  onSaveCashOpening?: (opening: CashOpeningBalance) => void;
+  onSavePaymentAccount?: (account: PaymentAccount) => void;
+  onDeletePaymentAccount?: (accountId: string) => void;
 }
 
 const PAYMENT_METHODS: PaymentMethod[] = ['Cash', 'Bank', 'EasyPaisa', 'JazzCash'];
@@ -99,6 +108,9 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
   onAddCustomerReceiving,
   onUpdateCustomerReceiving,
   onDeleteCustomerReceiving,
+  onSaveCashOpening,
+  onSavePaymentAccount,
+  onDeletePaymentAccount,
 }) => {
   const { language, t } = useUI();
   const isOwner = canUserManageRozanaEntries(currentUser);
@@ -136,6 +148,33 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
     () => getExpenseCategories(db.masterData.expenseCategories),
     [db.masterData.expenseCategories],
   );
+  const paymentAccounts = useMemo(() => db.paymentAccounts || [], [db.paymentAccounts]);
+  const accountBalances = useMemo(() => computeAccountBalances(db), [db]);
+  const [accountsPanelOpen, setAccountsPanelOpen] = useState<AccountsPanelTab | null>(null);
+
+  const getAccountsForMethod = (method: PaymentMethod): PaymentAccount[] => {
+    const accType = paymentMethodToAccountType(method);
+    if (!accType) return [];
+    return paymentAccounts.filter((a) => a.type === accType);
+  };
+
+  const getMethodAccountDisplay = (method: PaymentMethod, accountId?: string, accountName?: string): string => {
+    const base = translatePaymentMethod(method, language);
+    if (method === 'Cash') return base;
+    if (accountId) {
+      const matched = paymentAccounts.find((a) => a.id === accountId);
+      if (matched) return `${base} · ${formatPaymentAccountLabel(matched)}`;
+    }
+    if (accountName) return `${base} · ${accountName}`;
+    return `${base} (General)`;
+  };
+
+  const accountSelectRequiredMsg = (method: PaymentMethod): string => {
+    const mName = translatePaymentMethod(method, language);
+    return language === 'ur'
+      ? `براہ کرم ${mName} اکاؤنٹ منتخب کریں۔`
+      : `Please select a ${mName} account.`;
+  };
 
   const tabItems: { id: RozanaTabId; label: string; icon: React.FC<{ className?: string }> }[] = [
     { id: 'customer_receiving', label: t.customerReceiving, icon: ArrowDownLeft },
@@ -247,6 +286,7 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
   const [crDate, setCrDate] = useState(today);
   const [crAmount, setCrAmount] = useState('');
   const [crMethod, setCrMethod] = useState<PaymentMethod>('Cash');
+  const [crAccountId, setCrAccountId] = useState('');
   const [crNote, setCrNote] = useState('');
   const [crError, setCrError] = useState('');
   const [crConfirmAdvance, setCrConfirmAdvance] = useState<{
@@ -293,6 +333,16 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
       setCrError(t.amountRequiredError);
       return;
     }
+    const crAccounts = getAccountsForMethod(crMethod);
+    let selectedAccount: PaymentAccount | undefined;
+    if (crMethod !== 'Cash' && crAccounts.length > 0) {
+      selectedAccount = crAccounts.find((a) => a.id === crAccountId);
+      if (!selectedAccount) {
+        setCrError(accountSelectRequiredMsg(crMethod));
+        return;
+      }
+    }
+
     const balanceBefore = selectedCustomerBal?.balance ?? 0;
     const payablePositive = Math.max(0, balanceBefore);
     const isAdvance = amtCheck.value > payablePositive;
@@ -305,6 +355,9 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
       customerName: selectedCustomer.name,
       amount: amtCheck.value,
       method: crMethod,
+      ...(selectedAccount
+        ? { accountId: selectedAccount.id, accountName: formatPaymentAccountLabel(selectedAccount) }
+        : {}),
       note: crNote.trim(),
       isAdvance,
       advanceAmount,
@@ -326,6 +379,7 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
   const [vpDate, setVpDate] = useState(today);
   const [vpAmount, setVpAmount] = useState('');
   const [vpMethod, setVpMethod] = useState<PaymentMethod>('Cash');
+  const [vpAccountId, setVpAccountId] = useState('');
   const [vpNote, setVpNote] = useState('');
   const [vpError, setVpError] = useState('');
   const [vpConfirmAdvance, setVpConfirmAdvance] = useState<{
@@ -372,6 +426,16 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
       setVpError(t.amountRequiredError);
       return;
     }
+    const vpAccounts = getAccountsForMethod(vpMethod);
+    let selectedAccount: PaymentAccount | undefined;
+    if (vpMethod !== 'Cash' && vpAccounts.length > 0) {
+      selectedAccount = vpAccounts.find((a) => a.id === vpAccountId);
+      if (!selectedAccount) {
+        setVpError(accountSelectRequiredMsg(vpMethod));
+        return;
+      }
+    }
+
     const payableBefore = selectedVendorBal?.balance ?? 0;
     const payablePositive = Math.max(0, payableBefore);
     const isAdvance = amtCheck.value > payablePositive;
@@ -384,6 +448,9 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
       vendorName: selectedVendor.name,
       amount: amtCheck.value,
       method: vpMethod,
+      ...(selectedAccount
+        ? { accountId: selectedAccount.id, accountName: formatPaymentAccountLabel(selectedAccount) }
+        : {}),
       note: vpNote.trim(),
       isAdvance,
       advanceAmount,
@@ -405,6 +472,7 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
   const [expAmount, setExpAmount] = useState('');
   const [expCategory, setExpCategory] = useState(expenseCategories[0] || 'Tea');
   const [expMethod, setExpMethod] = useState<PaymentMethod>('Cash');
+  const [expAccountId, setExpAccountId] = useState('');
   const [expPaidTo, setExpPaidTo] = useState('');
   const [expError, setExpError] = useState('');
   const [newCategoryName, setNewCategoryName] = useState('');
@@ -422,6 +490,15 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
       setExpError(t.amountRequiredError);
       return;
     }
+    const expAccounts = getAccountsForMethod(expMethod);
+    let selectedAccount: PaymentAccount | undefined;
+    if (expMethod !== 'Cash' && expAccounts.length > 0) {
+      selectedAccount = expAccounts.find((a) => a.id === expAccountId);
+      if (!selectedAccount) {
+        setExpError(accountSelectRequiredMsg(expMethod));
+        return;
+      }
+    }
     const paidToText = expPaidTo.trim();
     const entry: LedgerEntry = {
       id: `exp_${Date.now()}`,
@@ -433,6 +510,9 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
       detail: paidToText ? `${expCategory} — ${paidToText}` : expCategory,
       amount: amtCheck.value,
       paidBy: expMethod,
+      ...(selectedAccount
+        ? { accountId: selectedAccount.id, accountName: formatPaymentAccountLabel(selectedAccount) }
+        : {}),
       createdAt: formatPKTDateTime(),
       createdAtMs: Date.now(),
       createdBy: currentUser.name,
@@ -492,6 +572,7 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
   const [editCategory, setEditCategory] = useState('Tea');
   const [editCustomerName, setEditCustomerName] = useState('');
   const [editMethod, setEditMethod] = useState<PaymentMethod>('Cash');
+  const [editAccountId, setEditAccountId] = useState('');
   const [editNote, setEditNote] = useState('');
   const [editError, setEditError] = useState('');
 
@@ -527,6 +608,7 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
     setEditError('');
     setEditDate(entry.date);
     setEditMethod(entry.method);
+    setEditAccountId(entry.accountId || '');
 
     if (entry.type === 'cash_sale') {
       const orig = (db.cashSales || []).find((x) => x.id === entry.id);
@@ -540,15 +622,18 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
     } else if (entry.type === 'customer_receiving') {
       const orig = (db.customerReceivings || []).find((x) => x.id === entry.id);
       setEditAmount(String(orig?.amount ?? entry.amount));
+      setEditAccountId(orig?.accountId || '');
       setEditNote(orig?.note ?? entry.note);
     } else if (entry.type === 'vendor_payment') {
       const orig = (db.vendorPayments || []).find((x) => x.id === entry.id);
       setEditAmount(String(orig?.amount ?? entry.amount));
+      setEditAccountId(orig?.accountId || '');
       setEditNote(orig?.note ?? entry.note);
     } else {
       const orig = db.expenses.find((x) => x.id === entry.id);
       setEditAmount(String(orig?.amount ?? entry.amount));
       setEditCategory(orig?.category || 'Other');
+      setEditAccountId(orig?.accountId || '');
       setEditNote(orig?.paidTo || orig?.note || orig?.detail || '');
     }
   };
@@ -595,11 +680,14 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
       if (!orig) return;
       const aCheck = validatePositiveAmount(editAmount);
       if (!aCheck.ok) { setEditError(t.amountRequiredError); return; }
+      const editAcc = editMethod !== 'Cash' ? getAccountsForMethod(editMethod).find((a) => a.id === editAccountId) : undefined;
       onUpdateCustomerReceiving({
         ...orig,
         date: editDate,
         amount: aCheck.value,
         method: editMethod,
+        accountId: editAcc?.id || (editMethod === 'Cash' ? undefined : orig.accountId && editMethod === orig.method ? orig.accountId : undefined),
+        accountName: editAcc ? formatPaymentAccountLabel(editAcc) : (editMethod === 'Cash' ? undefined : orig.accountId && editMethod === orig.method ? orig.accountName : undefined),
         note: editNote.trim(),
         updatedAt: formatPKTDateTime(),
       });
@@ -608,11 +696,14 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
       if (!orig) return;
       const aCheck = validatePositiveAmount(editAmount);
       if (!aCheck.ok) { setEditError(t.amountRequiredError); return; }
+      const editAcc = editMethod !== 'Cash' ? getAccountsForMethod(editMethod).find((a) => a.id === editAccountId) : undefined;
       onUpdateVendorPayment({
         ...orig,
         date: editDate,
         amount: aCheck.value,
         method: editMethod,
+        accountId: editAcc?.id || (editMethod === 'Cash' ? undefined : orig.accountId && editMethod === orig.method ? orig.accountId : undefined),
+        accountName: editAcc ? formatPaymentAccountLabel(editAcc) : (editMethod === 'Cash' ? undefined : orig.accountId && editMethod === orig.method ? orig.accountName : undefined),
         note: editNote.trim(),
         updatedAt: formatPKTDateTime(),
       });
@@ -621,6 +712,7 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
       if (!orig) return;
       const aCheck = validatePositiveAmount(editAmount);
       if (!aCheck.ok) { setEditError(t.amountRequiredError); return; }
+      const editAcc = editMethod !== 'Cash' ? getAccountsForMethod(editMethod).find((a) => a.id === editAccountId) : undefined;
       const noteText = editNote.trim();
       onUpdateExpense({
         ...orig,
@@ -631,6 +723,8 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
         detail: noteText ? `${editCategory} — ${noteText}` : editCategory,
         amount: aCheck.value,
         paidBy: editMethod,
+        accountId: editAcc?.id || (editMethod === 'Cash' ? undefined : orig.accountId && editMethod === orig.paidBy ? orig.accountId : undefined),
+        accountName: editAcc ? formatPaymentAccountLabel(editAcc) : (editMethod === 'Cash' ? undefined : orig.accountId && editMethod === orig.paidBy ? orig.accountName : undefined),
         updatedAt: formatPKTDateTime(),
       });
     }
@@ -1073,7 +1167,10 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
                 <label className="block text-xs text-slate-300 mb-1">{t.method}</label>
                 <select
                   value={crMethod}
-                  onChange={(e) => setCrMethod(e.target.value as PaymentMethod)}
+                  onChange={(e) => {
+                    setCrMethod(e.target.value as PaymentMethod);
+                    setCrAccountId('');
+                  }}
                   className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
                 >
                   {PAYMENT_METHODS.map((m) => (
@@ -1083,6 +1180,42 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
                   ))}
                 </select>
               </div>
+
+              {crMethod !== 'Cash' && (
+                <div className="sm:col-span-2">
+                  <label className="block text-xs text-[#D4AF37] mb-1">
+                    {translatePaymentMethod(crMethod, language)}{' '}
+                    {language === 'ur' ? 'اکاؤنٹ منتخب کریں' : 'Account'} *
+                  </label>
+                  {getAccountsForMethod(crMethod).length > 0 ? (
+                    <select
+                      value={crAccountId}
+                      onChange={(e) => {
+                        setCrAccountId(e.target.value);
+                        setCrError('');
+                      }}
+                      className="w-full rounded-lg border border-[#D4AF37]/60 bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+                      required
+                    >
+                      <option value="">
+                        -- {translatePaymentMethod(crMethod, language)}{' '}
+                        {language === 'ur' ? 'منتخب کریں' : 'Select'} --
+                      </option>
+                      {getAccountsForMethod(crMethod).map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {formatPaymentAccountLabel(acc)}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-200">
+                      {language === 'ur'
+                        ? `ابھی کوئی ${translatePaymentMethod(crMethod, language)} اکاؤنٹ شامل نہیں ہے۔ فی الحال (General) میں محفوظ ہوگا یا "آج کا حساب" / "ترتیبات" میں جا کر اکاؤنٹ شامل کریں۔`
+                        : `No ${translatePaymentMethod(crMethod, language)} account added yet. Entry will save as ${translatePaymentMethod(crMethod, language)} (General) until you add accounts in Today's Account or Settings.`}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs text-slate-300 mb-1">{t.amount} *</label>
@@ -1174,7 +1307,9 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
                       <td className="py-2 px-3 text-end font-mono-num font-bold text-emerald-300">
                         {formatPKR(cr.amount)}
                       </td>
-                      <td className="py-2 px-3">{translatePaymentMethod(cr.method, language)}</td>
+                      <td className="py-2 px-3">
+                        {getMethodAccountDisplay(cr.method, cr.accountId, cr.accountName)}
+                      </td>
                       <td className="py-2 px-3">
                         {cr.note || '—'}
                         {cr.isAdvance && (
@@ -1319,7 +1454,10 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
                 <label className="block text-xs text-slate-300 mb-1">{t.method}</label>
                 <select
                   value={vpMethod}
-                  onChange={(e) => setVpMethod(e.target.value as PaymentMethod)}
+                  onChange={(e) => {
+                    setVpMethod(e.target.value as PaymentMethod);
+                    setVpAccountId('');
+                  }}
                   className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
                 >
                   {PAYMENT_METHODS.map((m) => (
@@ -1329,6 +1467,42 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
                   ))}
                 </select>
               </div>
+
+              {vpMethod !== 'Cash' && (
+                <div className="sm:col-span-2">
+                  <label className="block text-xs text-[#D4AF37] mb-1">
+                    {translatePaymentMethod(vpMethod, language)}{' '}
+                    {language === 'ur' ? 'اکاؤنٹ منتخب کریں' : 'Account'} *
+                  </label>
+                  {getAccountsForMethod(vpMethod).length > 0 ? (
+                    <select
+                      value={vpAccountId}
+                      onChange={(e) => {
+                        setVpAccountId(e.target.value);
+                        setVpError('');
+                      }}
+                      className="w-full rounded-lg border border-[#D4AF37]/60 bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+                      required
+                    >
+                      <option value="">
+                        -- {translatePaymentMethod(vpMethod, language)}{' '}
+                        {language === 'ur' ? 'منتخب کریں' : 'Select'} --
+                      </option>
+                      {getAccountsForMethod(vpMethod).map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {formatPaymentAccountLabel(acc)}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-200">
+                      {language === 'ur'
+                        ? `ابھی کوئی ${translatePaymentMethod(vpMethod, language)} اکاؤنٹ شامل نہیں ہے۔ فی الحال (General) میں محفوظ ہوگا یا "آج کا حساب" / "ترتیبات" میں جا کر اکاؤنٹ شامل کریں۔`
+                        : `No ${translatePaymentMethod(vpMethod, language)} account added yet. Entry will save as ${translatePaymentMethod(vpMethod, language)} (General) until you add accounts in Today's Account or Settings.`}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs text-slate-300 mb-1">{t.amount} *</label>
@@ -1420,7 +1594,9 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
                       <td className="py-2 px-3 text-end font-mono-num font-bold text-amber-300">
                         {formatPKR(vp.amount)}
                       </td>
-                      <td className="py-2 px-3">{translatePaymentMethod(vp.method, language)}</td>
+                      <td className="py-2 px-3">
+                        {getMethodAccountDisplay(vp.method, vp.accountId, vp.accountName)}
+                      </td>
                       <td className="py-2 px-3">
                         {vp.note || '—'}
                         {vp.isAdvance && (
@@ -1575,7 +1751,10 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
                 <label className="block text-xs text-slate-300 mb-1">{t.method}</label>
                 <select
                   value={expMethod}
-                  onChange={(e) => setExpMethod(e.target.value as PaymentMethod)}
+                  onChange={(e) => {
+                    setExpMethod(e.target.value as PaymentMethod);
+                    setExpAccountId('');
+                  }}
                   className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
                 >
                   {PAYMENT_METHODS.map((m) => (
@@ -1585,6 +1764,42 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
                   ))}
                 </select>
               </div>
+
+              {expMethod !== 'Cash' && (
+                <div className="sm:col-span-2 lg:col-span-2">
+                  <label className="block text-xs text-[#D4AF37] mb-1">
+                    {translatePaymentMethod(expMethod, language)}{' '}
+                    {language === 'ur' ? 'اکاؤنٹ منتخب کریں' : 'Account'} *
+                  </label>
+                  {getAccountsForMethod(expMethod).length > 0 ? (
+                    <select
+                      value={expAccountId}
+                      onChange={(e) => {
+                        setExpAccountId(e.target.value);
+                        setExpError('');
+                      }}
+                      className="w-full rounded-lg border border-[#D4AF37]/60 bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+                      required
+                    >
+                      <option value="">
+                        -- {translatePaymentMethod(expMethod, language)}{' '}
+                        {language === 'ur' ? 'منتخب کریں' : 'Select'} --
+                      </option>
+                      {getAccountsForMethod(expMethod).map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {formatPaymentAccountLabel(acc)}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-200">
+                      {language === 'ur'
+                        ? `ابھی کوئی ${translatePaymentMethod(expMethod, language)} اکاؤنٹ شامل نہیں ہے۔ فی الحال (General) میں محفوظ ہوگا یا "آج کا حساب" / "ترتیبات" میں جا کر اکاؤنٹ شامل کریں۔`
+                        : `No ${translatePaymentMethod(expMethod, language)} account added yet. Entry will save as ${translatePaymentMethod(expMethod, language)} (General) until you add accounts in Today's Account or Settings.`}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="sm:col-span-2 lg:col-span-4">
                 <label className="block text-xs text-slate-300 mb-1">{t.paidToNote}</label>
@@ -1671,7 +1886,9 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
                       <td className="py-2 px-3 text-end font-mono-num font-bold text-red-300">
                         {formatPKR(exp.amount)}
                       </td>
-                      <td className="py-2 px-3">{translatePaymentMethod(exp.paidBy, language)}</td>
+                      <td className="py-2 px-3">
+                        {getMethodAccountDisplay(exp.paidBy, exp.accountId, exp.accountName)}
+                      </td>
                       {isOwner && (
                         <td className="py-2 px-3">
                           <div className="flex items-center gap-1.5">
@@ -1735,6 +1952,185 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
       {/* ================= TAB 5: TODAY'S ACCOUNT (AAJ KA HISAB) ================= */}
       {activeTab === 'aaj_ka_hisab' && (
         <div className="space-y-5">
+          {/* Quick Account Management Shortcuts */}
+          {onSaveCashOpening && onSavePaymentAccount && onDeletePaymentAccount && (
+            <div className="rounded-xl border border-[#243B61] bg-[#13233F] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-[#D4AF37]">
+                  {language === 'ur'
+                    ? 'اوپننگ بیلنس اور اکاؤنٹس'
+                    : 'Opening Balance & Accounts'}
+                </h3>
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { id: 'opening', label: language === 'ur' ? 'اوپننگ بیلنس' : 'Opening Balance' },
+                      { id: 'bank', label: language === 'ur' ? 'بینک اکاؤنٹس' : 'Bank Accounts' },
+                      { id: 'easypaisa', label: language === 'ur' ? 'ایزی پیسہ اکاؤنٹس' : 'Easypaisa Accounts' },
+                      { id: 'jazzcash', label: language === 'ur' ? 'جاز کیش اکاؤنٹس' : 'JazzCash Accounts' },
+                    ] as const
+                  ).map((btn) => (
+                    <button
+                      key={btn.id}
+                      type="button"
+                      onClick={() =>
+                        setAccountsPanelOpen((prev) => (prev === btn.id ? null : btn.id))
+                      }
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold min-h-[34px] ${
+                        accountsPanelOpen === btn.id
+                          ? 'bg-[#D4AF37] text-[#0A1628]'
+                          : 'border border-[#243B61] bg-[#0A1628] text-slate-200 hover:border-[#D4AF37]'
+                      }`}
+                    >
+                      {btn.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {accountsPanelOpen && (
+                <AccountsOpeningPanel
+                  key={accountsPanelOpen}
+                  db={db}
+                  currentUser={currentUser}
+                  initialTab={accountsPanelOpen}
+                  onSaveCashOpening={onSaveCashOpening}
+                  onSavePaymentAccount={onSavePaymentAccount}
+                  onDeletePaymentAccount={onDeletePaymentAccount}
+                />
+              )}
+            </div>
+          )}
+
+          {/* Separate Account Balances Breakdown */}
+          <div className="rounded-xl border border-[#D4AF37]/50 bg-[#13233F] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-white">
+                {language === 'ur'
+                  ? 'اکاؤنٹ وائز الگ الگ بیلنس'
+                  : 'Separate Account Balances (Opening + In − Out)'}
+              </h3>
+              <div className="rounded-lg border border-[#D4AF37] bg-[#0A1628] px-3.5 py-1.5 text-xs">
+                <span className="text-slate-300">
+                  {language === 'ur' ? 'کل بیلنس: ' : 'Total Balance: '}
+                </span>
+                <strong className="font-mono-num text-sm text-[#D4AF37]">
+                  {formatPKR(accountBalances.grandTotal.balance)}
+                </strong>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto rounded-lg border border-[#243B61] bg-[#0A1628]">
+              <table className="w-full text-xs text-start border-collapse min-w-[660px]">
+                <thead>
+                  <tr className="border-b border-[#243B61] text-[#D4AF37]">
+                    <th className="py-2.5 px-3">{language === 'ur' ? 'اکاؤنٹ' : 'Account'}</th>
+                    <th className="py-2.5 px-3 text-end">{language === 'ur' ? 'اوپننگ' : 'Opening'}</th>
+                    <th className="py-2.5 px-3 text-end">{language === 'ur' ? 'وصول شدہ (+)' : 'Received (+)'}</th>
+                    <th className="py-2.5 px-3 text-end">{language === 'ur' ? 'وینڈر ادائیگی (−)' : 'Vendor Paid (−)'}</th>
+                    <th className="py-2.5 px-3 text-end">{language === 'ur' ? 'اخراجات (−)' : 'Expense (−)'}</th>
+                    <th className="py-2.5 px-3 text-end">{language === 'ur' ? 'اب کتنا بچا' : 'Balance'}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {/* Cash in Hand */}
+                  <tr className="border-b border-[#243B61]/70 bg-[#13233F]/40">
+                    <td className="py-2.5 px-3 font-bold text-emerald-300">
+                      {language === 'ur' ? 'کیش ان ہینڈ' : 'Cash in Hand'}
+                    </td>
+                    <td className="py-2.5 px-3 text-end font-mono-num">{formatPKR(accountBalances.cash.opening)}</td>
+                    <td className="py-2.5 px-3 text-end font-mono-num text-emerald-300">+{formatPKR(accountBalances.cash.received)}</td>
+                    <td className="py-2.5 px-3 text-end font-mono-num text-amber-300">-{formatPKR(accountBalances.cash.vendorPaid)}</td>
+                    <td className="py-2.5 px-3 text-end font-mono-num text-red-300">-{formatPKR(accountBalances.cash.expense)}</td>
+                    <td className="py-2.5 px-3 text-end font-mono-num font-bold text-emerald-300">{formatPKR(accountBalances.cash.balance)}</td>
+                  </tr>
+                  {/* Bank rows */}
+                  {accountBalances.bank.map((r) => (
+                    <tr key={r.id} className="border-b border-[#243B61]/60">
+                      <td className="py-2 px-3">
+                        <span className="font-semibold text-sky-300">{r.label}</span>
+                        {r.subtitle && <span className="ms-1.5 text-[10px] text-slate-400" dir="ltr">({r.subtitle})</span>}
+                      </td>
+                      <td className="py-2 px-3 text-end font-mono-num">{formatPKR(r.opening)}</td>
+                      <td className="py-2 px-3 text-end font-mono-num text-emerald-300">+{formatPKR(r.received)}</td>
+                      <td className="py-2 px-3 text-end font-mono-num text-amber-300">-{formatPKR(r.vendorPaid)}</td>
+                      <td className="py-2 px-3 text-end font-mono-num text-red-300">-{formatPKR(r.expense)}</td>
+                      <td className="py-2 px-3 text-end font-mono-num font-bold text-sky-300">{formatPKR(r.balance)}</td>
+                    </tr>
+                  ))}
+                  {accountBalances.bank.length > 0 && (
+                    <tr className="border-b border-[#243B61] bg-sky-950/20 text-[11px] font-bold">
+                      <td className="py-1.5 px-3 text-sky-200">{language === 'ur' ? 'کل بینک بیلنس' : 'Total Bank Balance'}</td>
+                      <td className="py-1.5 px-3 text-end font-mono-num">{formatPKR(accountBalances.totalBank.opening)}</td>
+                      <td className="py-1.5 px-3 text-end font-mono-num text-emerald-300">+{formatPKR(accountBalances.totalBank.received)}</td>
+                      <td className="py-1.5 px-3 text-end font-mono-num text-amber-300">-{formatPKR(accountBalances.totalBank.vendorPaid)}</td>
+                      <td className="py-1.5 px-3 text-end font-mono-num text-red-300">-{formatPKR(accountBalances.totalBank.expense)}</td>
+                      <td className="py-1.5 px-3 text-end font-mono-num text-sky-200">{formatPKR(accountBalances.totalBank.balance)}</td>
+                    </tr>
+                  )}
+                  {/* Easypaisa rows */}
+                  {accountBalances.easypaisa.map((r) => (
+                    <tr key={r.id} className="border-b border-[#243B61]/60">
+                      <td className="py-2 px-3">
+                        <span className="font-semibold text-emerald-200">{r.label}</span>
+                        {r.subtitle && <span className="ms-1.5 text-[10px] text-slate-400" dir="ltr">({r.subtitle})</span>}
+                      </td>
+                      <td className="py-2 px-3 text-end font-mono-num">{formatPKR(r.opening)}</td>
+                      <td className="py-2 px-3 text-end font-mono-num text-emerald-300">+{formatPKR(r.received)}</td>
+                      <td className="py-2 px-3 text-end font-mono-num text-amber-300">-{formatPKR(r.vendorPaid)}</td>
+                      <td className="py-2 px-3 text-end font-mono-num text-red-300">-{formatPKR(r.expense)}</td>
+                      <td className="py-2 px-3 text-end font-mono-num font-bold text-emerald-200">{formatPKR(r.balance)}</td>
+                    </tr>
+                  ))}
+                  {accountBalances.easypaisa.length > 0 && (
+                    <tr className="border-b border-[#243B61] bg-emerald-950/20 text-[11px] font-bold">
+                      <td className="py-1.5 px-3 text-emerald-200">{language === 'ur' ? 'کل ایزی پیسہ بیلنس' : 'Total Easypaisa Balance'}</td>
+                      <td className="py-1.5 px-3 text-end font-mono-num">{formatPKR(accountBalances.totalEasypaisa.opening)}</td>
+                      <td className="py-1.5 px-3 text-end font-mono-num text-emerald-300">+{formatPKR(accountBalances.totalEasypaisa.received)}</td>
+                      <td className="py-1.5 px-3 text-end font-mono-num text-amber-300">-{formatPKR(accountBalances.totalEasypaisa.vendorPaid)}</td>
+                      <td className="py-1.5 px-3 text-end font-mono-num text-red-300">-{formatPKR(accountBalances.totalEasypaisa.expense)}</td>
+                      <td className="py-1.5 px-3 text-end font-mono-num text-emerald-200">{formatPKR(accountBalances.totalEasypaisa.balance)}</td>
+                    </tr>
+                  )}
+                  {/* JazzCash rows */}
+                  {accountBalances.jazzcash.map((r) => (
+                    <tr key={r.id} className="border-b border-[#243B61]/60">
+                      <td className="py-2 px-3">
+                        <span className="font-semibold text-amber-200">{r.label}</span>
+                        {r.subtitle && <span className="ms-1.5 text-[10px] text-slate-400" dir="ltr">({r.subtitle})</span>}
+                      </td>
+                      <td className="py-2 px-3 text-end font-mono-num">{formatPKR(r.opening)}</td>
+                      <td className="py-2 px-3 text-end font-mono-num text-emerald-300">+{formatPKR(r.received)}</td>
+                      <td className="py-2 px-3 text-end font-mono-num text-amber-300">-{formatPKR(r.vendorPaid)}</td>
+                      <td className="py-2 px-3 text-end font-mono-num text-red-300">-{formatPKR(r.expense)}</td>
+                      <td className="py-2 px-3 text-end font-mono-num font-bold text-amber-200">{formatPKR(r.balance)}</td>
+                    </tr>
+                  ))}
+                  {accountBalances.jazzcash.length > 0 && (
+                    <tr className="border-b border-[#243B61] bg-amber-950/20 text-[11px] font-bold">
+                      <td className="py-1.5 px-3 text-amber-200">{language === 'ur' ? 'کل جاز کیش بیلنس' : 'Total JazzCash Balance'}</td>
+                      <td className="py-1.5 px-3 text-end font-mono-num">{formatPKR(accountBalances.totalJazzCash.opening)}</td>
+                      <td className="py-1.5 px-3 text-end font-mono-num text-emerald-300">+{formatPKR(accountBalances.totalJazzCash.received)}</td>
+                      <td className="py-1.5 px-3 text-end font-mono-num text-amber-300">-{formatPKR(accountBalances.totalJazzCash.vendorPaid)}</td>
+                      <td className="py-1.5 px-3 text-end font-mono-num text-red-300">-{formatPKR(accountBalances.totalJazzCash.expense)}</td>
+                      <td className="py-1.5 px-3 text-end font-mono-num text-amber-200">{formatPKR(accountBalances.totalJazzCash.balance)}</td>
+                    </tr>
+                  )}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-[#13233F] font-extrabold text-[#D4AF37]">
+                    <td className="py-2.5 px-3">{language === 'ur' ? 'سب کا کل بیلنس' : 'Grand Total'}</td>
+                    <td className="py-2.5 px-3 text-end font-mono-num">{formatPKR(accountBalances.grandTotal.opening)}</td>
+                    <td className="py-2.5 px-3 text-end font-mono-num text-emerald-300">+{formatPKR(accountBalances.grandTotal.received)}</td>
+                    <td className="py-2.5 px-3 text-end font-mono-num text-amber-300">-{formatPKR(accountBalances.grandTotal.vendorPaid)}</td>
+                    <td className="py-2.5 px-3 text-end font-mono-num text-red-300">-{formatPKR(accountBalances.grandTotal.expense)}</td>
+                    <td className="py-2.5 px-3 text-end font-mono-num text-sm">{formatPKR(accountBalances.grandTotal.balance)}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+
           {/* Summary Totals */}
           <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
             <div className="rounded-xl border border-emerald-500/40 bg-[#13233F] p-3.5">
@@ -1908,7 +2304,9 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
                           </span>
                         )}
                       </td>
-                      <td className="py-2.5 px-3">{translatePaymentMethod(e.method, language)}</td>
+                      <td className="py-2.5 px-3">
+                        {getMethodAccountDisplay(e.method, e.accountId, e.accountName)}
+                      </td>
                       <td
                         className={`py-2.5 px-3 text-end font-mono-num font-bold ${
                           e.direction === 'in' ? 'text-emerald-300' : 'text-red-300'
@@ -2168,7 +2566,10 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
               <label className="block text-xs text-slate-300 mb-1">{t.method}</label>
               <select
                 value={editMethod}
-                onChange={(e) => setEditMethod(e.target.value as PaymentMethod)}
+                onChange={(e) => {
+                  setEditMethod(e.target.value as PaymentMethod);
+                  setEditAccountId('');
+                }}
                 className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white"
               >
                 {PAYMENT_METHODS.map((m) => (
@@ -2178,6 +2579,27 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
                 ))}
               </select>
             </div>
+
+            {editMethod !== 'Cash' && getAccountsForMethod(editMethod).length > 0 && (
+              <div>
+                <label className="block text-xs text-[#D4AF37] mb-1">
+                  {translatePaymentMethod(editMethod, language)}{' '}
+                  {language === 'ur' ? 'اکاؤنٹ' : 'Account'}
+                </label>
+                <select
+                  value={editAccountId}
+                  onChange={(e) => setEditAccountId(e.target.value)}
+                  className="w-full rounded-lg border border-[#D4AF37]/60 bg-[#0A1628] px-3 py-2 text-sm text-white"
+                >
+                  <option value="">{translatePaymentMethod(editMethod, language)} (General)</option>
+                  {getAccountsForMethod(editMethod).map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {formatPaymentAccountLabel(acc)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div>
               <label className="block text-xs text-slate-300 mb-1">{t.note}</label>

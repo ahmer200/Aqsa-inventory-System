@@ -14,6 +14,7 @@ import {
   canDeleteCategory,
   canUserCreateSaleReturn,
   canUserDispatch,
+  computeAccountBalances,
   computeDailyClosing,
   computeDashboardMetrics,
   computePartyBalance,
@@ -26,6 +27,7 @@ import {
   getInvoiceReturnSummary,
   getShipmentStatus,
   getSubCategoriesForCategory,
+  resolveCarryInvoiceCustomer,
   resolveCheckoutShippingAddress,
   resolveInvoiceAddresses,
 } from './calculations';
@@ -421,6 +423,139 @@ test('sale return enforces permission, dispatched-only, remaining qty, original 
   assert.equal(fullRet.db.inventory[0].inHand, 25);
   assert.equal(fullRet.db.sales[0].returned, true);
 });
+
+test('computeAccountBalances isolates Cash, multiple Bank/Easypaisa/JazzCash accounts, legacy General entries, and recalculates on opening edit', () => {
+  const base = createInitialDatabase();
+  const db = {
+    ...base,
+    cashOpening: { amount: 50000, date: '01.12.2026' },
+    paymentAccounts: [
+      {
+        id: 'bank_hbl',
+        type: 'bank' as const,
+        name: 'HBL',
+        title: 'Aqsa Gems',
+        accountNumber: '0011223344',
+        openingBalance: 500000,
+        openingDate: '01.12.2026',
+      },
+      {
+        id: 'bank_meezan',
+        type: 'bank' as const,
+        name: 'Meezan',
+        title: 'Aqsa Traders',
+        openingBalance: 100000,
+        openingDate: '01.12.2026',
+      },
+      {
+        id: 'ep_1',
+        type: 'easypaisa' as const,
+        name: 'Ahmer EP',
+        title: 'Ahmer EP',
+        accountNumber: '03001112222',
+        openingBalance: 25000,
+        openingDate: '01.12.2026',
+      },
+      {
+        id: 'jc_1',
+        type: 'jazzcash' as const,
+        name: 'Ahmer JC',
+        title: 'Ahmer JC',
+        accountNumber: '03013334444',
+        openingBalance: 15000,
+        openingDate: '01.12.2026',
+      },
+    ],
+    customerReceivings: [
+      { id: 'r1', date: '15.12.2026', customerId: 'c1', customerName: 'A', amount: 10000, method: 'Cash' as const, note: '', createdAt: '15.12.2026 10:00 PKT', createdAtMs: 1, createdBy: 'Owner', createdByEmail: 'ahmer.iqbal.khan@gmail.com' },
+      { id: 'r2', date: '15.12.2026', customerId: 'c1', customerName: 'A', amount: 40000, method: 'Bank' as const, accountId: 'bank_hbl', note: '', createdAt: '15.12.2026 10:00 PKT', createdAtMs: 1, createdBy: 'Owner', createdByEmail: 'ahmer.iqbal.khan@gmail.com' },
+      { id: 'r3', date: '15.12.2026', customerId: 'c1', customerName: 'A', amount: 5000, method: 'EasyPaisa' as const, accountId: 'ep_1', note: '', createdAt: '15.12.2026 10:00 PKT', createdAtMs: 1, createdBy: 'Owner', createdByEmail: 'ahmer.iqbal.khan@gmail.com' },
+      { id: 'r4', date: '15.12.2026', customerId: 'c1', customerName: 'A', amount: 3000, method: 'JazzCash' as const, accountId: 'jc_1', note: '', createdAt: '15.12.2026 10:00 PKT', createdAtMs: 1, createdBy: 'Owner', createdByEmail: 'ahmer.iqbal.khan@gmail.com' },
+      { id: 'r_legacy', date: '10.12.2026', customerId: 'c1', customerName: 'A', amount: 7000, method: 'Bank' as const, note: '', createdAt: '10.12.2026 10:00 PKT', createdAtMs: 1, createdBy: 'Owner', createdByEmail: 'ahmer.iqbal.khan@gmail.com' },
+    ],
+    vendorPayments: [
+      { id: 'v1', date: '15.12.2026', vendorId: 'v1', vendorName: 'V', amount: 4000, method: 'Cash' as const, note: '', createdAt: '15.12.2026 10:00 PKT', createdAtMs: 1, createdBy: 'Owner', createdByEmail: 'ahmer.iqbal.khan@gmail.com' },
+      { id: 'v2', date: '15.12.2026', vendorId: 'v1', vendorName: 'V', amount: 100000, method: 'Bank' as const, accountId: 'bank_hbl', note: '', createdAt: '15.12.2026 10:00 PKT', createdAtMs: 1, createdBy: 'Owner', createdByEmail: 'ahmer.iqbal.khan@gmail.com' },
+      { id: 'v3', date: '15.12.2026', vendorId: 'v1', vendorName: 'V', amount: 2000, method: 'Bank' as const, accountId: 'bank_meezan', note: '', createdAt: '15.12.2026 10:00 PKT', createdAtMs: 1, createdBy: 'Owner', createdByEmail: 'ahmer.iqbal.khan@gmail.com' },
+      { id: 'v4', date: '15.12.2026', vendorId: 'v1', vendorName: 'V', amount: 3000, method: 'EasyPaisa' as const, accountId: 'ep_1', note: '', createdAt: '15.12.2026 10:00 PKT', createdAtMs: 1, createdBy: 'Owner', createdByEmail: 'ahmer.iqbal.khan@gmail.com' },
+    ],
+    expenses: [
+      { id: 'e1', date: '15.12.2026', kind: 'expense' as const, category: 'Tea', detail: 'Tea', amount: 1000, paidBy: 'Cash' as const },
+      { id: 'e2', date: '15.12.2026', kind: 'expense' as const, category: 'Rent', detail: 'Rent', amount: 5000, paidBy: 'JazzCash' as const, accountId: 'jc_1' },
+      { id: 'e_legacy', date: '11.12.2026', kind: 'expense' as const, category: 'Bills', detail: 'Net', amount: 2000, paidBy: 'EasyPaisa' as const },
+    ],
+  };
+
+  const res = computeAccountBalances(db);
+  // Cash: 50000 + 10000 - 4000 - 1000 = 55000
+  assert.equal(res.cash.balance, 55000);
+  // Bank HBL: 500000 + 40000 - 100000 = 440000
+  assert.equal(res.bank.find((b) => b.id === 'bank_hbl')?.balance, 440000);
+  // Bank Meezan: 100000 - 2000 = 98000
+  assert.equal(res.bank.find((b) => b.id === 'bank_meezan')?.balance, 98000);
+  // Bank (General) legacy: +7000
+  assert.equal(res.bank.find((b) => b.isGeneral)?.label, 'Bank (General)');
+  assert.equal(res.bank.find((b) => b.isGeneral)?.balance, 7000);
+  assert.equal(res.totalBank.balance, 440000 + 98000 + 7000);
+  // Easypaisa ep_1: 25000 + 5000 - 3000 = 27000; legacy General: -2000; total = 25000
+  assert.equal(res.easypaisa.find((a) => a.id === 'ep_1')?.balance, 27000);
+  assert.equal(res.easypaisa.find((a) => a.isGeneral)?.label, 'Easypaisa (General)');
+  assert.equal(res.easypaisa.find((a) => a.isGeneral)?.balance, -2000);
+  assert.equal(res.totalEasypaisa.balance, 25000);
+  // JazzCash jc_1: 15000 + 3000 - 5000 = 13000
+  assert.equal(res.jazzcash.find((a) => a.id === 'jc_1')?.balance, 13000);
+  assert.equal(res.totalJazzCash.balance, 13000);
+  assert.equal(res.grandTotal.balance, 55000 + 545000 + 25000 + 13000);
+
+  // Editing opening recalculates balance automatically
+  const updated = computeAccountBalances({
+    ...db,
+    cashOpening: { amount: 75000, date: '01.12.2026' },
+  });
+  assert.equal(updated.cash.balance, 80000);
+});
+
+test('resolveCarryInvoiceCustomer updates displayed customer name/phone dynamically without altering invoice amount or weight', () => {
+  const parties = [
+    {
+      id: 'cust_carry_1',
+      type: 'customer' as const,
+      name: 'Haji Imran (New Name)',
+      phone: '03219998877',
+      city: 'Lahore',
+      openingBalance: 0,
+    },
+  ];
+  const inv = {
+    id: 'ci_1',
+    invoiceNo: 'CI-1001',
+    date: '20.12.2026',
+    customerId: 'cust_carry_1',
+    customerName: 'Haji Imran Old',
+    customerPhone: '03001110000',
+    boxCount: 2,
+    via: 'By Air' as const,
+    totalWeightKg: 45.5,
+    ratePerKg: 1200,
+    amount: 54600,
+    note: 'Urgent parcel',
+    createdAt: '20.12.2026 10:00 PKT',
+    createdAtMs: 1766224800000,
+    createdBy: 'Ahmer Iqbal',
+    createdByEmail: 'ahmer.iqbal.khan@gmail.com',
+  };
+  const resolved = resolveCarryInvoiceCustomer(inv, parties);
+  assert.equal(resolved.name, 'Haji Imran (New Name)');
+  assert.equal(resolved.phone, '03219998877');
+  assert.equal(inv.amount, 54600);
+  assert.equal(inv.totalWeightKg, 45.5);
+
+  // Legacy carry invoice without customerId keeps saved snapshot
+  const legacy = resolveCarryInvoiceCustomer({ ...inv, customerId: undefined }, parties);
+  assert.equal(legacy.name, 'Haji Imran Old');
+  assert.equal(legacy.phone, '03001110000');
+});
+
 
 
 

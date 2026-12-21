@@ -62,6 +62,109 @@ export function getExpenseCategories(custom?: string[]): string[] {
   return out;
 }
 
+export const DEFAULT_CONSIGNMENT_SERVICES = [
+  { id: 'svc_tcs', name: 'TCS', uanNumber: '111-123-456', isDefault: true },
+  { id: 'svc_leopards', name: 'Leopards', uanNumber: '111-300-786', isDefault: true },
+  { id: 'svc_mp', name: 'M&P', uanNumber: '111-202-202', isDefault: true },
+  { id: 'svc_train', name: 'Train (Pakistan Railways)', uanNumber: '117', isDefault: true },
+  { id: 'svc_shalimar', name: 'Shalimar Express', uanNumber: '042-111-222-333', isDefault: true },
+  { id: 'svc_daewoo', name: 'Daewoo FastEx', uanNumber: '111-007-008', isDefault: true },
+];
+
+export function getConsignmentServices(
+  custom?: { id: string; name: string; uanNumber: string; isDefault?: boolean }[],
+) {
+  const seen = new Set<string>();
+  const out: { id: string; name: string; uanNumber: string; isDefault?: boolean }[] = [];
+  for (const s of [...DEFAULT_CONSIGNMENT_SERVICES, ...(Array.isArray(custom) ? custom : [])]) {
+    const key = (s.name || '').trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(s);
+  }
+  return out;
+}
+
+export const DEFAULT_ITEM_SIZES: string[] = [
+  '0.50 mm', '0.60 mm', '0.70 mm', '0.80 mm', '0.90 mm',
+  '1.00 mm', '1.10 mm', '1.20 mm', '1.25 mm', '1.30 mm', '1.35 mm', '1.40 mm', '1.50 mm',
+  '1.60 mm', '1.70 mm', '1.75 mm', '1.80 mm', '1.90 mm',
+  '2.00 mm', '2.10 mm', '2.20 mm', '2.25 mm', '2.30 mm', '2.40 mm', '2.50 mm',
+  '2.60 mm', '2.70 mm', '2.75 mm', '2.80 mm', '2.90 mm',
+  '3.00 mm', '3.25 mm', '3.50 mm', '3.75 mm',
+  '4.00 mm', '4.25 mm', '4.50 mm', '4.75 mm',
+  '5.00 mm', '5.25 mm', '5.50 mm', '5.75 mm',
+  '6.00 mm', '6.25 mm', '6.50 mm', '6.75 mm',
+  '7.00 mm', '7.25 mm', '7.50 mm', '7.75 mm',
+  '8.00 mm', '8.25 mm', '8.50 mm', '8.75 mm',
+  '9.00 mm', '9.25 mm', '9.50 mm', '9.75 mm',
+  '10.00 mm', '10.25 mm', '10.50 mm', '10.75 mm',
+  '11.00 mm', '11.25 mm', '11.50 mm', '11.75 mm',
+  '12.00 mm', '12.25 mm', '12.50 mm', '12.75 mm',
+  '13.00 mm', '13.25 mm', '13.50 mm', '13.75 mm',
+  '14.00 mm', '14.25 mm', '14.50 mm', '14.75 mm',
+  '15.00 mm', '15.25 mm', '15.50 mm', '15.75 mm',
+  '16.00 mm', '16.25 mm', '16.50 mm', '16.75 mm',
+  '17.00 mm', '17.25 mm', '17.50 mm', '17.75 mm',
+  '18.00 mm', '18.25 mm', '18.50 mm', '18.75 mm',
+  '19.00 mm', '19.25 mm', '19.50 mm', '19.75 mm',
+  '20.00 mm', '20.25 mm', '20.50 mm', '20.75 mm',
+  '21.00 mm', '21.25 mm', '21.50 mm', '21.75 mm',
+  '22.00 mm', '22.25 mm', '22.50 mm', '22.75 mm',
+  '23.00 mm', '23.25 mm', '23.50 mm', '23.75 mm',
+  '24.00 mm', '24.25 mm', '24.50 mm', '24.75 mm',
+  '25.00 mm', '25.25 mm', '25.50 mm', '25.75 mm',
+  '26.00 mm', '26.25 mm', '26.50 mm', '26.75 mm',
+  '27.00 mm', '27.25 mm', '27.50 mm', '27.75 mm',
+  '28.00 mm', '28.25 mm', '28.50 mm', '28.75 mm',
+  '29.00 mm', '29.25 mm', '29.50 mm', '29.75 mm',
+  '30.00 mm',
+];
+
+export const DEFAULT_ITEM_COLOURS: string[] = [
+  'Black', 'White', 'Red', 'Blue', 'Green', 'Yellow', 'Orange', 'Pink',
+  'Amethyst', 'Coffee', 'Grey', 'Silver', 'Champagn',
+  'Sky Blue', 'Light Blue', 'Dark Blue', 'Navy Blue', 'Royal Blue', 'Turquoise', 'Aqua',
+  'Sea Green', 'Emerald Green', 'Parrot Green', 'Mint Green', 'Paredot Green',
+  'Baby Pink', 'Pink L', 'Pink D', 'Mehroon', 'Dark Red', 'Light Red', 'Orange Red',
+  'Peach', 'Salmon', 'Lemon Yellow', 'Mustard Yellow', 'Light Yellow', 'Dark Yellow',
+  'Golden Yellow', 'Light Orange', 'Dark Orange', 'Rust',
+  'Coffee Brown', 'Chocolate Brown', 'Light Brown', 'Dark Brown', 'Khaki', 'Beige',
+];
+
+export const DEFAULT_ITEM_SHAPES: string[] = [
+  'Round', 'Oval', 'Pear', 'Marquise', 'Octagon', 'Lot',
+  'Square', 'Heart', 'Emerald', 'Princess', 'Cushion', 'Baguette',
+  'Trillion', 'Cabochon', 'Drops', 'Star', 'Triangle', 'Navette',
+];
+
+export function mergeUniqueMasterList(defaults: string[], custom?: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of [...defaults, ...(Array.isArray(custom) ? custom : [])]) {
+    const clean = (raw || '').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+export function getItemSizes(custom?: string[]): string[] {
+  return mergeUniqueMasterList(DEFAULT_ITEM_SIZES, custom);
+}
+
+export function getItemColours(custom?: string[]): string[] {
+  return mergeUniqueMasterList(DEFAULT_ITEM_COLOURS, custom);
+}
+
+export function getItemShapes(custom?: string[]): string[] {
+  return mergeUniqueMasterList(DEFAULT_ITEM_SHAPES, custom);
+}
+
 export const ALL_REPORTS: ReportId[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
 
 export const REPORT_TITLES: Record<ReportId, string> = {
@@ -112,9 +215,9 @@ export function createInitialDatabase(): ABMSDatabase {
       subCategories: [
         { id: 'sub_cz_machine_cut', name: 'Machine Cut', category: 'CZ' },
       ],
-      colours: ['White', 'Ruby Red', 'Emerald Green', 'Sapphire Blue', 'Champagne', 'Black'],
-      sizes: ['1.5 to 5.00 mm', '2.00 mm', '3.00 mm', '5x7 mm', '6x8 mm'],
-      shapes: ['Round', 'Oval', 'Pear', 'Marquise', 'Octagon', 'Lot'],
+      colours: [...DEFAULT_ITEM_COLOURS],
+      sizes: [...DEFAULT_ITEM_SIZES],
+      shapes: [...DEFAULT_ITEM_SHAPES],
       oneTps: ['1TP', '2TP', 'Lot', 'AAA'],
       units: ['KG', 'Gram', 'Carat', 'Piece', 'Packet'],
       suppliers: ['Yiwu Gems Co.', 'Wuzhou CZ Factory', 'Guangzhou Stone Trading'],

@@ -166,7 +166,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const allowedItems = NAV_ITEMS.filter((item) => {
     if (item.id === 'online' && !onlineActive) return false;
-    if (item.id === 'settings' && !isOwner) return false;
+    if (item.id === 'settings') return true;
     if (item.id === 'news_rates') return true;
     if (item.id === 'rozana_entry') return true;
     if (item.id === 'carry_invoice') return true;

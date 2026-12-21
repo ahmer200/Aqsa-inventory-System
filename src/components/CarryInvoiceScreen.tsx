@@ -1,23 +1,48 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowRight,
+  Box,
+  Calendar,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
   Eye,
   FileText,
+  Lock,
+  Mail,
+  MapPin,
   MessageCircle,
+  MoreHorizontal,
   Pencil,
+  Phone,
+  Plane,
   Plus,
   Printer,
   Search,
+  Ship,
+  Tag,
   Trash2,
+  Truck,
+  User,
+  UserPlus,
   X,
 } from 'lucide-react';
 import type {
   ABMSDatabase,
   CarryInvoice,
+  CarryInvoiceItem,
+  ConsignmentService,
   FreightMode,
+  PartyRecord,
   UserAccount,
 } from '../types/abms';
-import { formatPKR, generateNextCarryInvoiceNo } from '../utils/calculations';
+import {
+  formatPKR,
+  generateNextCarryInvoiceNo,
+  generateNextCarryShipmentNo,
+  resolveCarryInvoiceCustomer,
+} from '../utils/calculations';
 import {
   formatDateDDMMYYYY,
   formatPKTDateTime,
@@ -27,6 +52,7 @@ import {
   toInputDateValue,
 } from '../utils/dateUtils';
 import { usePopupBackGuard, useUI, useUnsavedGuard } from '../utils/i18n';
+import { DEFAULT_COMPANY_LOGO, getConsignmentServices } from '../utils/seedData';
 
 interface CarryInvoiceScreenProps {
   db: ABMSDatabase;
@@ -34,7 +60,454 @@ interface CarryInvoiceScreenProps {
   onAddCarryInvoice: (invoice: CarryInvoice) => void;
   onUpdateCarryInvoice: (invoice: CarryInvoice) => void;
   onDeleteCarryInvoice: (id: string) => void;
+  onAddCustomer: (customer: PartyRecord) => void;
+  onAddConsignmentService: (service: ConsignmentService) => void;
 }
+
+function makeItem(source: CarryInvoiceItem['source'], overrides?: Partial<CarryInvoiceItem>): CarryInvoiceItem {
+  return {
+    id: `ci_item_${source}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    source,
+    invoiceNumber: '',
+    description: '',
+    boxCount: 1,
+    totalWeightKg: 0,
+    ratePerKg: 0,
+    amount: 0,
+    received: true,
+    locked: false,
+    ...overrides,
+  };
+}
+
+function calcItemAmount(weight: number, rate: number): number {
+  if (!Number.isFinite(weight) || !Number.isFinite(rate) || weight <= 0 || rate <= 0) return 0;
+  return Math.round(weight * rate * 100) / 100;
+}
+
+function getInitials(name: string): string {
+  const parts = (name || 'C').trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return (parts[0] || 'C').slice(0, 2).toUpperCase();
+}
+
+function getServiceBadgeColor(name: string): string {
+  const n = (name || '').toLowerCase();
+  if (n.includes('tcs')) return 'bg-red-600 text-white';
+  if (n.includes('leopard')) return 'bg-amber-500 text-slate-950';
+  if (n.includes('m&p')) return 'bg-orange-600 text-white';
+  if (n.includes('train') || n.includes('rail')) return 'bg-emerald-700 text-white';
+  if (n.includes('shalimar')) return 'bg-indigo-700 text-white';
+  if (n.includes('daewoo')) return 'bg-sky-600 text-white';
+  return 'bg-[#0B42B0] text-white';
+}
+
+function formatRs(val: number): string {
+  const rounded = Math.round(Number(val) || 0);
+  return `Rs. ${rounded.toLocaleString('en-PK')}`;
+}
+
+/** Deterministic crisp SVG barcode for invoice number in footer */
+const InvoiceBarcode: React.FC<{ value: string }> = ({ value }) => {
+  const text = (value || 'INV-0001').toUpperCase();
+  const bars = useMemo(() => {
+    const out: { x: number; w: number }[] = [];
+    let x = 0;
+    for (let i = 0; i < text.length * 4 + 8; i++) {
+      const code = text.charCodeAt(i % text.length) + i * 17;
+      const w = code % 3 === 0 ? 2.4 : 1.2;
+      if (i % 2 === 0 || code % 5 === 0) {
+        out.push({ x, w });
+      }
+      x += w + (code % 2 === 0 ? 1.5 : 2.1);
+    }
+    return { out, width: Math.max(120, x) };
+  }, [text]);
+
+  return (
+    <div className="flex flex-col items-center">
+      <svg
+        width={Math.min(180, bars.width)}
+        height="26"
+        viewBox={`0 0 ${bars.width} 26`}
+        className="text-[#0C1E45]"
+        aria-hidden="true"
+      >
+        {bars.out.map((b, idx) => (
+          <rect key={idx} x={b.x} y={0} width={b.w} height={26} fill="currentColor" />
+        ))}
+      </svg>
+      <span className="mt-0.5 text-[10px] font-mono-num font-bold tracking-wider text-[#0C1E45]">
+        {text}
+      </span>
+    </div>
+  );
+};
+
+interface PrintableCardProps {
+  invoice: {
+    invoiceNo: string;
+    shipmentNumber: string;
+    linkedInvoiceNo: string;
+    invoiceMatchedLocked: boolean;
+    actualInvoiceNo: string;
+    date: string;
+    deliveredDate: string;
+    customerName: string;
+    customerPhone: string;
+    customerCity?: string;
+    via: FreightMode;
+    rows: CarryInvoiceItem[];
+    subTotal: number;
+    cargoFreightCharges: number;
+    totalAmount: number;
+    consignmentServiceName: string;
+    consignmentUan: string;
+    trackingId: string;
+    expectedDeliveryDate: string;
+    note?: string;
+  };
+  companyName: string;
+  companyLogoUrl: string;
+  ownerMobile: string;
+  ptclNumber: string;
+  assignedPersonNumber: string;
+  companyEmail: string;
+  isPrintMode?: boolean;
+}
+
+/** Exact right-side Print Carry Invoice design matching the reference image */
+const PrintableCarryInvoiceSheet: React.FC<PrintableCardProps> = ({
+  invoice,
+  companyName,
+  companyLogoUrl,
+  ownerMobile,
+  ptclNumber,
+  assignedPersonNumber,
+  companyEmail,
+  isPrintMode = false,
+}) => {
+  const isSea = invoice.via === 'By Sea';
+  const displayRows =
+    invoice.rows.length > 0
+      ? invoice.rows
+      : [
+          makeItem('shipment', {
+            description: 'Box / Ball (Packets)',
+            boxCount: 0,
+            totalWeightKg: 0,
+            ratePerKg: 0,
+            amount: 0,
+          }),
+        ];
+
+  return (
+    <div
+      className={`relative overflow-hidden bg-white text-[#0C1E45] ${
+        isPrintMode
+          ? 'rounded-xl border border-[#DCE4F2] p-5 sm:p-7 shadow-2xl print:rounded-none print:border-0 print:shadow-none print:p-6'
+          : 'rounded-2xl border border-[#DCE4F2] p-4 sm:p-6 shadow-[0_10px_30px_-10px_rgba(11,66,176,0.14)]'
+      }`}
+    >
+      {/* Subtle company logo watermark centered behind invoice (updates automatically when logo changes) */}
+      {companyLogoUrl && (
+        <img
+          src={companyLogoUrl}
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none select-none absolute inset-0 m-auto h-64 w-64 object-contain opacity-[0.06]"
+        />
+      )}
+
+      <div className="relative z-10 space-y-4">
+        {/* TOP HEADER: Company Logo box | LARGE Company Name + smaller Carry Invoice (ONCE) | Large BY SEA / BY AIR badge */}
+        <div className="flex items-start justify-between gap-3 border-b border-[#DCE4F2] pb-3.5">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-dashed border-[#B7C7E6] bg-[#F7FAFF] p-1 overflow-hidden">
+              {companyLogoUrl ? (
+                <img
+                  src={companyLogoUrl}
+                  alt={companyName}
+                  className="h-full w-full object-contain rounded-lg"
+                />
+              ) : (
+                <Truck className="w-7 h-7 text-[#0B42B0]" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-lg sm:text-xl font-extrabold uppercase tracking-tight text-[#0C1E45] leading-tight break-words">
+                {companyName}
+              </h2>
+              <p className="text-xs sm:text-sm font-medium text-[#475569] mt-0.5">
+                Carry Invoice
+              </p>
+              <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-[#475569]">
+                {ownerMobile && (
+                  <span className="inline-flex items-center gap-1 font-mono-num">
+                    <Phone className="w-2.5 h-2.5 text-[#0B42B0]" />
+                    {ownerMobile}
+                  </span>
+                )}
+                {ptclNumber && (
+                  <span className="inline-flex items-center gap-1 font-mono-num">
+                    <Phone className="w-2.5 h-2.5 text-[#0B42B0]" />
+                    PTCL: {ptclNumber}
+                  </span>
+                )}
+                {assignedPersonNumber && (
+                  <span className="inline-flex items-center gap-1 font-mono-num">
+                    <Phone className="w-2.5 h-2.5 text-[#0B42B0]" />
+                    {assignedPersonNumber}
+                  </span>
+                )}
+                {companyEmail && (
+                  <span className="inline-flex items-center gap-1 font-mono-num">
+                    <Mail className="w-2.5 h-2.5 text-[#0B42B0]" />
+                    {companyEmail}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Large Royal-Blue BY SEA / BY AIR badge matching reference image */}
+          <div className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-br from-[#0E56D9] to-[#083593] px-3.5 py-2.5 text-white shadow-md shrink-0">
+            {isSea ? (
+              <Ship className="w-6 h-6 text-white shrink-0" />
+            ) : (
+              <Plane className="w-6 h-6 text-white shrink-0" />
+            )}
+            <span className="text-xs font-extrabold leading-tight tracking-wider text-center whitespace-pre-line">
+              {isSea ? 'BY\nSEA' : 'BY\nAIR'}
+            </span>
+          </div>
+        </div>
+
+        {/* 2x2 METADATA GRID: Shipment No | Customer | Invoice No (+ Matched pill) | Delivered Date */}
+        <div className="grid grid-cols-2 rounded-xl border border-[#DCE4F2] bg-[#FAFBFD] overflow-hidden text-xs">
+          {/* Top Left: Shipment Number */}
+          <div className="p-3 border-b border-e border-[#DCE4F2] flex items-start gap-2.5">
+            <Truck className="w-4 h-4 text-[#0B42B0] mt-0.5 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[10px] font-medium text-[#64748B]">Shipment Number</div>
+              <div className="font-mono-num font-extrabold text-[#0C1E45] text-xs sm:text-sm truncate">
+                {invoice.shipmentNumber || '—'}
+              </div>
+            </div>
+          </div>
+
+          {/* Top Right: Customer + Initials Badge */}
+          <div className="p-3 border-b border-[#DCE4F2] flex items-center justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0">
+              <User className="w-4 h-4 text-[#0B42B0] mt-0.5 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[10px] font-medium text-[#64748B]">Customer</div>
+                <div className="font-extrabold text-[#0C1E45] text-xs sm:text-sm truncate">
+                  {invoice.customerName || 'Select Customer'}
+                </div>
+                <div className="text-[10px] text-[#64748B] truncate">
+                  {[invoice.customerPhone, invoice.customerCity].filter(Boolean).join(' • ') || 'Customer'}
+                </div>
+              </div>
+            </div>
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#6D5DF6] via-[#0B42B0] to-[#0EA5E9] text-[11px] font-extrabold text-white shadow-sm">
+              {getInitials(invoice.customerName || 'CU')}
+            </div>
+          </div>
+
+          {/* Bottom Left: Invoice Number (no "Auto-filled"!) */}
+          <div className="p-3 border-e border-[#DCE4F2] flex items-start gap-2.5">
+            <FileText className="w-4 h-4 text-[#0B42B0] mt-0.5 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[10px] font-medium text-[#64748B]">Invoice Number</div>
+              <div className="font-mono-num font-extrabold text-[#0C1E45] text-xs sm:text-sm truncate">
+                {invoice.linkedInvoiceNo || invoice.invoiceNo}
+              </div>
+              {invoice.invoiceMatchedLocked && (
+                <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-[#DCFCE7] px-2 py-0.5 text-[10px] font-bold text-[#15803D]">
+                  <Check className="w-2.5 h-2.5" />
+                  Matched
+                </span>
+              )}
+              {invoice.actualInvoiceNo && invoice.actualInvoiceNo !== invoice.linkedInvoiceNo && (
+                <div className="mt-0.5 text-[10px] font-mono-num text-[#475569]">
+                  Actual Inv: {invoice.actualInvoiceNo}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Bottom Right: Delivered Date */}
+          <div className="p-3 flex items-start gap-2.5">
+            <Calendar className="w-4 h-4 text-[#0B42B0] mt-0.5 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[10px] font-medium text-[#64748B]">Delivered Date</div>
+              <div className="font-mono-num font-extrabold text-[#0C1E45] text-xs sm:text-sm">
+                {invoice.deliveredDate || invoice.date}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* GOODS DETAIL CARD */}
+        <div className="rounded-xl border border-[#DCE4F2] bg-[#FAFBFD] overflow-hidden">
+          <div className="flex items-center gap-2 border-b border-[#DCE4F2] bg-[#F1F5FC] px-3.5 py-2.5">
+            <Box className="w-4 h-4 text-[#0B42B0]" />
+            <h3 className="text-xs sm:text-sm font-extrabold text-[#0C1E45]">Goods Detail</h3>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-[11px] border-collapse">
+              <thead>
+                <tr className="border-b border-[#DCE4F2] bg-[#F7FAFF] text-[#475569]">
+                  <th className="px-3 py-2 text-start font-semibold">Description</th>
+                  <th className="px-2 py-2 text-end font-semibold">Quantity</th>
+                  <th className="px-2 py-2 text-end font-semibold">Weight</th>
+                  <th className="px-2 py-2 text-end font-semibold">Rate (PKR)</th>
+                  <th className="px-3 py-2 text-end font-semibold">Amount</th>
+                </tr>
+              </thead>
+              <tbody>
+                {displayRows.map((row) => (
+                  <tr key={row.id} className="border-b border-[#E7EEF8] last:border-b-0">
+                    <td className="px-3 py-2.5">
+                      <div className="flex items-center gap-2">
+                        <Box className="w-4 h-4 text-[#0B42B0] shrink-0" />
+                        <div className="min-w-0">
+                          <div className="font-bold text-[#0C1E45] leading-snug">
+                            {row.description || 'Box / Ball (Packets)'}
+                          </div>
+                          <div className="text-[10px] text-[#64748B]">
+                            Box / Ball (Packets)
+                            {row.source !== 'shipment' ? ` · ${row.source === 'actual' ? 'Actual' : 'Manual'}` : ''}
+                            {row.invoiceNumber ? ` · #${row.invoiceNumber}` : ''}
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-2 py-2.5 text-end font-mono-num font-bold text-[#0C1E45]">
+                      {row.boxCount}
+                    </td>
+                    <td className="px-2 py-2.5 text-end font-mono-num font-bold text-[#0C1E45]">
+                      {row.totalWeightKg} kg
+                    </td>
+                    <td className="px-2 py-2.5 text-end font-mono-num font-semibold text-[#0C1E45]">
+                      {formatRs(row.ratePerKg)}
+                    </td>
+                    <td className="px-3 py-2.5 text-end font-mono-num font-extrabold text-[#0C1E45]">
+                      {formatRs(row.amount)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Right-aligned Totals Box matching attached image */}
+          <div className="border-t border-[#DCE4F2] bg-white px-3.5 py-3 flex justify-end">
+            <div className="w-full sm:w-72 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between text-[#334155]">
+                <span className="font-semibold">Sub Total</span>
+                <span className="font-mono-num font-extrabold text-[#0C1E45]">
+                  {formatRs(invoice.subTotal)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[#64748B]">
+                <span>Cargo Freight Charges</span>
+                <span className="font-mono-num font-semibold">
+                  {formatRs(invoice.cargoFreightCharges)}
+                </span>
+              </div>
+              <div className="mt-2 flex items-center justify-between rounded-lg border border-[#0B42B0]/40 bg-[#EDF3FC] px-3 py-2">
+                <span className="font-extrabold text-[#0C1E45]">Total Amount</span>
+                <span className="font-mono-num text-base font-extrabold text-[#0C1E45]">
+                  {formatRs(invoice.totalAmount)}{' '}
+                  <span className="text-[10px] font-bold text-[#0B42B0]">PKR</span>
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* CONSIGNMENT SERVICE CARD */}
+        <div className="rounded-xl border border-[#DCE4F2] bg-[#FAFBFD] overflow-hidden">
+          <div className="flex items-center gap-2 border-b border-[#DCE4F2] bg-[#F1F5FC] px-3.5 py-2.5">
+            <Truck className="w-4 h-4 text-[#0B42B0]" />
+            <h3 className="text-xs sm:text-sm font-extrabold text-[#0C1E45]">
+              Consignment Service
+            </h3>
+          </div>
+          <div className="p-3.5 space-y-3">
+            <div className="flex items-center gap-2.5">
+              <span
+                className={`inline-flex h-7 min-w-[42px] items-center justify-center rounded-md px-2 text-[11px] font-extrabold ${getServiceBadgeColor(
+                  invoice.consignmentServiceName,
+                )}`}
+              >
+                {(invoice.consignmentServiceName || 'SVC').split(/\s+/)[0].slice(0, 6).toUpperCase()}
+              </span>
+              <span className="text-sm font-extrabold text-[#0C1E45]">
+                {invoice.consignmentServiceName || '—'}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 rounded-lg border border-[#DCE4F2] bg-white text-[11px] overflow-hidden">
+              <div className="p-2.5 border-b border-e border-[#DCE4F2]">
+                <div className="text-[10px] text-[#64748B]">UAN Number</div>
+                <div className="font-mono-num font-bold text-[#0C1E45] mt-0.5">
+                  {invoice.consignmentUan || '—'}
+                </div>
+              </div>
+              <div className="p-2.5 border-b border-[#DCE4F2]">
+                <div className="text-[10px] text-[#64748B]">Tracking ID</div>
+                <div className="font-mono-num font-bold text-[#0C1E45] mt-0.5">
+                  {invoice.trackingId || '—'}
+                </div>
+              </div>
+              <div className="p-2.5 col-span-2">
+                <div className="text-[10px] text-[#64748B]">Expected Delivery Date</div>
+                <div className="font-mono-num font-bold text-[#0C1E45] mt-0.5">
+                  {invoice.expectedDeliveryDate || '—'}
+                </div>
+              </div>
+            </div>
+            {invoice.note && (
+              <div className="text-[11px] text-[#475569] bg-white rounded-lg border border-[#DCE4F2] px-3 py-2">
+                <span className="font-bold text-[#0C1E45]">Note:</span> {invoice.note}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* FOOTER: Mini Company Logo + Name | Barcode | Authorized Signature */}
+        <div className="border-t border-[#DCE4F2] pt-3.5 flex flex-wrap items-end justify-between gap-4">
+          <div className="space-y-1 min-w-0">
+            <div className="flex items-center gap-1.5">
+              {companyLogoUrl ? (
+                <img src={companyLogoUrl} alt="" className="h-5 w-5 rounded object-contain" />
+              ) : (
+                <Truck className="w-4 h-4 text-[#0B42B0]" />
+              )}
+              <span className="text-[11px] font-extrabold uppercase text-[#0C1E45] truncate">
+                {companyName}
+              </span>
+            </div>
+            <div className="inline-flex items-center gap-1 rounded-full bg-[#F1F5FC] border border-[#DCE4F2] px-2.5 py-0.5 text-[10px] font-bold text-[#0B42B0]">
+              <CheckCircle2 className="w-3 h-3 text-[#15803D]" />
+              Thank You
+            </div>
+            <p className="text-[9.5px] text-[#64748B]">Note: Please pay this bill in cash.</p>
+          </div>
+
+          <InvoiceBarcode value={invoice.linkedInvoiceNo || invoice.invoiceNo} />
+
+          <div className="text-center min-w-[120px]">
+            <div className="h-7 border-b border-[#94A3B8]" />
+            <span className="text-[10px] font-semibold text-[#475569]">Authorized Signature</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
 
 export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
   db,
@@ -42,71 +515,395 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
   onAddCarryInvoice,
   onUpdateCarryInvoice,
   onDeleteCarryInvoice,
+  onAddCustomer,
+  onAddConsignmentService,
 }) => {
   const { language, t } = useUI();
+  const isUr = language === 'ur';
   const isOwner = currentUser.role === 'Owner';
   const today = formatDateDDMMYYYY();
 
   const existingInvoices = useMemo(() => db.carryInvoices || [], [db.carryInvoices]);
-  const customerNames = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          db.parties
-            .filter((p) => p.type === 'customer')
-            .map((p) => p.name.trim())
-            .filter(Boolean),
-        ),
-      ),
+  const customers = useMemo(
+    () => db.parties.filter((p) => p.type === 'customer'),
     [db.parties],
   );
+  const services = useMemo(
+    () => getConsignmentServices(db.consignmentServices),
+    [db.consignmentServices],
+  );
+
+  // Company branding (auto-updates whenever Owner updates Company Profile)
+  const companyLogoUrl =
+    db.settings.logoUrl !== undefined ? db.settings.logoUrl : DEFAULT_COMPANY_LOGO;
+  const companyName = db.settings.companyName || "N. A Gem's";
+  const phoneParts = useMemo(
+    () =>
+      (db.settings.phone || '')
+        .split(/[,|/]/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+    [db.settings.phone],
+  );
+  const ownerMobile = db.settings.ownerMobile || phoneParts[0] || '';
+  const ptclNumber = db.settings.ptclNumber || phoneParts[1] || '';
+  const assignedPersonNumber = db.settings.assignedPersonNumber || phoneParts[2] || '';
+  const companyEmail = db.settings.email || db.settings.ownerEmail || '';
+
+  const autoShipmentNo = useMemo(
+    () => generateNextCarryShipmentNo(existingInvoices),
+    [existingInvoices],
+  );
+
+  const availableShipments = useMemo(() => {
+    const map = new Map<
+      string,
+      { shipmentNo: string; mode: FreightMode; date: string; partyNames: string[]; boxCount: number; weight: number }
+    >();
+    map.set(autoShipmentNo, {
+      shipmentNo: autoShipmentNo,
+      mode: 'By Sea',
+      date: today,
+      partyNames: [],
+      boxCount: 0,
+      weight: 0,
+    });
+    for (const s of db.shipments || []) {
+      const code = `SHP-${s.id.slice(-5).toUpperCase()}`;
+      if (!map.has(code)) {
+        map.set(code, {
+          shipmentNo: code,
+          mode: s.mode || 'By Sea',
+          date: s.date,
+          partyNames: s.supplier ? [s.supplier] : [],
+          boxCount: Number(s.box) || 0,
+          weight: Number(s.weight) || 0,
+        });
+      }
+    }
+    for (const ci of existingInvoices) {
+      if (!ci.shipmentNumber) continue;
+      const prev = map.get(ci.shipmentNumber);
+      const liveCust = resolveCarryInvoiceCustomer(ci, db.parties).name;
+      if (prev) {
+        if (liveCust && !prev.partyNames.includes(liveCust)) prev.partyNames.push(liveCust);
+      } else {
+        map.set(ci.shipmentNumber, {
+          shipmentNo: ci.shipmentNumber,
+          mode: ci.via,
+          date: ci.date,
+          partyNames: liveCust ? [liveCust] : [],
+          boxCount: ci.boxCount,
+          weight: ci.totalWeightKg,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [autoShipmentNo, db.shipments, existingInvoices, db.parties, today]);
 
   // Form state
   const [editingId, setEditingId] = useState<string | null>(null);
   const [invoiceNo, setInvoiceNo] = useState(() => generateNextCarryInvoiceNo(existingInvoices));
   const [date, setDate] = useState(today);
-  const [customerName, setCustomerName] = useState('');
-  const [boxCount, setBoxCount] = useState('1');
+
+  // Section 1: Shipment Number + BY SEA / BY AIR
+  const [shipmentNumber, setShipmentNumber] = useState(() =>
+    generateNextCarryShipmentNo(existingInvoices),
+  );
   const [via, setVia] = useState<FreightMode>('By Sea');
-  const [totalWeightKg, setTotalWeightKg] = useState('');
-  const [ratePerKg, setRatePerKg] = useState('');
+
+  // Section 2: Customers in Shipment + Searchable Select
+  const [selectedCustomerId, setSelectedCustomerId] = useState('');
+  const [customerName, setCustomerName] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
+
+  // Section 3: Selected Customer Detail (Auto-filled on screen ONLY)
+  const [linkedInvoiceNo, setLinkedInvoiceNo] = useState('');
+  const [invoiceMatchedLocked, setInvoiceMatchedLocked] = useState(false);
+  const [deliveredDate, setDeliveredDate] = useState(today);
+  const [lineItems, setLineItems] = useState<CarryInvoiceItem[]>([
+    makeItem('shipment', { description: 'Box / Ball (Packets)', boxCount: 1, totalWeightKg: 0, ratePerKg: 0 }),
+  ]);
+
+  // Section 4: Actual Goods Received + Manual Entry (always #4!)
+  const [actualInvoiceNo, setActualInvoiceNo] = useState('');
+  const [actualGoods, setActualGoods] = useState<CarryInvoiceItem[]>([]);
+  const [manualEntries, setManualEntries] = useState<CarryInvoiceItem[]>([]);
+
+  // Section 5: Consignment Service
+  const [consignmentServiceId, setConsignmentServiceId] = useState(services[0]?.id || '');
+  const [consignmentUan, setConsignmentUan] = useState(services[0]?.uanNumber || '');
+  const [trackingId, setTrackingId] = useState('');
+  const [expectedDeliveryDate, setExpectedDeliveryDate] = useState('');
+
+  // Freight Charges & Note
+  const [cargoFreightCharges, setCargoFreightCharges] = useState('0');
   const [note, setNote] = useState('');
   const [formError, setFormError] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  // List filter state
+  // Modals
+  const [showAddCustomer, setShowAddCustomer] = useState(false);
+  const [newCustName, setNewCustName] = useState('');
+  const [newCustPhone, setNewCustPhone] = useState('');
+  const [newCustCity, setNewCustCity] = useState('');
+  const [newCustError, setNewCustError] = useState('');
+
+  const [showAddService, setShowAddService] = useState(false);
+  const [newSvcName, setNewSvcName] = useState('');
+  const [newSvcUan, setNewSvcUan] = useState('');
+  const [newSvcError, setNewSvcError] = useState('');
+
+  const [previewInvoice, setPreviewInvoice] = useState<CarryInvoice | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<CarryInvoice | null>(null);
+
+  // Saved list filters
   const [searchQuery, setSearchQuery] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
 
-  // Modals
-  const [previewInvoice, setPreviewInvoice] = useState<CarryInvoice | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<CarryInvoice | null>(null);
-
   usePopupBackGuard('carry_invoice_preview', Boolean(previewInvoice), () => setPreviewInvoice(null));
   usePopupBackGuard('carry_invoice_delete', Boolean(deleteTarget), () => setDeleteTarget(null));
+  usePopupBackGuard('carry_invoice_add_customer', showAddCustomer, () => setShowAddCustomer(false));
+  usePopupBackGuard('carry_invoice_add_service', showAddService, () => setShowAddService(false));
 
   const isDirty = Boolean(
-    customerName.trim() || totalWeightKg.trim() || ratePerKg.trim() || note.trim() || editingId,
+    selectedCustomerId ||
+      linkedInvoiceNo.trim() ||
+      actualGoods.length > 0 ||
+      manualEntries.length > 0 ||
+      trackingId.trim() ||
+      note.trim() ||
+      editingId,
   );
   useUnsavedGuard('carry_invoice_form', isDirty);
 
-  const computedAmount = useMemo(() => {
-    const w = Number(totalWeightKg);
-    const r = Number(ratePerKg);
-    if (!Number.isFinite(w) || !Number.isFinite(r) || w <= 0 || r <= 0) return 0;
-    return Math.round(w * r * 100) / 100;
-  }, [totalWeightKg, ratePerKg]);
+  const selectedCustomerLive = useMemo(
+    () => (selectedCustomerId ? customers.find((c) => c.id === selectedCustomerId) || null : null),
+    [customers, selectedCustomerId],
+  );
 
+  const activeService = useMemo(
+    () => services.find((s) => s.id === consignmentServiceId) || services[0] || null,
+    [services, consignmentServiceId],
+  );
+
+  const shipmentCustomers = useMemo(() => {
+    const names = new Set<string>();
+    const ids = new Set<string>();
+    for (const ci of existingInvoices) {
+      if (ci.shipmentNumber === shipmentNumber) {
+        if (ci.customerId) ids.add(ci.customerId);
+        if (ci.customerName) names.add(ci.customerName.toLowerCase());
+      }
+    }
+    const shp = availableShipments.find((s) => s.shipmentNo === shipmentNumber);
+    if (shp) {
+      for (const pn of shp.partyNames) names.add(pn.toLowerCase());
+    }
+    return customers.filter((c) => ids.has(c.id) || names.has(c.name.toLowerCase()));
+  }, [existingInvoices, shipmentNumber, availableShipments, customers]);
+
+  const matchingCustomers = useMemo(() => {
+    const q = customerSearch.trim().toLowerCase();
+    if (!q) return customers.slice(0, 25);
+    return customers.filter((c) =>
+      `${c.name} ${c.phone || ''} ${c.city || ''}`.toLowerCase().includes(q),
+    );
+  }, [customers, customerSearch]);
+
+  const handleSelectShipment = (shpNo: string) => {
+    setShipmentNumber(shpNo);
+    const meta = availableShipments.find((s) => s.shipmentNo === shpNo);
+    if (meta && meta.shipmentNo !== autoShipmentNo) {
+      setVia(meta.mode);
+      if (meta.boxCount > 0 || meta.weight > 0) {
+        setLineItems([
+          makeItem('shipment', {
+            description: 'Box / Ball (Packets)',
+            boxCount: meta.boxCount || 1,
+            totalWeightKg: meta.weight || 0,
+            ratePerKg: 0,
+          }),
+        ]);
+      }
+    }
+  };
+
+  const handleSelectCustomer = (c: PartyRecord) => {
+    setSelectedCustomerId(c.id);
+    setCustomerName(c.name);
+    setCustomerPhone(c.phone || '');
+    setCustomerSearch('');
+    setCustomerDropdownOpen(false);
+    setFormError('');
+
+    const matchingInv = existingInvoices.find(
+      (ci) =>
+        ci.shipmentNumber === shipmentNumber &&
+        (ci.customerId === c.id || ci.customerName.toLowerCase() === c.name.toLowerCase()),
+    );
+    const shpMeta = availableShipments.find((s) => s.shipmentNo === shipmentNumber);
+
+    if (matchingInv && matchingInv.lineItems && matchingInv.lineItems.length > 0 && !editingId) {
+      setLineItems(
+        matchingInv.lineItems.map((li) => ({
+          ...li,
+          id: `ci_item_ship_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          received: true,
+        })),
+      );
+      if (matchingInv.linkedInvoiceNo) setLinkedInvoiceNo(matchingInv.linkedInvoiceNo);
+    } else if (!editingId) {
+      setLineItems([
+        makeItem('shipment', {
+          description: 'Box / Ball (Packets)',
+          boxCount: shpMeta?.boxCount && shpMeta.boxCount > 0 ? shpMeta.boxCount : 1,
+          totalWeightKg: shpMeta?.weight && shpMeta.weight > 0 ? shpMeta.weight : 0,
+          ratePerKg: 0,
+          invoiceNumber: linkedInvoiceNo,
+        }),
+      ]);
+    }
+  };
+
+  const handleCreateNewCustomer = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newCustName.trim();
+    if (!cleanName) {
+      setNewCustError(t.customerRequiredError);
+      return;
+    }
+    const created: PartyRecord = {
+      id: `cust_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      type: 'customer',
+      name: cleanName,
+      phone: newCustPhone.trim(),
+      city: newCustCity.trim(),
+      billingAddress: '',
+      openingBalance: 0,
+    };
+    onAddCustomer(created);
+    handleSelectCustomer(created);
+    setNewCustName('');
+    setNewCustPhone('');
+    setNewCustCity('');
+    setNewCustError('');
+    setShowAddCustomer(false);
+    setStatusMessage(
+      isUr
+        ? `نیا گاہک شامل کر کے منتخب کر لیا گیا: ${created.name}`
+        : `New customer added and selected: ${created.name}`,
+    );
+  };
+
+  const handleSelectService = (svcId: string) => {
+    setConsignmentServiceId(svcId);
+    const svc = services.find((s) => s.id === svcId);
+    setConsignmentUan(svc?.uanNumber || '');
+  };
+
+  const handleCreateNewService = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newSvcName.trim();
+    const cleanUan = newSvcUan.trim();
+    if (!cleanName) {
+      setNewSvcError(isUr ? 'سروس کا نام لکھیں۔' : 'Service name is required.');
+      return;
+    }
+    const created: ConsignmentService = {
+      id: `svc_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      name: cleanName,
+      uanNumber: cleanUan,
+      isDefault: false,
+    };
+    onAddConsignmentService(created);
+    setConsignmentServiceId(created.id);
+    setConsignmentUan(created.uanNumber);
+    setNewSvcName('');
+    setNewSvcUan('');
+    setNewSvcError('');
+    setShowAddService(false);
+  };
+
+  const handleMatchAndLockInvoice = () => {
+    const clean = linkedInvoiceNo.trim();
+    if (!clean) {
+      setFormError(
+        isUr ? 'لاک کرنے سے پہلے انوائس نمبر لکھیں۔' : 'Enter an Invoice Number before locking.',
+      );
+      return;
+    }
+    setInvoiceMatchedLocked(true);
+    setLineItems((prev) => prev.map((item) => ({ ...item, invoiceNumber: clean, locked: true })));
+    setFormError('');
+  };
+
+  const updateItemList = (
+    setter: React.Dispatch<React.SetStateAction<CarryInvoiceItem[]>>,
+    id: string,
+    patch: Partial<CarryInvoiceItem>,
+  ) => {
+    setter((prev) =>
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        const next = { ...item, ...patch };
+        next.amount = calcItemAmount(Number(next.totalWeightKg), Number(next.ratePerKg));
+        return next;
+      }),
+    );
+  };
+
+  // Totals (EXCLUDES deselected / Not Received items!)
+  const totals = useMemo(() => {
+    const activeShipment = lineItems.filter((i) => i.received);
+    const activeActual = actualGoods.filter((i) => i.received);
+    const activeManual = manualEntries.filter((i) => i.received);
+    const allActive = [...activeShipment, ...activeActual, ...activeManual];
+
+    const totalBoxes = allActive.reduce((s, i) => s + (Number(i.boxCount) || 0), 0);
+    const totalWeight =
+      Math.round(allActive.reduce((s, i) => s + (Number(i.totalWeightKg) || 0), 0) * 100) / 100;
+    const subTotal =
+      Math.round(allActive.reduce((s, i) => s + (Number(i.amount) || 0), 0) * 100) / 100;
+    const freight = Math.max(0, Number(cargoFreightCharges) || 0);
+    const grandTotal = Math.round((subTotal + freight) * 100) / 100;
+    return {
+      allActive,
+      totalBoxes,
+      totalWeight,
+      subTotal,
+      freight,
+      grandTotal,
+      notReceivedCount: lineItems.filter((i) => !i.received).length,
+    };
+  }, [lineItems, actualGoods, manualEntries, cargoFreightCharges]);
+
+  // Saved invoices filter
   const filteredInvoices = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return [...existingInvoices]
       .filter((inv) => {
-        if (!isDateInRange(inv.date, dateFrom || undefined, dateTo || undefined)) {
-          return false;
-        }
+        if (!isDateInRange(inv.date, dateFrom || undefined, dateTo || undefined)) return false;
         if (q) {
-          const hay = `${inv.invoiceNo} ${inv.customerName} ${inv.via} ${inv.note || ''}`.toLowerCase();
+          const live = resolveCarryInvoiceCustomer(inv, db.parties);
+          const hay = [
+            inv.invoiceNo,
+            inv.shipmentNumber || '',
+            inv.linkedInvoiceNo || '',
+            inv.actualInvoiceNo || '',
+            live.name,
+            live.phone,
+            inv.customerName,
+            inv.via,
+            inv.consignmentServiceName || '',
+            inv.trackingId || '',
+            inv.note || '',
+          ]
+            .join(' ')
+            .toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -117,653 +914,1493 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
         if (dbDate !== da) return dbDate - da;
         return (b.createdAtMs || 0) - (a.createdAtMs || 0);
       });
-  }, [existingInvoices, searchQuery, dateFrom, dateTo]);
+  }, [existingInvoices, db.parties, searchQuery, dateFrom, dateTo]);
 
   const totalFilteredAmount = useMemo(
-    () => filteredInvoices.reduce((sum, inv) => sum + inv.amount, 0),
+    () => filteredInvoices.reduce((s, inv) => s + (Number(inv.amount) || 0), 0),
     [filteredInvoices],
   );
   const totalFilteredWeight = useMemo(
-    () => Math.round(filteredInvoices.reduce((sum, inv) => sum + inv.totalWeightKg, 0) * 100) / 100,
+    () => Math.round(filteredInvoices.reduce((s, inv) => s + (Number(inv.totalWeightKg) || 0), 0) * 100) / 100,
     [filteredInvoices],
   );
 
   const resetForm = (nextList?: CarryInvoice[]) => {
+    const list = nextList ?? existingInvoices;
     setEditingId(null);
-    setInvoiceNo(generateNextCarryInvoiceNo(nextList ?? existingInvoices));
+    setInvoiceNo(generateNextCarryInvoiceNo(list));
     setDate(today);
-    setCustomerName('');
-    setBoxCount('1');
+    setShipmentNumber(generateNextCarryShipmentNo(list));
     setVia('By Sea');
-    setTotalWeightKg('');
-    setRatePerKg('');
+    setSelectedCustomerId('');
+    setCustomerName('');
+    setCustomerPhone('');
+    setCustomerSearch('');
+    setCustomerDropdownOpen(false);
+    setLinkedInvoiceNo('');
+    setInvoiceMatchedLocked(false);
+    setDeliveredDate(today);
+    setLineItems([
+      makeItem('shipment', { description: 'Box / Ball (Packets)', boxCount: 1, totalWeightKg: 0, ratePerKg: 0 }),
+    ]);
+    setActualInvoiceNo('');
+    setActualGoods([]);
+    setManualEntries([]);
+    setConsignmentServiceId(services[0]?.id || '');
+    setConsignmentUan(services[0]?.uanNumber || '');
+    setTrackingId('');
+    setExpectedDeliveryDate('');
+    setCargoFreightCharges('0');
     setNote('');
     setFormError('');
   };
-
-  const viaLabel = (mode: FreightMode) => (mode === 'By Sea' ? t.bySea : t.byAir);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
     setStatusMessage(null);
 
-    const cleanCustomer = customerName.trim();
-    if (!cleanCustomer) {
+    const resolvedName = selectedCustomerLive?.name || customerName.trim();
+    const resolvedPhone = selectedCustomerLive?.phone || customerPhone.trim();
+    if (!selectedCustomerId && !editingId) {
+      setFormError(
+        isUr
+          ? 'براہ کرم فہرست سے گاہک تلاش کر کے منتخب کریں یا نیا گاہک شامل کریں۔'
+          : 'Please search and select a customer from the list, or add a new customer.',
+      );
+      return;
+    }
+    if (!resolvedName) {
       setFormError(t.customerRequiredError);
       return;
     }
-    const boxes = Number(boxCount);
-    if (!Number.isFinite(boxes) || boxes <= 0) {
-      setFormError(t.boxCountRequiredError);
-      return;
-    }
-    const weight = Number(totalWeightKg);
-    if (!Number.isFinite(weight) || weight <= 0) {
+    if (totals.totalWeight <= 0) {
       setFormError(t.weightRequiredError);
       return;
     }
-    const rate = Number(ratePerKg);
-    if (!Number.isFinite(rate) || rate <= 0) {
-      setFormError(t.rateRequiredError);
+    if (totals.subTotal <= 0 && totals.grandTotal <= 0) {
+      setFormError(
+        isUr
+          ? 'براہ کرم کم از کم ایک آئٹم کا ریٹ درج کریں۔'
+          : 'Please enter a rate for at least one active item.',
+      );
       return;
     }
 
-    const amount = Math.round(weight * rate * 100) / 100;
-    const nowTime = formatPKTDateTime();
+    const effectiveRate =
+      totals.totalWeight > 0 ? Math.round((totals.subTotal / totals.totalWeight) * 100) / 100 : 0;
+
+    const existingTarget = editingId ? existingInvoices.find((i) => i.id === editingId) : null;
+    const saved: CarryInvoice = {
+      id: editingId || `carry_inv_${Date.now()}`,
+      invoiceNo: invoiceNo.trim() || generateNextCarryInvoiceNo(existingInvoices),
+      shipmentNumber: shipmentNumber.trim() || autoShipmentNo,
+      linkedInvoiceNo: linkedInvoiceNo.trim(),
+      invoiceMatchedLocked,
+      actualInvoiceNo: actualInvoiceNo.trim(),
+      date,
+      deliveredDate,
+      customerId: selectedCustomerId || existingTarget?.customerId,
+      customerName: resolvedName,
+      customerPhone: resolvedPhone,
+      boxCount: totals.totalBoxes,
+      via,
+      totalWeightKg: totals.totalWeight,
+      ratePerKg: effectiveRate,
+      subTotal: totals.subTotal,
+      cargoFreightCharges: totals.freight,
+      amount: totals.grandTotal,
+      lineItems: lineItems.map((i) => ({ ...i, amount: calcItemAmount(i.totalWeightKg, i.ratePerKg) })),
+      actualGoodsReceived: actualGoods.map((i) => ({
+        ...i,
+        invoiceNumber: i.invoiceNumber || actualInvoiceNo.trim(),
+        amount: calcItemAmount(i.totalWeightKg, i.ratePerKg),
+      })),
+      manualEntries: manualEntries.map((i) => ({
+        ...i,
+        amount: calcItemAmount(i.totalWeightKg, i.ratePerKg),
+      })),
+      consignmentServiceId: activeService?.id || '',
+      consignmentServiceName: activeService?.name || '',
+      consignmentUan: consignmentUan.trim() || activeService?.uanNumber || '',
+      trackingId: trackingId.trim(),
+      expectedDeliveryDate,
+      note: note.trim(),
+      createdAt: existingTarget?.createdAt || formatPKTDateTime(),
+      createdAtMs: existingTarget?.createdAtMs || Date.now(),
+      createdBy: existingTarget?.createdBy || currentUser.name,
+      createdByEmail: existingTarget?.createdByEmail || currentUser.email,
+      ...(editingId ? { updatedAt: formatPKTDateTime() } : {}),
+    };
 
     if (editingId && isOwner) {
-      const existing = existingInvoices.find((x) => x.id === editingId);
-      if (!existing) return;
-      const updated: CarryInvoice = {
-        ...existing,
-        invoiceNo: invoiceNo.trim() || existing.invoiceNo,
-        date: date || today,
-        customerName: cleanCustomer,
-        boxCount: boxes,
-        via,
-        totalWeightKg: weight,
-        ratePerKg: rate,
-        amount,
-        note: note.trim(),
-        updatedAt: nowTime,
-      };
-      onUpdateCarryInvoice(updated);
+      onUpdateCarryInvoice(saved);
       setStatusMessage(t.carryInvoiceUpdated);
-      setPreviewInvoice(updated);
-      resetForm(existingInvoices.map((x) => (x.id === updated.id ? updated : x)));
-      return;
+      resetForm(existingInvoices.map((ci) => (ci.id === saved.id ? saved : ci)));
+    } else {
+      onAddCarryInvoice(saved);
+      setStatusMessage(t.carryInvoiceSaved);
+      resetForm([...existingInvoices, saved]);
     }
-
-    const nextInvNo = invoiceNo.trim() || generateNextCarryInvoiceNo(existingInvoices);
-    const created: CarryInvoice = {
-      id: `ci_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      invoiceNo: nextInvNo,
-      date: date || today,
-      customerName: cleanCustomer,
-      boxCount: boxes,
-      via,
-      totalWeightKg: weight,
-      ratePerKg: rate,
-      amount,
-      note: note.trim(),
-      createdAt: nowTime,
-      createdAtMs: Date.now(),
-      createdBy: currentUser.name,
-      createdByEmail: currentUser.email,
-    };
-    onAddCarryInvoice(created);
-    setStatusMessage(t.carryInvoiceSaved);
-    setPreviewInvoice(created);
-    resetForm([created, ...existingInvoices]);
+    setPreviewInvoice(saved);
   };
 
   const handleStartEdit = (inv: CarryInvoice) => {
     if (!isOwner) return;
+    const live = resolveCarryInvoiceCustomer(inv, db.parties);
     setEditingId(inv.id);
     setInvoiceNo(inv.invoiceNo);
     setDate(inv.date);
-    setCustomerName(inv.customerName);
-    setBoxCount(String(inv.boxCount));
+    setShipmentNumber(inv.shipmentNumber || autoShipmentNo);
     setVia(inv.via);
-    setTotalWeightKg(String(inv.totalWeightKg));
-    setRatePerKg(String(inv.ratePerKg));
+    setSelectedCustomerId(inv.customerId || live.party?.id || '');
+    setCustomerName(live.name);
+    setCustomerPhone(live.phone);
+    setLinkedInvoiceNo(inv.linkedInvoiceNo || '');
+    setInvoiceMatchedLocked(Boolean(inv.invoiceMatchedLocked));
+    setDeliveredDate(inv.deliveredDate || inv.date);
+    if (inv.lineItems && inv.lineItems.length > 0) {
+      setLineItems(inv.lineItems);
+    } else {
+      setLineItems([
+        makeItem('shipment', {
+          description: 'Box / Ball (Packets)',
+          boxCount: inv.boxCount,
+          totalWeightKg: inv.totalWeightKg,
+          ratePerKg: inv.ratePerKg,
+          amount: inv.subTotal ?? inv.amount,
+          invoiceNumber: inv.linkedInvoiceNo || '',
+          received: true,
+        }),
+      ]);
+    }
+    setActualInvoiceNo(inv.actualInvoiceNo || '');
+    setActualGoods(inv.actualGoodsReceived || []);
+    setManualEntries(inv.manualEntries || []);
+    setConsignmentServiceId(inv.consignmentServiceId || services[0]?.id || '');
+    setConsignmentUan(inv.consignmentUan || '');
+    setTrackingId(inv.trackingId || '');
+    setExpectedDeliveryDate(inv.expectedDeliveryDate || '');
+    setCargoFreightCharges(String(inv.cargoFreightCharges || 0));
     setNote(inv.note || '');
     setFormError('');
     setStatusMessage(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleConfirmDelete = () => {
-    if (!deleteTarget || !isOwner) return;
-    onDeleteCarryInvoice(deleteTarget.id);
-    setStatusMessage(t.carryInvoiceDeleted);
-    setDeleteTarget(null);
-    if (previewInvoice?.id === deleteTarget.id) setPreviewInvoice(null);
+  const viaLabel = (mode: FreightMode) => (mode === 'By Sea' ? t.bySea : t.byAir);
+
+  const buildWhatsAppText = (inv: CarryInvoice) => {
+    const live = resolveCarryInvoiceCustomer(inv, db.parties);
+    return isUr
+      ? [
+          `*${companyName}* — کیری انوائس`,
+          `انوائس نمبر: ${inv.invoiceNo}`,
+          inv.shipmentNumber ? `شپمنٹ نمبر: ${inv.shipmentNumber}` : '',
+          `ذریعہ: ${viaLabel(inv.via)}`,
+          `گاہک: ${live.name}${live.phone ? ` (${live.phone})` : ''}`,
+          inv.linkedInvoiceNo ? `انوائس حوالہ: ${inv.linkedInvoiceNo}` : '',
+          inv.deliveredDate ? `ڈیلیوری تاریخ: ${inv.deliveredDate}` : '',
+          `بکس / بال (پیکٹس): ${inv.boxCount}`,
+          `کل وزن: ${inv.totalWeightKg} kg`,
+          `کل رقم: ${formatPKR(inv.amount)}`,
+          inv.consignmentServiceName
+            ? `سروس: ${inv.consignmentServiceName}${inv.consignmentUan ? ` (UAN: ${inv.consignmentUan})` : ''}`
+            : '',
+          inv.trackingId ? `ٹریکنگ آئی ڈی: ${inv.trackingId}` : '',
+          '',
+          'نوٹ: برائے مہربانی یہ بل نقد ادا کریں۔',
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : [
+          `*${companyName}* — Carry Invoice`,
+          `Invoice No: ${inv.invoiceNo}`,
+          inv.shipmentNumber ? `Shipment No: ${inv.shipmentNumber}` : '',
+          `Mode: ${inv.via}`,
+          `Customer: ${live.name}${live.phone ? ` (${live.phone})` : ''}`,
+          inv.linkedInvoiceNo ? `Ref Invoice No: ${inv.linkedInvoiceNo}` : '',
+          inv.deliveredDate ? `Delivered Date: ${inv.deliveredDate}` : '',
+          `No. of Box / Ball (Packets): ${inv.boxCount}`,
+          `Total Weight: ${inv.totalWeightKg} kg`,
+          `Total Amount: ${formatPKR(inv.amount)}`,
+          inv.consignmentServiceName
+            ? `Service: ${inv.consignmentServiceName}${inv.consignmentUan ? ` (UAN: ${inv.consignmentUan})` : ''}`
+            : '',
+          inv.trackingId ? `Tracking ID: ${inv.trackingId}` : '',
+          '',
+          'Note: Please pay this bill in cash.',
+        ]
+          .filter(Boolean)
+          .join('\n');
   };
 
-  const buildWhatsAppHref = (inv: CarryInvoice): string => {
-    const lines =
-      language === 'ur'
-        ? [
-            `*${db.settings.companyName}*`,
-            `*کیری انوائس*`,
-            `انوائس نمبر: ${inv.invoiceNo}`,
-            `تاریخ: ${inv.date}`,
-            `کسٹمر: ${inv.customerName}`,
-            `بکس/بیل کی تعداد: ${inv.boxCount}`,
-            `ذریعہ: ${viaLabel(inv.via)}`,
-            `کل وزن: ${inv.totalWeightKg} kg`,
-            `ریٹ: Rs ${inv.ratePerKg.toLocaleString('en-PK')}/kg`,
-            `*کل رقم: Rs ${Math.round(inv.amount).toLocaleString('en-PK')}*`,
-            inv.note ? `نوٹ: ${inv.note}` : '',
-            '',
-            'شکریہ',
-            'نوٹ: براہ کرم یہ بل نقد ادا کریں۔',
-          ]
+  // Live preview object synchronized with the left-side Create Carry Invoice form
+  const livePreviewData = useMemo(
+    () => ({
+      invoiceNo,
+      shipmentNumber,
+      linkedInvoiceNo,
+      invoiceMatchedLocked,
+      actualInvoiceNo,
+      date,
+      deliveredDate,
+      customerName: selectedCustomerLive?.name || customerName,
+      customerPhone: selectedCustomerLive?.phone || customerPhone,
+      customerCity: selectedCustomerLive?.city || '',
+      via,
+      rows: totals.allActive,
+      subTotal: totals.subTotal,
+      cargoFreightCharges: totals.freight,
+      totalAmount: totals.grandTotal,
+      consignmentServiceName: activeService?.name || '',
+      consignmentUan: consignmentUan || activeService?.uanNumber || '',
+      trackingId,
+      expectedDeliveryDate,
+      note,
+    }),
+    [
+      invoiceNo,
+      shipmentNumber,
+      linkedInvoiceNo,
+      invoiceMatchedLocked,
+      actualInvoiceNo,
+      date,
+      deliveredDate,
+      selectedCustomerLive,
+      customerName,
+      customerPhone,
+      via,
+      totals,
+      activeService,
+      consignmentUan,
+      trackingId,
+      expectedDeliveryDate,
+      note,
+    ],
+  );
+
+  // Full-modal print preview object from saved invoice
+  const modalPreviewData = useMemo(() => {
+    if (!previewInvoice) return null;
+    const live = resolveCarryInvoiceCustomer(previewInvoice, db.parties);
+    const activeShip = (previewInvoice.lineItems || []).filter((i) => i.received);
+    const activeAct = (previewInvoice.actualGoodsReceived || []).filter((i) => i.received);
+    const activeMan = (previewInvoice.manualEntries || []).filter((i) => i.received);
+    const combined = [...activeShip, ...activeAct, ...activeMan];
+    const rows =
+      combined.length > 0
+        ? combined
         : [
-            `*${db.settings.companyName}*`,
-            `*Carry Invoice*`,
-            `Invoice No: ${inv.invoiceNo}`,
-            `Date: ${inv.date}`,
-            `Customer: ${inv.customerName}`,
-            `No. of Box/Bale: ${inv.boxCount}`,
-            `Via: ${inv.via}`,
-            `Total Weight: ${inv.totalWeightKg} kg`,
-            `Rate: Rs ${inv.ratePerKg.toLocaleString('en-PK')}/kg`,
-            `*Total Amount: Rs ${Math.round(inv.amount).toLocaleString('en-PK')}*`,
-            inv.note ? `Note: ${inv.note}` : '',
-            '',
-            'Thank You',
-            'Note: Please pay this bill in cash.',
+            makeItem('shipment', {
+              description: 'Box / Ball (Packets)',
+              boxCount: previewInvoice.boxCount,
+              totalWeightKg: previewInvoice.totalWeightKg,
+              ratePerKg: previewInvoice.ratePerKg,
+              amount: previewInvoice.subTotal ?? previewInvoice.amount,
+              invoiceNumber: previewInvoice.linkedInvoiceNo || previewInvoice.invoiceNo,
+            }),
           ];
-    return `https://wa.me/?text=${encodeURIComponent(lines.filter(Boolean).join('\n'))}`;
-  };
+    return {
+      invoiceNo: previewInvoice.invoiceNo,
+      shipmentNumber: previewInvoice.shipmentNumber || '',
+      linkedInvoiceNo: previewInvoice.linkedInvoiceNo || '',
+      invoiceMatchedLocked: Boolean(previewInvoice.invoiceMatchedLocked),
+      actualInvoiceNo: previewInvoice.actualInvoiceNo || '',
+      date: previewInvoice.date,
+      deliveredDate: previewInvoice.deliveredDate || previewInvoice.date,
+      customerName: live.name,
+      customerPhone: live.phone,
+      customerCity: live.party?.city || '',
+      via: previewInvoice.via,
+      rows,
+      subTotal: previewInvoice.subTotal ?? previewInvoice.amount,
+      cargoFreightCharges: previewInvoice.cargoFreightCharges || 0,
+      totalAmount: previewInvoice.amount,
+      consignmentServiceName: previewInvoice.consignmentServiceName || '',
+      consignmentUan: previewInvoice.consignmentUan || '',
+      trackingId: previewInvoice.trackingId || '',
+      expectedDeliveryDate: previewInvoice.expectedDeliveryDate || '',
+      note: previewInvoice.note || '',
+    };
+  }, [previewInvoice, db.parties]);
+
+  const cardShell =
+    'rounded-2xl border border-[#DCE4F2] bg-white p-4 shadow-[0_4px_16px_-6px_rgba(12,30,69,0.08)] text-[#0C1E45]';
+  const inputBox =
+    'w-full rounded-xl border border-[#D4DFEF] bg-[#F3F6FB] px-3 py-2.5 text-sm font-semibold text-[#0C1E45] placeholder:text-[#94A3B8] focus:border-[#0B42B0] focus:outline-none focus:ring-2 focus:ring-[#0B42B0]/15 min-h-[42px]';
+  const numBadge =
+    'flex h-7 w-6 shrink-0 items-center justify-center rounded-md bg-[#0B42B0] text-xs font-extrabold text-white shadow-sm';
 
   return (
-    <div className="space-y-5">
-      {/* Header & Form */}
-      <div className="no-print rounded-xl border border-[#243B61] bg-[#13233F] p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-bold text-white flex items-center gap-2">
-              <FileText className="w-5 h-5 text-[#D4AF37]" />
-              {t.carryInvoice}
-            </h2>
-            <p className="text-xs text-slate-400 mt-0.5">{t.carryInvoiceDesc}</p>
-            <p className="text-[11px] text-emerald-300 mt-1">{t.carryInvoiceStockNote}</p>
-          </div>
-          {editingId && (
-            <button
-              type="button"
-              onClick={() => resetForm()}
-              className="rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-[#D4AF37]"
-            >
-              {t.cancelEdit}
-            </button>
-          )}
-        </div>
-
-        {statusMessage && (
-          <div
-            role="status"
-            className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/50 px-3.5 py-2.5 text-xs font-semibold text-emerald-200"
-          >
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span className="flex-1">{statusMessage}</span>
-            <button type="button" onClick={() => setStatusMessage(null)} aria-label={t.close}>
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div>
-              <label className="block text-xs text-slate-300 mb-1">{t.invoiceNo}</label>
-              <input
-                type="text"
-                value={invoiceNo}
-                onChange={(e) => setInvoiceNo(e.target.value)}
-                dir="ltr"
-                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-[#D4AF37] min-h-[42px]"
-              />
+    <div className="space-y-6 rounded-2xl bg-[#EEF3FA] p-3 sm:p-5 text-[#0C1E45]">
+      {/* SIDE-BY-SIDE LAYOUT: LEFT = Create Carry Invoice (1–5) | RIGHT = Live Print Carry Invoice */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* LEFT COLUMN: CREATE CARRY INVOICE FORM (Sections 1–5 matching attached image) */}
+        <form onSubmit={handleSubmit} className="lg:col-span-5 space-y-3.5">
+          {/* App Top Bar matching image */}
+          <div className={`${cardShell} space-y-3`}>
+            <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+              <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-[#DCE4F2] bg-[#F3F6FB] overflow-hidden">
+                {companyLogoUrl ? (
+                  <img src={companyLogoUrl} alt={companyName} className="h-full w-full object-contain" />
+                ) : (
+                  <Truck className="w-3.5 h-3.5 text-[#0B42B0]" />
+                )}
+              </div>
+              <span className="truncate text-[#0C1E45]">{companyName}</span>
             </div>
 
-            <div>
-              <label className="block text-xs text-slate-300 mb-1">{t.date} *</label>
-              <input
-                type="date"
-                value={toInputDateValue(date)}
-                onChange={(e) => setDate(fromInputDateValue(e.target.value))}
-                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
-                required
-              />
-            </div>
-
-            <div className="sm:col-span-2">
-              <label className="block text-xs text-slate-300 mb-1">{t.customer} *</label>
-              <input
-                type="text"
-                list="carry-invoice-customers"
-                value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-                placeholder={t.customer}
-                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
-                required
-              />
-              <datalist id="carry-invoice-customers">
-                {customerNames.map((nm) => (
-                  <option key={nm} value={nm} />
-                ))}
-              </datalist>
-            </div>
-
-            <div>
-              <label className="block text-xs text-slate-300 mb-1">{t.noOfBoxBale} *</label>
-              <input
-                type="number"
-                step="1"
-                min="1"
-                value={boxCount}
-                onChange={(e) => setBoxCount(e.target.value)}
-                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs text-slate-300 mb-1">{t.via} *</label>
-              <select
-                value={via}
-                onChange={(e) => setVia(e.target.value as FreightMode)}
-                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
-              >
-                <option value="By Sea">{t.bySea}</option>
-                <option value="By Air">{t.byAir}</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs text-slate-300 mb-1">{t.totalWeightKg} *</label>
-              <input
-                type="number"
-                step="any"
-                min="0"
-                value={totalWeightKg}
-                onChange={(e) => setTotalWeightKg(e.target.value)}
-                placeholder="0"
-                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs text-slate-300 mb-1">{t.ratePerKg} *</label>
-              <input
-                type="number"
-                step="any"
-                min="0"
-                value={ratePerKg}
-                onChange={(e) => setRatePerKg(e.target.value)}
-                placeholder="0"
-                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
-                required
-              />
-            </div>
-
-            <div className="rounded-lg border border-[#D4AF37]/60 bg-[#0A1628] px-3 py-2 flex flex-col justify-center">
-              <span className="text-[11px] font-semibold text-[#D4AF37]">{t.amount}</span>
-              <span className="font-mono-num text-lg font-bold text-white">
-                {formatPKR(computedAmount)}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => resetForm()}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[#DCE4F2] bg-[#F3F6FB] text-[#0C1E45] hover:bg-[#E6EEF9]"
+                  title={isUr ? 'نیا فارم' : 'Reset Form'}
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <h1 className="text-lg font-extrabold text-[#0C1E45] truncate">
+                  {isUr ? 'کیری انوائس بنائیں' : 'Create Carry Invoice'}
+                </h1>
+              </div>
+              <span className="flex h-8 w-8 items-center justify-center rounded-full border border-[#DCE4F2] bg-[#F3F6FB] text-[#475569]">
+                <MoreHorizontal className="w-4 h-4" />
               </span>
             </div>
 
-            <div className="sm:col-span-3">
-              <label className="block text-xs text-slate-300 mb-1">
-                {t.note} ({t.optional})
-              </label>
-              <input
-                type="text"
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder={t.note}
-                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
-              />
+            {/* SECTION 1: Shipment Number (NO Invoice Number here!) + Shipment found pill + BY SEA / BY AIR toggle */}
+            <div className="space-y-2.5">
+              <div className="relative">
+                <Truck className="w-4 h-4 text-[#0B42B0] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                <select
+                  value={shipmentNumber}
+                  onChange={(e) => handleSelectShipment(e.target.value)}
+                  className={`${inputBox} appearance-none ps-9 pe-8 font-mono-num text-base font-extrabold`}
+                >
+                  {availableShipments.map((s) => (
+                    <option key={s.shipmentNo} value={s.shipmentNo}>
+                      {s.shipmentNo}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-4 h-4 text-[#475569] absolute top-1/2 -translate-y-1/2 end-3 pointer-events-none" />
+              </div>
+
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-[#E6F2FF] px-3 py-1 text-[11px] font-bold text-[#0B42B0]">
+                <Check className="w-3.5 h-3.5 text-[#0E56D9]" />
+                <span>
+                  {isUr
+                    ? `شپمنٹ دستیاب • ${shipmentCustomers.length || customers.length} گاہک`
+                    : `Shipment found • ${shipmentCustomers.length || customers.length} customers`}
+                </span>
+              </div>
+
+              {/* Segmented BY SEA / BY AIR toggle directly under Shipment Number */}
+              <div className="grid grid-cols-2 rounded-xl border border-[#D4DFEF] bg-[#F3F6FB] p-1 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setVia('By Sea')}
+                  className={`flex items-center justify-center gap-2 rounded-lg py-2.5 text-sm font-extrabold transition min-h-[44px] ${
+                    via === 'By Sea'
+                      ? 'bg-[#0B42B0] text-white shadow-md'
+                      : 'bg-transparent text-[#334155] hover:bg-white/70'
+                  }`}
+                >
+                  <Ship className="w-5 h-5" />
+                  <span>BY SEA</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVia('By Air')}
+                  className={`flex items-center justify-center gap-2 rounded-lg py-2.5 text-sm font-extrabold transition min-h-[44px] ${
+                    via === 'By Air'
+                      ? 'bg-[#0B42B0] text-white shadow-md'
+                      : 'bg-transparent text-[#334155] hover:bg-white/70'
+                  }`}
+                >
+                  <Plane className="w-5 h-5" />
+                  <span>BY AIR</span>
+                </button>
+              </div>
             </div>
           </div>
 
-          {formError && (
-            <p role="alert" className="text-xs font-semibold text-red-300">
-              {formError}
-            </p>
-          )}
+          {/* SECTION 2: Customers in Shipment */}
+          <div className={`${cardShell} space-y-3`}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className={numBadge}>2</span>
+                <h2 className="text-sm sm:text-base font-extrabold text-[#0C1E45]">
+                  {isUr ? 'اس شپمنٹ کے گاہک' : 'Customers in Shipment'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setNewCustName(customerSearch.trim());
+                  setNewCustPhone('');
+                  setNewCustCity('');
+                  setNewCustError('');
+                  setShowAddCustomer(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#0B42B0]/40 bg-[#EDF3FC] px-2.5 py-1 text-[11px] font-bold text-[#0B42B0] hover:bg-[#DCE8FA]"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                {isUr ? 'نیا گاہک شامل کریں' : 'Add New Customer'}
+              </button>
+            </div>
 
-          <button
-            type="submit"
-            className="inline-flex items-center gap-2 rounded-lg bg-[#D4AF37] px-5 py-2.5 text-sm font-bold text-[#0A1628] hover:bg-[#c5a02e] min-h-[44px]"
-          >
-            <Plus className="w-4 h-4" />
-            {editingId ? t.saveChanges : t.saveCarryInvoice}
-          </button>
+            {/* Searchable customer input (NO free-text customer name typing!) */}
+            <div className="relative">
+              <Search className="w-4 h-4 text-[#64748B] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+              <input
+                type="text"
+                value={customerSearch}
+                onFocus={() => setCustomerDropdownOpen(true)}
+                onChange={(e) => {
+                  setCustomerSearch(e.target.value);
+                  setCustomerDropdownOpen(true);
+                }}
+                placeholder={
+                  isUr ? 'گاہک تلاش کریں (نام یا موبائل)' : 'Search Customer by name or mobile...'
+                }
+                className={`${inputBox} ps-9 text-xs font-medium`}
+              />
+              {customerDropdownOpen && (
+                <div className="mt-1 rounded-xl border border-[#CBD8EC] bg-white shadow-xl max-h-48 overflow-y-auto z-20 relative">
+                  {matchingCustomers.length === 0 ? (
+                    <div className="p-3 flex items-center justify-between gap-2 text-xs text-[#64748B]">
+                      <span>{isUr ? 'کوئی گاہک نہیں ملا' : 'No matching customer found'}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNewCustName(customerSearch.trim());
+                          setShowAddCustomer(true);
+                          setCustomerDropdownOpen(false);
+                        }}
+                        className="font-bold text-[#0B42B0]"
+                      >
+                        {isUr ? 'نیا گاہک شامل کریں' : 'Add New Customer'}
+                      </button>
+                    </div>
+                  ) : (
+                    matchingCustomers.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => handleSelectCustomer(c)}
+                        className={`w-full text-start px-3 py-2 text-xs border-b border-[#EDF2FA] hover:bg-[#F3F6FB] flex items-center justify-between gap-2 ${
+                          selectedCustomerId === c.id ? 'bg-[#EDF3FC] text-[#0B42B0]' : 'text-[#0C1E45]'
+                        }`}
+                      >
+                        <span className="font-bold">{c.name}</span>
+                        <span className="font-mono-num text-[#64748B]">
+                          {c.phone || c.city || '—'}
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Selected Customer Card matching exact reference image */}
+            {(selectedCustomerLive || customerName) && (
+              <div className="rounded-xl border-2 border-[#0B42B0] bg-[#F7FAFF] p-3 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#6D5DF6] via-[#0B42B0] to-[#0EA5E9] text-sm font-extrabold text-white shadow-sm">
+                    {getInitials(selectedCustomerLive?.name || customerName)}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-extrabold text-[#0C1E45] truncate">
+                      {selectedCustomerLive?.name || customerName}
+                    </div>
+                    <div className="flex items-center gap-1 text-[11px] text-[#64748B] truncate">
+                      <MapPin className="w-3 h-3 shrink-0" />
+                      <span>
+                        Customer
+                        {selectedCustomerLive?.city ? ` • ${selectedCustomerLive.city}` : ''}
+                        {(selectedCustomerLive?.phone || customerPhone)
+                          ? ` • ${selectedCustomerLive?.phone || customerPhone}`
+                          : ''}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#0B42B0] text-white">
+                  <Check className="w-3.5 h-3.5" />
+                </span>
+              </div>
+            )}
+
+            {/* Quick chips for other customers in this shipment */}
+            {shipmentCustomers.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {shipmentCustomers
+                  .filter((c) => c.id !== selectedCustomerId)
+                  .map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => handleSelectCustomer(c)}
+                      className="rounded-full border border-[#D4DFEF] bg-[#F3F6FB] px-2.5 py-1 text-[11px] font-semibold text-[#334155] hover:border-[#0B42B0]"
+                    >
+                      {c.name}
+                    </button>
+                  ))}
+              </div>
+            )}
+          </div>
+
+          {/* SECTION 3: Selected Customer + Green Matched Pill */}
+          <div className={`${cardShell} space-y-3`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className={numBadge}>3</span>
+                <h2 className="text-sm sm:text-base font-extrabold text-[#0C1E45]">
+                  {isUr ? 'منتخب گاہک' : 'Selected Customer'}
+                </h2>
+              </div>
+              {invoiceMatchedLocked ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#DCFCE7] px-2.5 py-1 text-[11px] font-extrabold text-[#15803D]">
+                  <Lock className="w-3 h-3" />
+                  Matched
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleMatchAndLockInvoice}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#15803D]/40 bg-[#DCFCE7] px-2.5 py-1 text-[11px] font-bold text-[#15803D]"
+                >
+                  <Lock className="w-3 h-3" />
+                  {isUr ? 'میچ اور لاک' : 'Match & Lock'}
+                </button>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-[#475569] mb-1">
+                {t.invoiceNo}
+              </label>
+              <div className="relative flex items-center">
+                <input
+                  type="text"
+                  dir="ltr"
+                  disabled={invoiceMatchedLocked}
+                  value={linkedInvoiceNo}
+                  onChange={(e) => setLinkedInvoiceNo(e.target.value)}
+                  placeholder="INV-2026-0847"
+                  className={`${inputBox} font-mono-num text-base font-extrabold pe-16 disabled:opacity-85`}
+                />
+                <div className="absolute end-3 flex items-center gap-1.5">
+                  <Lock
+                    className={`w-4 h-4 ${
+                      invoiceMatchedLocked ? 'text-[#0E7490]' : 'text-[#94A3B8]'
+                    }`}
+                  />
+                  {invoiceMatchedLocked && <Check className="w-4 h-4 text-[#15803D]" />}
+                </div>
+              </div>
+              {invoiceMatchedLocked && (
+                <p className="mt-1 flex items-center gap-1 text-[11px] font-bold text-[#15803D]">
+                  <Check className="w-3.5 h-3.5" />
+                  {isUr ? 'شپمنٹ سے میچ ہو کر لاک ہو گیا' : 'Matched with shipment'}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-[#475569] mb-1">
+                {isUr ? 'ڈیلیوری تاریخ' : 'Delivered Date'}
+              </label>
+              <div className="relative">
+                <Calendar className="w-4 h-4 text-[#475569] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                <input
+                  type="date"
+                  value={toInputDateValue(deliveredDate)}
+                  onChange={(e) => setDeliveredDate(fromInputDateValue(e.target.value) || today)}
+                  className={`${inputBox} ps-9 font-mono-num`}
+                />
+              </div>
+            </div>
+
+            {/* Shipment Goods rows (Box / Ball (Packets), Weight, Rate + Deselect/Not Received!) */}
+            <div className="space-y-2 pt-1">
+              <div className="text-[11px] font-bold text-[#475569]">
+                {isUr ? 'وزن اور ریٹ (بکس / بال پیکٹس)' : 'Box / Ball (Packets), Weight & Rate'}
+              </div>
+              {lineItems.map((item) => (
+                <div
+                  key={item.id}
+                  className={`rounded-xl border p-2.5 space-y-2 ${
+                    item.received
+                      ? 'border-[#D4DFEF] bg-[#F8FAFE]'
+                      : 'border-red-300 bg-red-50 opacity-80'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-bold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={item.received}
+                        onChange={(e) =>
+                          updateItemList(setLineItems, item.id, { received: e.target.checked })
+                        }
+                        className="h-3.5 w-3.5 accent-[#0B42B0]"
+                      />
+                      <span className={item.received ? 'text-[#0C1E45]' : 'text-red-700 line-through'}>
+                        {item.received
+                          ? isUr
+                            ? 'وصول شدہ (ٹوٹل میں شامل)'
+                            : 'Received (Included)'
+                          : isUr
+                          ? 'غیر منتخب / نہیں ملا'
+                          : 'Deselected / Not Received'}
+                      </span>
+                    </label>
+                    {lineItems.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setLineItems((p) => p.filter((x) => x.id !== item.id))}
+                        className="text-red-500 p-0.5"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-[#64748B] mb-0.5">
+                        Box / Ball
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={item.boxCount}
+                        onChange={(e) =>
+                          updateItemList(setLineItems, item.id, {
+                            boxCount: Number(e.target.value) || 0,
+                          })
+                        }
+                        className="w-full rounded-lg border border-[#D4DFEF] bg-white px-2 py-1.5 text-xs font-mono-num font-bold text-[#0C1E45]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-[#64748B] mb-0.5">
+                        Weight (kg)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={item.totalWeightKg || ''}
+                        onChange={(e) =>
+                          updateItemList(setLineItems, item.id, {
+                            totalWeightKg: Number(e.target.value) || 0,
+                          })
+                        }
+                        placeholder="0"
+                        className="w-full rounded-lg border border-[#D4DFEF] bg-white px-2 py-1.5 text-xs font-mono-num font-bold text-[#0C1E45]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-[#64748B] mb-0.5">
+                        Rate (PKR)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={item.ratePerKg || ''}
+                        onChange={(e) =>
+                          updateItemList(setLineItems, item.id, {
+                            ratePerKg: Number(e.target.value) || 0,
+                          })
+                        }
+                        placeholder="0"
+                        className="w-full rounded-lg border border-[#D4DFEF] bg-white px-2 py-1.5 text-xs font-mono-num font-bold text-[#0C1E45]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              ))}
+              <button
+                type="button"
+                onClick={() =>
+                  setLineItems((prev) => [
+                    ...prev,
+                    makeItem('shipment', {
+                      description: 'Box / Ball (Packets)',
+                      invoiceNumber: linkedInvoiceNo,
+                      locked: invoiceMatchedLocked,
+                    }),
+                  ])
+                }
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0B42B0]"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {isUr ? 'مزید شپمنٹ آئٹم' : 'Add Shipment Row'}
+              </button>
+            </div>
+          </div>
+
+          {/* SECTION 4: Actual Goods Received (ALWAYS #4 matching attached image!) */}
+          <div className={`${cardShell} space-y-3`}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className={numBadge}>4</span>
+                <h2 className="text-sm sm:text-base font-extrabold text-[#0C1E45]">
+                  {isUr ? 'اصل موصول شدہ سامان' : 'Actual Goods Received'}
+                </h2>
+              </div>
+              <Box className="w-5 h-5 text-[#0B42B0]" />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-[#475569] mb-1">
+                {t.invoiceNo}
+              </label>
+              <div className="relative">
+                <FileText className="w-4 h-4 text-[#0B42B0] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={actualInvoiceNo}
+                  onChange={(e) => setActualInvoiceNo(e.target.value)}
+                  placeholder="INV-2026-0847"
+                  className={`${inputBox} ps-9 pe-9 font-mono-num`}
+                />
+                <Lock className="w-4 h-4 text-[#0B42B0] absolute top-1/2 -translate-y-1/2 end-3 pointer-events-none" />
+              </div>
+            </div>
+
+            {actualGoods.map((item) => (
+              <div
+                key={item.id}
+                className="rounded-xl border border-[#D4DFEF] bg-[#F8FAFE] p-2.5 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <input
+                    type="text"
+                    value={item.description}
+                    onChange={(e) =>
+                      updateItemList(setActualGoods, item.id, { description: e.target.value })
+                    }
+                    placeholder="Box / Ball (Packets)"
+                    className="flex-1 rounded-lg border border-[#D4DFEF] bg-white px-2 py-1 text-xs font-semibold text-[#0C1E45]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setActualGoods((p) => p.filter((x) => x.id !== item.id))}
+                    className="text-red-500 p-1"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-[#64748B] mb-0.5 flex items-center gap-1">
+                      <Box className="w-3 h-3 text-[#0B42B0]" />
+                      No. of Box / Ball
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={item.boxCount}
+                      onChange={(e) =>
+                        updateItemList(setActualGoods, item.id, {
+                          boxCount: Number(e.target.value) || 0,
+                        })
+                      }
+                      className="w-full rounded-lg border border-[#D4DFEF] bg-white px-2 py-1.5 text-xs font-mono-num font-bold text-[#0C1E45]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-[#64748B] mb-0.5">
+                      Weight (kg)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={item.totalWeightKg || ''}
+                      onChange={(e) =>
+                        updateItemList(setActualGoods, item.id, {
+                          totalWeightKg: Number(e.target.value) || 0,
+                        })
+                      }
+                      className="w-full rounded-lg border border-[#D4DFEF] bg-white px-2 py-1.5 text-xs font-mono-num font-bold text-[#0C1E45]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-[#64748B] mb-0.5 flex items-center gap-1">
+                      <Tag className="w-3 h-3 text-[#0B42B0]" />
+                      Rate
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={item.ratePerKg || ''}
+                      onChange={(e) =>
+                        updateItemList(setActualGoods, item.id, {
+                          ratePerKg: Number(e.target.value) || 0,
+                        })
+                      }
+                      className="w-full rounded-lg border border-[#D4DFEF] bg-white px-2 py-1.5 text-xs font-mono-num font-bold text-[#0C1E45]"
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setActualGoods((prev) => [
+                    ...prev,
+                    makeItem('actual', {
+                      invoiceNumber: actualInvoiceNo,
+                      description: 'Box / Ball (Packets)',
+                    }),
+                  ])
+                }
+                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#D4DFEF] bg-[#F3F6FB] py-2 text-xs font-bold text-[#0B42B0] hover:bg-[#E7EFFB]"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {isUr ? 'اصل سامان شامل کریں' : 'Add Actual Goods'}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setManualEntries((prev) => [
+                    ...prev,
+                    makeItem('manual', { description: 'Manual Entry — Box / Ball (Packets)' }),
+                  ])
+                }
+                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#D4DFEF] bg-[#F3F6FB] py-2 text-xs font-bold text-[#334155] hover:bg-[#E7EFFB]"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {isUr ? 'دستی اندراج' : 'Manual Entry'}
+              </button>
+            </div>
+
+            {manualEntries.map((item) => (
+              <div
+                key={item.id}
+                className="rounded-xl border border-dashed border-[#0B42B0]/40 bg-[#F3F6FB] p-2.5 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <input
+                    type="text"
+                    value={item.description}
+                    onChange={(e) =>
+                      updateItemList(setManualEntries, item.id, { description: e.target.value })
+                    }
+                    placeholder="Manual Entry description"
+                    className="flex-1 rounded-lg border border-[#D4DFEF] bg-white px-2 py-1 text-xs font-semibold text-[#0C1E45]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setManualEntries((p) => p.filter((x) => x.id !== item.id))}
+                    className="text-red-500 p-1"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <input
+                    type="number"
+                    min="0"
+                    value={item.boxCount}
+                    onChange={(e) =>
+                      updateItemList(setManualEntries, item.id, {
+                        boxCount: Number(e.target.value) || 0,
+                      })
+                    }
+                    placeholder="Box / Ball"
+                    className="rounded-lg border border-[#D4DFEF] bg-white px-2 py-1 text-xs font-mono-num font-bold text-[#0C1E45]"
+                  />
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={item.totalWeightKg || ''}
+                    onChange={(e) =>
+                      updateItemList(setManualEntries, item.id, {
+                        totalWeightKg: Number(e.target.value) || 0,
+                      })
+                    }
+                    placeholder="Weight (kg)"
+                    className="rounded-lg border border-[#D4DFEF] bg-white px-2 py-1 text-xs font-mono-num font-bold text-[#0C1E45]"
+                  />
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={item.ratePerKg || ''}
+                    onChange={(e) =>
+                      updateItemList(setManualEntries, item.id, {
+                        ratePerKg: Number(e.target.value) || 0,
+                      })
+                    }
+                    placeholder="Rate"
+                    className="rounded-lg border border-[#D4DFEF] bg-white px-2 py-1 text-xs font-mono-num font-bold text-[#0C1E45]"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* SECTION 5: Consignment Service */}
+          <div className={`${cardShell} space-y-3`}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <span className={numBadge}>5</span>
+                <h2 className="text-sm sm:text-base font-extrabold text-[#0C1E45]">
+                  {isUr ? 'کنسائنمنٹ سروس' : 'Consignment Service'}
+                </h2>
+              </div>
+              <Truck className="w-5 h-5 text-[#0B42B0]" />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-[#475569] mb-1">
+                {isUr ? 'سروس' : 'Service'}
+              </label>
+              <div className="relative flex items-center">
+                <span
+                  className={`absolute start-2.5 rounded px-1.5 py-0.5 text-[10px] font-extrabold pointer-events-none ${getServiceBadgeColor(
+                    activeService?.name || '',
+                  )}`}
+                >
+                  {(activeService?.name || 'SVC').split(/\s+/)[0].slice(0, 5).toUpperCase()}
+                </span>
+                <select
+                  value={consignmentServiceId}
+                  onChange={(e) => handleSelectService(e.target.value)}
+                  className={`${inputBox} appearance-none ps-16 pe-8`}
+                >
+                  {services.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-4 h-4 text-[#475569] absolute end-3 pointer-events-none" />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-[#475569] mb-1">
+                UAN Number
+              </label>
+              <div className="relative flex items-center">
+                <Phone className="w-4 h-4 text-[#0B42B0] absolute start-3 pointer-events-none" />
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={consignmentUan}
+                  onChange={(e) => setConsignmentUan(e.target.value)}
+                  className={`${inputBox} ps-9 pe-24 font-mono-num`}
+                />
+                {/* Screen-only Auto-filled pill (NEVER shown on print invoice!) */}
+                <span className="absolute end-2.5 rounded-full bg-[#DCFCE7] px-2 py-0.5 text-[10px] font-extrabold text-[#15803D]">
+                  Auto-filled
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-bold text-[#475569] mb-1">
+                  Tracking ID
+                </label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={trackingId}
+                  onChange={(e) => setTrackingId(e.target.value)}
+                  placeholder="Enter tracking ID"
+                  className={`${inputBox} font-mono-num text-xs`}
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-[#475569] mb-1">
+                  Expected Delivery Date
+                </label>
+                <input
+                  type="date"
+                  value={expectedDeliveryDate ? toInputDateValue(expectedDeliveryDate) : ''}
+                  onChange={(e) => setExpectedDeliveryDate(fromInputDateValue(e.target.value))}
+                  className={`${inputBox} font-mono-num text-xs`}
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setNewSvcName('');
+                setNewSvcUan('');
+                setNewSvcError('');
+                setShowAddService(true);
+              }}
+              className="w-full rounded-xl border border-[#CBD8EC] bg-white py-2.5 text-xs font-extrabold text-[#0B42B0] hover:bg-[#F3F6FB] transition"
+            >
+              {isUr ? '+ نئی سروس شامل کریں' : 'Add New Service'}
+            </button>
+          </div>
+
+          {/* Freight Charges, Note, Total Amount & Generate Carry Invoice CTA */}
+          <div className={`${cardShell} space-y-3 bg-gradient-to-b from-white to-[#F1F6FF]`}>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[10px] font-bold text-[#475569] mb-0.5">
+                  Cargo Freight Charges
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={cargoFreightCharges}
+                  onChange={(e) => setCargoFreightCharges(e.target.value)}
+                  className="w-full rounded-lg border border-[#D4DFEF] bg-white px-2.5 py-1.5 text-xs font-mono-num font-bold text-[#0C1E45]"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-[#475569] mb-0.5">
+                  {isUr ? 'نوٹ (اختیاری)' : 'Note (optional)'}
+                </label>
+                <input
+                  type="text"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="Optional note"
+                  className="w-full rounded-lg border border-[#D4DFEF] bg-white px-2.5 py-1.5 text-xs text-[#0C1E45]"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-end justify-between gap-2 pt-1">
+              <div>
+                <div className="text-xs font-bold text-[#334155]">Total Amount</div>
+                <div className="text-[10px] text-[#64748B]">
+                  Actual Goods + Service Charges
+                </div>
+              </div>
+              <div className="text-end font-mono-num">
+                <span className="text-2xl font-extrabold text-[#0C1E45]">
+                  {formatRs(totals.grandTotal)}
+                </span>{' '}
+                <span className="text-xs font-bold text-[#0B42B0]">PKR</span>
+              </div>
+            </div>
+
+            {formError && <p className="text-xs font-semibold text-red-600">{formError}</p>}
+            {statusMessage && <p className="text-xs font-semibold text-emerald-700">{statusMessage}</p>}
+
+            <button
+              type="submit"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#0E56D9] to-[#083593] hover:brightness-110 py-3.5 text-sm font-extrabold text-white shadow-lg transition min-h-[48px]"
+            >
+              <FileText className="w-4 h-4" />
+              <span>
+                {editingId
+                  ? isUr
+                    ? 'کیری انوائس اپ ڈیٹ کریں'
+                    : 'Update Carry Invoice'
+                  : isUr
+                  ? 'کیری انوائس بنائیں'
+                  : 'Generate Carry Invoice'}
+              </span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+            {editingId && (
+              <button
+                type="button"
+                onClick={() => resetForm()}
+                className="w-full rounded-xl border border-[#CBD8EC] bg-white py-2 text-xs font-bold text-[#334155]"
+              >
+                {t.cancel}
+              </button>
+            )}
+          </div>
         </form>
+
+        {/* RIGHT COLUMN: LIVE PRINT CARRY INVOICE PREVIEW (EXACT REFERENCE IMAGE DESIGN!) */}
+        <div className="lg:col-span-7 lg:sticky lg:top-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-[#0B42B0]">
+              {isUr ? 'لائیو پرنٹ انوائس پیش نظارہ' : 'Live Print Invoice Preview'}
+            </span>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B42B0] px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-[#093590]"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              {t.printDownloadPdf}
+            </button>
+          </div>
+          <PrintableCarryInvoiceSheet
+            invoice={livePreviewData}
+            companyName={companyName}
+            companyLogoUrl={companyLogoUrl}
+            ownerMobile={ownerMobile}
+            ptclNumber={ptclNumber}
+            assignedPersonNumber={assignedPersonNumber}
+            companyEmail={companyEmail}
+          />
+        </div>
       </div>
 
-      {/* Filters & Summary */}
-      <div className="no-print rounded-xl border border-[#243B61] bg-[#13233F] p-4 space-y-3">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="relative lg:col-span-2">
-            <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3" />
+      {/* SAVED CARRY INVOICES TABLE */}
+      <div className={`${cardShell} space-y-4`}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-base font-extrabold text-[#0C1E45]">
+            {isUr ? 'محفوظ شدہ کیری انوائسز' : 'Saved Carry Invoices'} ({filteredInvoices.length})
+          </h3>
+          <div className="flex flex-wrap gap-2 text-xs">
+            <span className="rounded-lg border border-[#DCE4F2] bg-[#F3F6FB] px-3 py-1.5 font-mono-num text-[#0C1E45]">
+              {t.totalWeightKg}: <strong>{totalFilteredWeight} kg</strong>
+            </span>
+            <span className="rounded-lg border border-[#0B42B0]/30 bg-[#EDF3FC] px-3 py-1.5 font-mono-num text-[#0B42B0]">
+              {t.totalAmount}: <strong>{formatRs(totalFilteredAmount)}</strong>
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="relative">
+            <Search className="w-4 h-4 text-[#64748B] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t.search}
-              className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] ps-9 pe-3 py-2 text-xs text-white min-h-[40px]"
+              placeholder={
+                isUr
+                  ? 'گاہک، موبائل، شپمنٹ یا دونوں انوائس نمبر سے تلاش کریں'
+                  : 'Search customer, phone, shipment, both invoice nos, tracking...'
+              }
+              className={`${inputBox} ps-9 text-xs`}
             />
           </div>
           <input
             type="date"
-            aria-label={t.dateFrom}
-            value={toInputDateValue(dateFrom)}
-            onChange={(e) => setDateFrom(e.target.value ? fromInputDateValue(e.target.value) : '')}
-            className="rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs text-white min-h-[40px]"
+            value={dateFrom ? toInputDateValue(dateFrom) : ''}
+            onChange={(e) => setDateFrom(fromInputDateValue(e.target.value))}
+            className={`${inputBox} font-mono-num text-xs`}
           />
           <input
             type="date"
-            aria-label={t.dateTo}
-            value={toInputDateValue(dateTo)}
-            onChange={(e) => setDateTo(e.target.value ? fromInputDateValue(e.target.value) : '')}
-            className="rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs text-white min-h-[40px]"
+            value={dateTo ? toInputDateValue(dateTo) : ''}
+            onChange={(e) => setDateTo(fromInputDateValue(e.target.value))}
+            className={`${inputBox} font-mono-num text-xs`}
           />
         </div>
-        <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
-          <span>
-            {t.rows}: <strong className="font-mono-num text-white">{filteredInvoices.length}</strong>
-          </span>
-          <span>
-            {t.totalWeightKg}:{' '}
-            <strong className="font-mono-num text-sky-300">{totalFilteredWeight} kg</strong>
-          </span>
-          <span>
-            {t.totalAmount}:{' '}
-            <strong className="font-mono-num text-[#D4AF37]">{formatPKR(totalFilteredAmount)}</strong>
-          </span>
-        </div>
-      </div>
 
-      {/* Saved List */}
-      <div className="no-print rounded-xl border border-[#243B61] bg-[#13233F] p-5 overflow-x-auto">
-        <p className="text-[11px] text-slate-400 mb-3">
-          {isOwner ? t.ownerCanEditDeleteNote : t.staffViewOnlyNote}
-        </p>
-        <table className="w-full text-xs text-start border-collapse min-w-[760px]">
-          <thead>
-            <tr className="border-b border-[#243B61] bg-[#0A1628] text-[#D4AF37]">
-              <th className="py-2.5 px-3">{t.date}</th>
-              <th className="py-2.5 px-3">{t.invoiceNo}</th>
-              <th className="py-2.5 px-3">{t.customer}</th>
-              <th className="py-2.5 px-3 text-center">{t.noOfBoxBale}</th>
-              <th className="py-2.5 px-3">{t.via}</th>
-              <th className="py-2.5 px-3 text-end">{t.totalWeightKg}</th>
-              <th className="py-2.5 px-3 text-end">{t.amount}</th>
-              <th className="py-2.5 px-3 text-center">{t.actions}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredInvoices.length === 0 ? (
-              <tr>
-                <td colSpan={8} className="py-6 text-center text-slate-400">
-                  {t.noCarryInvoices}
-                </td>
-              </tr>
-            ) : (
-              filteredInvoices.map((inv) => (
-                <tr key={inv.id} className="border-b border-[#243B61]/70">
-                  <td className="py-2.5 px-3 font-mono-num">{inv.date}</td>
-                  <td className="py-2.5 px-3 font-mono-num font-bold text-[#D4AF37]">{inv.invoiceNo}</td>
-                  <td className="py-2.5 px-3 font-semibold text-white">{inv.customerName}</td>
-                  <td className="py-2.5 px-3 text-center font-mono-num">{inv.boxCount}</td>
-                  <td className="py-2.5 px-3">{viaLabel(inv.via)}</td>
-                  <td className="py-2.5 px-3 text-end font-mono-num">{inv.totalWeightKg} kg</td>
-                  <td className="py-2.5 px-3 text-end font-mono-num font-bold text-emerald-300">
-                    {formatPKR(inv.amount)}
-                  </td>
-                  <td className="py-2.5 px-3">
-                    <div className="flex items-center justify-center gap-1.5">
-                      <button
-                        type="button"
-                        aria-label={t.open}
-                        onClick={() => setPreviewInvoice(inv)}
-                        className="p-1.5 rounded border border-[#243B61] text-sky-300 hover:border-sky-400"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                      </button>
-                      <a
-                        href={buildWhatsAppHref(inv)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        aria-label={t.shareWhatsApp}
-                        className="p-1.5 rounded border border-emerald-500/40 text-emerald-300 hover:border-emerald-400"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5" />
-                      </a>
-                      {isOwner && (
-                        <>
-                          <button
-                            type="button"
-                            aria-label={t.edit}
-                            onClick={() => handleStartEdit(inv)}
-                            className="p-1.5 rounded border border-[#243B61] text-[#D4AF37]"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={t.delete}
-                            onClick={() => setDeleteTarget(inv)}
-                            className="p-1.5 rounded border border-red-500/40 text-red-300"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </td>
+        {filteredInvoices.length === 0 ? (
+          <p className="text-xs text-[#64748B] py-6 text-center">{t.noCarryInvoices}</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-start border-collapse min-w-[820px]">
+              <thead>
+                <tr className="border-b border-[#DCE4F2] bg-[#F3F6FB] text-[#0C1E45]">
+                  <th className="py-2.5 px-3 text-start">{t.invoiceNo}</th>
+                  <th className="py-2.5 px-3 text-start">{isUr ? 'شپمنٹ نمبر' : 'Shipment No'}</th>
+                  <th className="py-2.5 px-3 text-start">{t.date}</th>
+                  <th className="py-2.5 px-3 text-start">{t.customer}</th>
+                  <th className="py-2.5 px-3 text-start">{t.via}</th>
+                  <th className="py-2.5 px-3 text-end">Box / Ball (Packets)</th>
+                  <th className="py-2.5 px-3 text-end">{t.totalWeightKg}</th>
+                  <th className="py-2.5 px-3 text-end">{t.totalAmount}</th>
+                  <th className="py-2.5 px-3 text-end">{isUr ? 'عمل' : 'Actions'}</th>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+              </thead>
+              <tbody>
+                {filteredInvoices.map((inv) => {
+                  const live = resolveCarryInvoiceCustomer(inv, db.parties);
+                  return (
+                    <tr key={inv.id} className="border-b border-[#EDF2FA] hover:bg-[#F7FAFF]">
+                      <td className="py-2.5 px-3 font-mono-num font-bold text-[#0C1E45]">
+                        <div>{inv.invoiceNo}</div>
+                        {(inv.linkedInvoiceNo || inv.actualInvoiceNo) && (
+                          <div className="text-[10px] text-[#64748B]">
+                            {inv.linkedInvoiceNo ? `Ref: ${inv.linkedInvoiceNo}` : ''}
+                            {inv.linkedInvoiceNo && inv.actualInvoiceNo ? ' · ' : ''}
+                            {inv.actualInvoiceNo ? `Act: ${inv.actualInvoiceNo}` : ''}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono-num text-[#334155]">
+                        {inv.shipmentNumber || '—'}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono-num text-[#334155]">{inv.date}</td>
+                      <td className="py-2.5 px-3 text-[#0C1E45]">
+                        <div className="font-bold">{live.name}</div>
+                        {live.phone && (
+                          <div className="text-[10px] font-mono-num text-[#64748B]">
+                            {live.phone}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span className="inline-flex items-center gap-1 rounded-md bg-[#0B42B0] px-2 py-0.5 text-[10px] font-extrabold text-white">
+                          {inv.via === 'By Sea' ? (
+                            <Ship className="w-3 h-3" />
+                          ) : (
+                            <Plane className="w-3 h-3" />
+                          )}
+                          {inv.via === 'By Sea' ? 'BY SEA' : 'BY AIR'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-end font-mono-num font-semibold text-[#0C1E45]">
+                        {inv.boxCount}
+                      </td>
+                      <td className="py-2.5 px-3 text-end font-mono-num font-semibold text-[#0C1E45]">
+                        {inv.totalWeightKg}
+                      </td>
+                      <td className="py-2.5 px-3 text-end font-mono-num font-extrabold text-[#0B42B0]">
+                        {formatRs(inv.amount)}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewInvoice(inv)}
+                            className="rounded-lg border border-[#0B42B0]/40 bg-[#EDF3FC] p-1.5 text-[#0B42B0]"
+                            title="Preview / Print"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                          {isOwner && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleStartEdit(inv)}
+                                className="rounded-lg border border-sky-400/60 bg-sky-50 p-1.5 text-sky-700"
+                                title="Edit"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTarget(inv)}
+                                className="rounded-lg border border-red-300 bg-red-50 p-1.5 text-red-600"
+                                title="Delete"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
-      {/* Printable Carry Invoice Modal */}
-      {previewInvoice && (
+      {/* Add New Customer Modal */}
+      {showAddCustomer && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[90] flex items-center justify-center bg-black/70 p-4">
+          <form
+            onSubmit={handleCreateNewCustomer}
+            className="w-full max-w-sm rounded-2xl border border-[#DCE4F2] bg-white p-5 space-y-3 shadow-2xl text-[#0C1E45]"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-[#0B42B0]">
+                {isUr ? 'نیا گاہک شامل کریں' : 'Add New Customer'}
+              </h3>
+              <button type="button" onClick={() => setShowAddCustomer(false)} className="text-[#64748B]">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <input
+              type="text"
+              value={newCustName}
+              onChange={(e) => setNewCustName(e.target.value)}
+              placeholder={isUr ? 'گاہک کا نام *' : 'Customer Name *'}
+              className={inputBox}
+              required
+            />
+            <input
+              type="text"
+              dir="ltr"
+              value={newCustPhone}
+              onChange={(e) => setNewCustPhone(e.target.value)}
+              placeholder={isUr ? 'موبائل نمبر' : 'Mobile Number'}
+              className={`${inputBox} font-mono-num`}
+            />
+            <input
+              type="text"
+              value={newCustCity}
+              onChange={(e) => setNewCustCity(e.target.value)}
+              placeholder={isUr ? 'شہر' : 'City'}
+              className={inputBox}
+            />
+            {newCustError && <p className="text-xs text-red-600">{newCustError}</p>}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAddCustomer(false)}
+                className="rounded-xl border border-[#D4DFEF] px-3 py-2 text-xs font-bold text-[#334155]"
+              >
+                {t.cancel}
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-[#0B42B0] px-4 py-2 text-xs font-extrabold text-white"
+              >
+                {isUr ? 'محفوظ اور منتخب کریں' : 'Save & Select'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Add New Consignment Service Modal */}
+      {showAddService && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[90] flex items-center justify-center bg-black/70 p-4">
+          <form
+            onSubmit={handleCreateNewService}
+            className="w-full max-w-sm rounded-2xl border border-[#DCE4F2] bg-white p-5 space-y-3 shadow-2xl text-[#0C1E45]"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-[#0B42B0]">
+                {isUr ? 'نئی کنسائنمنٹ سروس شامل کریں' : 'Add New Consignment Service'}
+              </h3>
+              <button type="button" onClick={() => setShowAddService(false)} className="text-[#64748B]">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <input
+              type="text"
+              value={newSvcName}
+              onChange={(e) => setNewSvcName(e.target.value)}
+              placeholder={isUr ? 'سروس کا نام *' : 'Service Name (e.g. Pak Cargo) *'}
+              className={inputBox}
+              required
+            />
+            <input
+              type="text"
+              dir="ltr"
+              value={newSvcUan}
+              onChange={(e) => setNewSvcUan(e.target.value)}
+              placeholder={isUr ? 'UAN نمبر' : 'UAN Number (e.g. 111-000-111)'}
+              className={`${inputBox} font-mono-num`}
+            />
+            {newSvcError && <p className="text-xs text-red-600">{newSvcError}</p>}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAddService(false)}
+                className="rounded-xl border border-[#D4DFEF] px-3 py-2 text-xs font-bold text-[#334155]"
+              >
+                {t.cancel}
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-[#0B42B0] px-4 py-2 text-xs font-extrabold text-white"
+              >
+                {t.save}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Printable Invoice Full Modal */}
+      {previewInvoice && modalPreviewData && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={t.carryInvoice}
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-3 sm:p-6 overflow-y-auto"
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-black/80 p-3 sm:p-6 overflow-y-auto print:static print:bg-white print:p-0"
         >
-          <div className="w-full max-w-xl rounded-2xl border border-[#D4AF37]/60 bg-white text-slate-900 shadow-2xl overflow-hidden">
-            {/* Non-print toolbar */}
-            <div className="no-print flex flex-wrap items-center justify-between gap-2 bg-[#0A1628] px-4 py-3 text-white border-b border-[#243B61]">
-              <span className="text-sm font-bold text-[#D4AF37]">
-                {t.carryInvoice} · {previewInvoice.invoiceNo}
+          <div className="w-full max-w-2xl space-y-3 my-auto">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#DCE4F2] bg-white px-4 py-2.5 print:hidden">
+              <span className="text-xs font-extrabold text-[#0C1E45] font-mono-num">
+                {previewInvoice.invoiceNo}
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap gap-2">
+                <a
+                  href={`https://wa.me/?text=${encodeURIComponent(buildWhatsAppText(previewInvoice))}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  {t.shareWhatsApp}
+                </a>
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3 py-1.5 text-xs font-bold text-[#0A1628]"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B42B0] px-3.5 py-1.5 text-xs font-bold text-white"
                 >
                   <Printer className="w-3.5 h-3.5" />
                   {t.printDownloadPdf}
                 </button>
-                <a
-                  href={buildWhatsAppHref(previewInvoice)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#25D366] px-3 py-1.5 text-xs font-bold text-[#0A1628]"
-                >
-                  <MessageCircle className="w-3.5 h-3.5" />
-                  {t.whatsapp}
-                </a>
                 <button
                   type="button"
-                  aria-label={t.close}
                   onClick={() => setPreviewInvoice(null)}
-                  className="p-1 text-slate-300 hover:text-white"
+                  className="rounded-lg border border-[#D4DFEF] px-2.5 py-1.5 text-xs text-[#334155]"
                 >
-                  <X className="w-5 h-5" />
+                  <X className="w-4 h-4" />
                 </button>
               </div>
             </div>
 
-            {/* Printable Content */}
-            <div className="p-6 sm:p-8 space-y-5 bg-white text-slate-900">
-              <div className="flex items-center justify-between gap-4 border-b-2 border-[#0A1628] pb-4">
-                <div className="flex items-center gap-3 min-w-0">
-                  {db.settings.logoUrl ? (
-                    <img
-                      src={db.settings.logoUrl}
-                      alt={db.settings.companyName}
-                      className="h-14 w-14 rounded-lg object-contain border border-slate-200 p-1 bg-white shrink-0"
-                    />
-                  ) : (
-                    <img
-                      src="/icon-192.png"
-                      alt={db.settings.companyName}
-                      className="h-14 w-14 rounded-lg object-contain shrink-0"
-                    />
-                  )}
-                  <div className="min-w-0">
-                    <h2 className="text-xl font-extrabold text-[#0A1628] truncate">
-                      {db.settings.companyName}
-                    </h2>
-                    {db.settings.phone && (
-                      <p className="text-xs text-slate-600" dir="ltr">
-                        {db.settings.phone}
-                      </p>
-                    )}
-                    {db.settings.city && (
-                      <p className="text-xs text-slate-600">{db.settings.city}</p>
-                    )}
-                  </div>
-                </div>
-                <div className="text-end shrink-0">
-                  <h3 className="text-lg font-extrabold text-[#B89020]">{t.carryInvoice}</h3>
-                  <p className="text-xs font-mono-num text-slate-700">
-                    {t.invoiceNo}: <strong>{previewInvoice.invoiceNo}</strong>
-                  </p>
-                  <p className="text-xs font-mono-num text-slate-700">
-                    {t.date}: <strong>{previewInvoice.date}</strong>
-                  </p>
-                </div>
-              </div>
-
-              <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm">
-                <span className="text-slate-500 font-medium">{t.customer}: </span>
-                <strong className="text-[#0A1628]">{previewInvoice.customerName}</strong>
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs sm:text-sm border-collapse border border-slate-300">
-                  <thead>
-                    <tr className="bg-[#0A1628] text-white">
-                      <th className="border border-slate-300 px-3 py-2.5 text-center">
-                        {t.noOfBoxBale}
-                      </th>
-                      <th className="border border-slate-300 px-3 py-2.5 text-center">
-                        {t.via}
-                      </th>
-                      <th className="border border-slate-300 px-3 py-2.5 text-end">
-                        {t.totalWeightKg}
-                      </th>
-                      <th className="border border-slate-300 px-3 py-2.5 text-end">
-                        {t.ratePerKg}
-                      </th>
-                      <th className="border border-slate-300 px-3 py-2.5 text-end">
-                        {t.amount}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td className="border border-slate-300 px-3 py-3 text-center font-mono-num font-semibold">
-                        {previewInvoice.boxCount}
-                      </td>
-                      <td className="border border-slate-300 px-3 py-3 text-center font-semibold">
-                        {viaLabel(previewInvoice.via)}
-                      </td>
-                      <td className="border border-slate-300 px-3 py-3 text-end font-mono-num">
-                        {previewInvoice.totalWeightKg} kg
-                      </td>
-                      <td className="border border-slate-300 px-3 py-3 text-end font-mono-num">
-                        {formatPKR(previewInvoice.ratePerKg)}
-                      </td>
-                      <td className="border border-slate-300 px-3 py-3 text-end font-mono-num font-bold">
-                        {formatPKR(previewInvoice.amount)}
-                      </td>
-                    </tr>
-                  </tbody>
-                  <tfoot>
-                    <tr className="bg-amber-50">
-                      <td
-                        colSpan={4}
-                        className="border border-slate-300 px-3 py-3 text-end font-bold text-[#0A1628]"
-                      >
-                        {t.totalAmount}
-                      </td>
-                      <td className="border border-slate-300 px-3 py-3 text-end font-mono-num text-base font-extrabold text-[#0A1628]">
-                        {formatPKR(previewInvoice.amount)}
-                      </td>
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
-
-              {previewInvoice.note && (
-                <p className="text-xs text-slate-600">
-                  <strong>{t.note}:</strong> {previewInvoice.note}
-                </p>
-              )}
-
-              <div className="border-t border-slate-300 pt-4 text-center space-y-1">
-                <p className="text-base font-bold text-[#0A1628]">{t.thankYou}</p>
-                <p className="text-xs font-semibold text-slate-700">{t.carryInvoiceFooterNote}</p>
-              </div>
-            </div>
+            <PrintableCarryInvoiceSheet
+              invoice={modalPreviewData}
+              companyName={companyName}
+              companyLogoUrl={companyLogoUrl}
+              ownerMobile={ownerMobile}
+              ptclNumber={ptclNumber}
+              assignedPersonNumber={assignedPersonNumber}
+              companyEmail={companyEmail}
+              isPrintMode
+            />
           </div>
         </div>
       )}
 
-      {/* Owner Delete Confirm Modal */}
-      {deleteTarget && isOwner && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="no-print fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-4"
-        >
-          <div className="w-full max-w-md rounded-xl border border-red-500/50 bg-[#13233F] p-5 space-y-4">
-            <h3 className="text-base font-bold text-red-300">{t.delete}</h3>
-            <p className="text-xs text-slate-200">
-              {deleteTarget.invoiceNo} — {deleteTarget.customerName} ({formatPKR(deleteTarget.amount)})
+      {/* Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[95] flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-red-300 bg-white p-5 space-y-3 shadow-2xl text-[#0C1E45]">
+            <h3 className="text-sm font-extrabold text-red-700">
+              {isUr ? 'کیری انوائس حذف کریں؟' : 'Delete Carry Invoice?'}
+            </h3>
+            <p className="text-xs text-[#334155]">
+              {deleteTarget.invoiceNo} —{' '}
+              {resolveCarryInvoiceCustomer(deleteTarget, db.parties).name} (
+              {formatRs(deleteTarget.amount)})
             </p>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setDeleteTarget(null)}
-                className="rounded-lg border border-[#243B61] px-4 py-2 text-xs font-semibold text-slate-200"
+                className="rounded-xl border border-[#D4DFEF] px-3 py-1.5 text-xs font-bold text-[#334155]"
               >
                 {t.cancel}
               </button>
               <button
                 type="button"
-                onClick={handleConfirmDelete}
-                className="rounded-lg bg-red-600 px-4 py-2 text-xs font-bold text-white"
+                onClick={() => {
+                  onDeleteCarryInvoice(deleteTarget.id);
+                  setDeleteTarget(null);
+                  setStatusMessage(t.carryInvoiceDeleted);
+                }}
+                className="rounded-xl bg-red-600 px-3 py-1.5 text-xs font-bold text-white"
               >
-                {t.delete}
+                {isUr ? 'حذف کریں' : 'Delete'}
               </button>
             </div>
           </div>

@@ -1,5 +1,5 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider, onAuthStateChanged, signInWithPopup, type Auth } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
 import rawAppletConfig from '../../firebase-applet-config.json';
 
@@ -55,14 +55,57 @@ if (isFirebaseConfigured) {
       appId: activeConfig.appId,
     });
     authInstance = getAuth(app);
-    dbInstance = activeConfig.firestoreDatabaseId
-      ? getFirestore(app, activeConfig.firestoreDatabaseId)
-      : getFirestore(app);
+    const firestoreDbId =
+      'firestoreDatabaseId' in activeConfig && typeof activeConfig.firestoreDatabaseId === 'string'
+        ? activeConfig.firestoreDatabaseId
+        : undefined;
+    dbInstance = firestoreDbId ? getFirestore(app, firestoreDbId) : getFirestore(app);
     googleProviderInstance = new GoogleAuthProvider();
+    googleProviderInstance.addScope('https://www.googleapis.com/auth/gmail.send');
     googleProviderInstance.setCustomParameters({ prompt: 'select_account' });
+    // Clear in-memory Gmail access token whenever user signs out
+    onAuthStateChanged(authInstance, (user) => {
+      if (!user) {
+        cachedGmailAccessToken = null;
+      }
+    });
   } catch (err) {
     console.warn('Firebase initialization skipped, falling back to localStorage:', err);
   }
+}
+
+// Strictly in-memory Gmail OAuth access token (never stored in localStorage / sessionStorage)
+let cachedGmailAccessToken: string | null = null;
+
+export function getCachedGmailToken(): string | null {
+  return cachedGmailAccessToken;
+}
+
+export function clearCachedGmailToken(): void {
+  cachedGmailAccessToken = null;
+}
+
+export function setCachedGmailToken(token: string | null): void {
+  cachedGmailAccessToken = token;
+}
+
+export async function requestGmailSendToken(loginHintEmail?: string): Promise<string> {
+  if (!authInstance) {
+    throw new Error('Google sign-in is not configured in this environment.');
+  }
+  const provider = new GoogleAuthProvider();
+  provider.addScope('https://www.googleapis.com/auth/gmail.send');
+  provider.setCustomParameters({
+    prompt: 'consent',
+    ...(loginHintEmail ? { login_hint: loginHintEmail } : {}),
+  });
+  const result = await signInWithPopup(authInstance, provider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  if (!credential?.accessToken) {
+    throw new Error('Gmail permission token was not granted. Please approve Gmail sending.');
+  }
+  cachedGmailAccessToken = credential.accessToken;
+  return credential.accessToken;
 }
 
 export const firebaseApp = app;

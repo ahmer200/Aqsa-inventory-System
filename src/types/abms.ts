@@ -43,6 +43,26 @@ export type ReportId =
 export type FontSizeOption = 'small' | 'medium' | 'large';
 export type LanguageOption = 'en' | 'ur';
 export type PaymentMethod = 'Cash' | 'Bank' | 'JazzCash' | 'EasyPaisa';
+export type AccountType = 'bank' | 'easypaisa' | 'jazzcash';
+
+export interface PaymentAccount {
+  id: string;
+  type: AccountType;
+  name: string; // Bank Name (for bank) or Account Title (for wallet)
+  title: string; // Account Title / Name
+  accountNumber?: string; // Bank Account Number (optional) or Mobile Number
+  openingBalance: number;
+  openingDate: string; // DD.MM.YYYY
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface CashOpeningBalance {
+  amount: number;
+  date: string; // DD.MM.YYYY
+  updatedAt?: string;
+}
+
 export type FreightMode = 'By Sea' | 'By Air';
 export type OnlinePlatformId = 'daraz' | 'ebay' | 'shopify' | 'yuplify' | 'alibaba';
 export type OnlineOrderStatus = 'Pending' | 'Packed' | 'Shipped' | 'Delivered' | 'Cancelled';
@@ -221,6 +241,8 @@ export interface LedgerEntry {
   detail: string;
   amount: number;
   paidBy: PaymentMethod;
+  accountId?: string;
+  accountName?: string;
   category?: string;
   paidTo?: string;
   note?: string;
@@ -238,6 +260,8 @@ export interface VendorPaymentEntry {
   vendorName: string;
   amount: number;
   method: PaymentMethod;
+  accountId?: string;
+  accountName?: string;
   note: string;
   isAdvance?: boolean;
   advanceAmount?: number;
@@ -255,6 +279,8 @@ export interface CustomerReceivingEntry {
   customerName: string;
   amount: number;
   method: PaymentMethod;
+  accountId?: string;
+  accountName?: string;
   note: string;
   isAdvance?: boolean;
   advanceAmount?: number;
@@ -287,16 +313,53 @@ export interface CashSaleEntry {
   updatedAt?: string;
 }
 
+export interface ConsignmentService {
+  id: string;
+  name: string;
+  uanNumber: string;
+  isDefault?: boolean;
+}
+
+export interface CarryInvoiceItem {
+  id: string;
+  source: 'shipment' | 'actual' | 'manual';
+  invoiceNumber: string;
+  description: string;
+  boxCount: number;
+  totalWeightKg: number;
+  ratePerKg: number;
+  amount: number;
+  received: boolean; // false = Deselected / Not Received (excluded from totals)
+  locked?: boolean;
+}
+
 export interface CarryInvoice {
   id: string;
   invoiceNo: string; // e.g. CI-1001
+  shipmentNumber?: string; // e.g. SHP-2026-00147
+  linkedInvoiceNo?: string; // Section 3 Invoice Number (matched & locked)
+  invoiceMatchedLocked?: boolean;
+  actualInvoiceNo?: string; // Section 4 Actual Goods Received Invoice Number
   date: string; // DD.MM.YYYY
+  deliveredDate?: string; // DD.MM.YYYY
+  customerId?: string;
   customerName: string;
+  customerPhone?: string;
   boxCount: number;
   via: FreightMode; // 'By Sea' | 'By Air'
   totalWeightKg: number;
   ratePerKg: number;
-  amount: number; // totalWeightKg * ratePerKg
+  subTotal?: number;
+  cargoFreightCharges?: number;
+  amount: number; // Final Total Amount (Sub Total + Cargo Freight Charges)
+  lineItems?: CarryInvoiceItem[];
+  actualGoodsReceived?: CarryInvoiceItem[];
+  manualEntries?: CarryInvoiceItem[];
+  consignmentServiceId?: string;
+  consignmentServiceName?: string;
+  consignmentUan?: string;
+  trackingId?: string;
+  expectedDeliveryDate?: string;
   note?: string;
   createdAt: string; // DD.MM.YYYY HH:MM PKT
   createdAtMs: number;
@@ -354,6 +417,9 @@ export interface CompanySettings {
   ownerEmail: string;
   address: string;
   phone: string;
+  ownerMobile?: string;
+  ptclNumber?: string;
+  assignedPersonNumber?: string;
   email: string;
   city: string;
   ntnGst?: string;
@@ -477,6 +543,9 @@ export interface ABMSDatabase {
   customerReceivings?: CustomerReceivingEntry[];
   cashSales?: CashSaleEntry[];
   carryInvoices?: CarryInvoice[];
+  consignmentServices?: ConsignmentService[];
+  cashOpening?: CashOpeningBalance;
+  paymentAccounts?: PaymentAccount[];
   tasks: TaskItem[];
   chatMessages: ChatMessage[];
   auditLogs: AuditLog[];

@@ -4,21 +4,27 @@ import { syncAlibabaOrders, testAlibabaConnection } from '../services/alibabaSer
 import { syncDarazOrders, testDarazConnection } from '../services/darazService';
 import { syncEbayOrders, testEbayConnection } from '../services/ebayService';
 import { syncShopifyOrders, testShopifyConnection } from '../services/shopifyService';
-import { getAutoBackupList } from '../services/storageService';
+import {
+  createEmergencyBackupSnapshot,
+  getAutoBackupList,
+  getEmergencyBackupList,
+} from '../services/storageService';
 import { APP_VERSION } from '../utils/appVersion';
 import type {
   ABMSDatabase,
+  CashOpeningBalance,
   CompanySettings,
   MasterDataLists,
   OnlineOrder,
   OnlinePlatformId,
+  PaymentAccount,
   PlatformCredentialConfig,
   ReportId,
   ScreenId,
   SubCategoryItem,
   UserAccount,
 } from '../types/abms';
-import { hashPassword, maskSecret } from '../utils/authCrypto';
+import { hashPassword, maskSecret, verifyPassword } from '../utils/authCrypto';
 import { canDeleteCategory } from '../utils/calculations';
 import {
   ALL_REPORTS,
@@ -29,6 +35,8 @@ import {
   REPORT_TITLES,
 } from '../utils/seedData';
 import { useUI } from '../utils/i18n';
+import { AccountsOpeningPanel } from './AccountsOpeningPanel';
+import { EmergencyBackupResetCard } from './EmergencyBackupResetCard';
 import { PWAInstallButton } from './PWAInstallButton';
 import { LanguageToggle, ThemeToggle } from './ThemeLangControls';
 
@@ -49,6 +57,11 @@ interface SettingsScreenProps {
   onLogAudit: (action: string) => void;
   onRestoreBackup: (restored: ABMSDatabase) => void;
   onOpenAutoResolve?: () => void;
+  onSaveCashOpening: (opening: CashOpeningBalance) => void;
+  onSavePaymentAccount: (account: PaymentAccount) => void;
+  onDeletePaymentAccount: (accountId: string) => void;
+  onResetCompanyData: () => Promise<void> | void;
+  onEmergencyResetAll?: () => Promise<void>;
 }
 
 const PLATFORM_DEFS: {
@@ -71,7 +84,7 @@ const PLATFORM_DEFS: {
       '1) open.daraz.com kholo.',
       '2) Create Account, Daraz Seller email se.',
       '3) Profile complete karo.',
-      '4) App Console > Create App, naam ABMS.',
+      '4) App Console > Create App, naam Aqsa Inventory.',
       '5) Daraz approve karega, kuch din lag sakte hain.',
       '6) Approve ke baad App Key aur App Secret copy karo.',
       '7) Seller account se permission de kar Access Token lo.',
@@ -95,9 +108,9 @@ const PLATFORM_DEFS: {
       '3) Developer account approve hoga, takreeban 1 din.',
       '4) developer.ebay.com/my/keys kholo.',
       '5) Production kholo, Sandbox mat use karna, asal order Production se aata hai.',
-      '6) Create a keyset, title ABMS.',
+      '6) Create a keyset, title Aqsa Inventory.',
       '7) App ID, Dev ID, Cert ID yahan lagao.',
-      '8) eBay par User Tokens > Add eBay Redirect URL me ABMS website address lagao, RuName milega, wo bhi lagao.',
+      '8) eBay par User Tokens > Add eBay Redirect URL me Aqsa Inventory website address lagao, RuName milega, wo bhi lagao.',
       '9) Attach karo, eBay Agree mangega, Agree karte hi seller account jud jayega.',
       'Note: Cert ID kisi ko mat bhejo.',
     ],
@@ -113,7 +126,7 @@ const PLATFORM_DEFS: {
     manualSteps: [
       '1) Shopify login, store address note karo.',
       '2) Shopify Dev Dashboard kholo.',
-      '3) Apps > Create app, naam ABMS.',
+      '3) Apps > Create app, naam Aqsa Inventory.',
       '4) Scopes: read_orders, read_products, read_inventory.',
       '5) Release dabao.',
       '6) Install app apni shop par.',
@@ -145,7 +158,7 @@ const PLATFORM_DEFS: {
     manualSteps: [
       '1) Alibaba Seller Central login.',
       '2) Alibaba Open Platform par developer account.',
-      '3) Create App, naam ABMS, Order API permission mango.',
+      '3) Create App, naam Aqsa Inventory, Order API permission mango.',
       '4) Approval me kuch din lag sakte hain.',
       '5) App Key aur App Secret milega.',
       '6) Seller permission se Access Token lo.',
@@ -169,9 +182,111 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onLogAudit,
   onRestoreBackup,
   onOpenAutoResolve,
+  onSaveCashOpening,
+  onSavePaymentAccount,
+  onDeletePaymentAccount,
+  onResetCompanyData,
+  onEmergencyResetAll,
 }) => {
   const { language, theme, t: ui, setLanguage, toggleTheme } = useUI();
-  const [tab, setTab] = useState<'roles' | 'company' | 'master' | 'online' | 'backup' | 'audit'>('roles');
+  const [tab, setTab] = useState<'roles' | 'accounts' | 'company' | 'master' | 'online' | 'backup' | 'audit'>('roles');
+  const [showResetModal, setShowResetModal] = useState(false);
+  const [resetStep, setResetStep] = useState<1 | 2 | 3>(1);
+  const [resetKeyword, setResetKeyword] = useState('');
+  const [resetPassword, setResetPassword] = useState('');
+  const [resetError, setResetError] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+  const [emergencyMsg, setEmergencyMsg] = useState('');
+  const [emergencyRefreshKey, setEmergencyRefreshKey] = useState(0);
+
+  const handleTriggerEmergencyBackup = (reason = 'Manual Emergency Backup') => {
+    createEmergencyBackupSnapshot(db, reason);
+    const bytes = new TextEncoder().encode(JSON.stringify(db, null, 2));
+    const blob = new Blob([bytes], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    a.download = `AQSA_Emergency_Backup_${stamp}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    onLogAudit(`Downloaded Emergency Backup (${reason})`);
+    setEmergencyRefreshKey((k) => k + 1);
+    setEmergencyMsg(
+      language === 'ur'
+        ? 'ایمرجنسی بیک اپ محفوظ اور ڈاؤن لوڈ ہو گیا۔'
+        : 'Emergency Backup saved and downloaded safely.',
+    );
+  };
+
+  const openResetModal = () => {
+    setResetStep(1);
+    setResetKeyword('');
+    setResetPassword('');
+    setResetError('');
+    setResetBusy(false);
+    setShowResetModal(true);
+  };
+
+  const handleProceedResetStep2 = () => {
+    setResetError('');
+    if (resetKeyword.trim() !== 'RESET') {
+      setResetError(
+        language === 'ur'
+          ? 'جاری رکھنے کے لیے بالکل RESET لکھیں۔'
+          : 'Please type RESET exactly to continue.',
+      );
+      return;
+    }
+    setResetStep(3);
+  };
+
+  const handleConfirmFinalReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setResetError('');
+    if (currentUser.role !== 'Owner') return;
+
+    if (currentUser.passwordHash && currentUser.passwordSalt) {
+      const ok = await verifyPassword(
+        resetPassword,
+        currentUser.passwordHash,
+        currentUser.passwordSalt,
+      );
+      if (!ok) {
+        setResetError(
+          language === 'ur'
+            ? 'لاگ ان پاس ورڈ غلط ہے۔ دوبارہ کوشش کریں۔'
+            : 'Incorrect login password. Please try again.',
+        );
+        return;
+      }
+    } else if (resetPassword.trim().toLowerCase() !== currentUser.email.toLowerCase()) {
+      setResetError(
+        language === 'ur'
+          ? 'تصدیق کے لیے اپنا Owner ای میل درج کریں۔'
+          : 'Please enter your Owner email to confirm.',
+      );
+      return;
+    }
+
+    setResetBusy(true);
+    try {
+      handleTriggerEmergencyBackup('Pre-Reset Auto Emergency Backup');
+      await onResetCompanyData();
+      setShowResetModal(false);
+      setResetPassword('');
+      setResetKeyword('');
+      setEmergencyMsg(
+        language === 'ur'
+          ? 'کمپنی کا ڈیٹا ری سیٹ ہو گیا ہے۔ آپ کا لاگ ان اکاؤنٹ اور ایمرجنسی بیک اپ محفوظ ہیں۔'
+          : 'Company data has been reset. Your login account and Emergency Backup remain safe.',
+      );
+    } finally {
+      setResetBusy(false);
+    }
+  };
 
   // Staff state
   const [staffName, setStaffName] = useState('');
@@ -191,6 +306,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [compOwnerName, setCompOwnerName] = useState(db.settings.ownerName || DEFAULT_COMPANY_OWNER);
   const [compAddress, setCompAddress] = useState(db.settings.address || '');
   const [compPhone, setCompPhone] = useState(db.settings.phone || '');
+  const [compOwnerMobile, setCompOwnerMobile] = useState(db.settings.ownerMobile || '');
+  const [compPtcl, setCompPtcl] = useState(db.settings.ptclNumber || '');
+  const [compAssignedNo, setCompAssignedNo] = useState(db.settings.assignedPersonNumber || '');
   const [compEmail, setCompEmail] = useState(db.settings.email || '');
   const [compCity, setCompCity] = useState(db.settings.city || '');
   const [compNtnGst, setCompNtnGst] = useState(db.settings.ntnGst || '');
@@ -230,8 +348,49 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
   if (currentUser.role !== 'Owner') {
     return (
-      <div className="rounded-xl border border-red-500/40 bg-red-950/40 p-6 text-sm text-red-200">
-        Owner Only: Settings and Role Management are restricted to the Owner account.
+      <div className="space-y-5">
+        <div className="rounded-xl border border-[#243B61] bg-[#13233F] p-5 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-[#D4AF37]">
+              {language === 'ur' ? 'ترتیبات اور اکاؤنٹس (صرف دیکھیں)' : 'Settings & Accounts (View Only)'}
+            </h2>
+            <p className="text-xs text-slate-300 mt-0.5">
+              {language === 'ur'
+                ? 'اوپننگ بیلنس اور اکاؤنٹس صرف دیکھنے کے لیے ہیں، ترمیم صرف مالک کر سکتا ہے۔'
+                : 'Opening Balances and Accounts are view-only for Staff. Only Owner can edit settings.'}
+            </p>
+          </div>
+          {onOpenAutoResolve && (
+            <button
+              type="button"
+              onClick={onOpenAutoResolve}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#0A1628] px-3 py-1.5 text-xs font-semibold text-[#D4AF37]"
+            >
+              <Wrench className="w-3.5 h-3.5" />
+              {language === 'ur' ? 'مسئلہ خود ٹھیک کریں' : 'Auto Resolve'}
+            </button>
+          )}
+        </div>
+
+        <AccountsOpeningPanel
+          db={db}
+          currentUser={currentUser}
+          initialTab="opening"
+          onSaveCashOpening={onSaveCashOpening}
+          onSavePaymentAccount={onSavePaymentAccount}
+          onDeletePaymentAccount={onDeletePaymentAccount}
+        />
+
+        <EmergencyBackupResetCard
+          db={db}
+          currentUser={currentUser}
+          theme={theme}
+          language={language}
+          onEmergencyResetAll={async () => {
+            if (onEmergencyResetAll) await onEmergencyResetAll();
+          }}
+          onLogAudit={onLogAudit}
+        />
       </div>
     );
   }
@@ -310,6 +469,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       ownerName: compOwnerName.trim() || DEFAULT_COMPANY_OWNER,
       address: compAddress.trim(),
       phone: compPhone.trim(),
+      ownerMobile: compOwnerMobile.trim(),
+      ptclNumber: compPtcl.trim(),
+      assignedPersonNumber: compAssignedNo.trim(),
       email: compEmail.trim(),
       city: compCity.trim(),
       ntnGst: compNtnGst.trim(),
@@ -515,7 +677,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `ABMS_Backup_${new Date().toISOString().slice(0, 10)}.json`;
+    const safeCompany = (db.settings.companyName || 'Company').replace(/[^a-zA-Z0-9]+/g, '_');
+    a.download = `${safeCompany}_Backup_${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -580,18 +743,20 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           language === 'ur'
             ? ([
                 { id: 'roles', label: 'عہدے اور رسائی' },
+                { id: 'accounts', label: 'اوپننگ بیلنس / اکاؤنٹس' },
                 { id: 'company', label: ui.companyProfile },
                 { id: 'master', label: 'ماسٹر ڈیٹا' },
                 { id: 'online', label: 'آن لائن پلیٹ فارمز' },
-                { id: 'backup', label: 'بیک اپ اور بحالی' },
+                { id: 'backup', label: 'بیک اپ اور ری سیٹ' },
                 { id: 'audit', label: 'آڈٹ لاگ اور معلومات' },
               ] as const)
             : ([
                 { id: 'roles', label: 'Role Assign' },
+                { id: 'accounts', label: 'Opening Balance & Accounts' },
                 { id: 'company', label: 'Company Profile' },
                 { id: 'master', label: 'Master Data' },
                 { id: 'online', label: 'Online Platforms' },
-                { id: 'backup', label: 'Backup & Restore' },
+                { id: 'backup', label: 'Backup & Data Reset' },
                 { id: 'audit', label: 'Audit Log & App Info' },
               ] as const)
         ).map((t) => (
@@ -607,6 +772,18 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           </button>
         ))}
       </div>
+
+      {/* 1b. Opening Balance & Accounts (Bank, Easypaisa, JazzCash) */}
+      {tab === 'accounts' && (
+        <AccountsOpeningPanel
+          db={db}
+          currentUser={currentUser}
+          initialTab="opening"
+          onSaveCashOpening={onSaveCashOpening}
+          onSavePaymentAccount={onSavePaymentAccount}
+          onDeletePaymentAccount={onDeletePaymentAccount}
+        />
+      )}
 
       {/* 1. Role Assign */}
       {tab === 'roles' && (
@@ -978,6 +1155,45 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 onChange={(e) => setCompNtnGst(e.target.value)}
                 placeholder="Optional"
                 className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+              />
+            </div>
+            <div>
+              <label htmlFor="comp-owner-mob" className="block text-xs text-slate-300 mb-1">
+                Owner Mobile (Carry Invoice Header)
+              </label>
+              <input
+                id="comp-owner-mob"
+                type="text"
+                value={compOwnerMobile}
+                onChange={(e) => setCompOwnerMobile(e.target.value)}
+                placeholder="03320001602"
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
+              />
+            </div>
+            <div>
+              <label htmlFor="comp-ptcl" className="block text-xs text-slate-300 mb-1">
+                PTCL Number (Carry Invoice Header)
+              </label>
+              <input
+                id="comp-ptcl"
+                type="text"
+                value={compPtcl}
+                onChange={(e) => setCompPtcl(e.target.value)}
+                placeholder="022-XXXXXXX"
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
+              />
+            </div>
+            <div>
+              <label htmlFor="comp-assigned-no" className="block text-xs text-slate-300 mb-1">
+                Assigned Person Number (Carry Invoice)
+              </label>
+              <input
+                id="comp-assigned-no"
+                type="text"
+                value={compAssignedNo}
+                onChange={(e) => setCompAssignedNo(e.target.value)}
+                placeholder="03115005554"
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
               />
             </div>
           </div>
@@ -1549,6 +1765,256 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               ))}
             </div>
           </div>
+
+          {/* Emergency Backup */}
+          <div className="rounded-xl border border-amber-500/50 bg-[#0A1628] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-[#D4AF37]">
+                  {language === 'ur' ? 'ایمرجنسی بیک اپ' : 'Emergency Backup'}
+                </h3>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  {language === 'ur'
+                    ? 'تمام ڈیٹا، اوپننگ بیلنس، بینک/ایزی پیسہ/جاز کیش اکاؤنٹس اور کیری انوائسز کا فوری بیک اپ ڈاؤن لوڈ اور محفوظ کریں۔'
+                    : 'Immediately save a snapshot and download a full JSON copy including Opening Balances, Bank/Easypaisa/JazzCash Accounts, and Carry Invoices.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleTriggerEmergencyBackup('Manual Emergency Backup')}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-2 text-xs font-bold text-[#0A1628] min-h-[40px] shrink-0"
+              >
+                <Download className="w-4 h-4" />
+                {language === 'ur' ? 'ایمرجنسی بیک اپ لیں' : 'Emergency Backup'}
+              </button>
+            </div>
+            {emergencyMsg && <p className="text-xs font-semibold text-emerald-300">{emergencyMsg}</p>}
+            {(() => {
+              void emergencyRefreshKey;
+              const emList = getEmergencyBackupList();
+              if (emList.length === 0) return null;
+              return (
+                <div className="space-y-1.5 max-h-40 overflow-y-auto pt-1">
+                  {emList.map((em) => (
+                    <div
+                      key={em.id}
+                      className="flex items-center justify-between gap-2 rounded border border-[#243B61] bg-[#13233F] px-3 py-1.5 text-[11px]"
+                    >
+                      <span className="font-mono-num text-slate-200 truncate">
+                        {em.date} · {em.reason}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onRestoreBackup(em.data);
+                          setBackupMsg(
+                            language === 'ur'
+                              ? `ایمرجنسی بیک اپ بحال ہو گیا (${em.date})۔`
+                              : `Restored Emergency Backup from ${em.date}.`,
+                          );
+                        }}
+                        className="rounded border border-[#D4AF37] px-2 py-0.5 text-[11px] font-semibold text-[#D4AF37] shrink-0"
+                      >
+                        {language === 'ur' ? 'بحال کریں' : 'Restore'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* Data Reset — Red Button with Multi-Step Guard */}
+          {currentUser.role === 'Owner' && (
+            <div className="rounded-xl border border-red-500/60 bg-red-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-red-300">
+                  {language === 'ur' ? 'ڈیٹا ری سیٹ' : 'Data Reset'}
+                </h3>
+                <p className="text-xs text-red-200/80 mt-0.5">
+                  {language === 'ur'
+                    ? 'صرف اس کمپنی کا ڈیٹا صاف کریں (کسٹمرز، وینڈرز، آئٹمز، اسٹاک، انٹریز، کیری انوائسز، اوپننگ بیلنس اور اکاؤنٹس)۔ دوسری کمپنیز کا ڈیٹا اور آپ کا لاگ ان اکاؤنٹ محفوظ رہے گا۔'
+                    : 'Clear ONLY this company’s business data (customers, vendors, items, stock, entries, Carry Invoices, opening balances, and accounts). Other companies and login accounts remain untouched.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={openResetModal}
+                className="inline-flex items-center gap-2 rounded-lg bg-red-600 hover:bg-red-700 px-5 py-2.5 text-xs font-bold text-white min-h-[42px] shrink-0"
+              >
+                <Trash2 className="w-4 h-4" />
+                {language === 'ur' ? 'ڈیٹا ری سیٹ' : 'Data Reset'}
+              </button>
+            </div>
+          )}
+
+          {/* Emergency Backup & Reset — BIG Separate Red Button (Email ZIP first, abort if failed!) */}
+          <EmergencyBackupResetCard
+            db={db}
+            currentUser={currentUser}
+            theme={theme}
+            language={language}
+            onEmergencyResetAll={async () => {
+              if (onEmergencyResetAll) {
+                await onEmergencyResetAll();
+              } else {
+                await onResetCompanyData();
+              }
+            }}
+            onLogAudit={onLogAudit}
+          />
+
+          {/* Data Reset Multi-Step Confirmation Modal */}
+          {showResetModal && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="fixed inset-0 z-[95] flex items-center justify-center bg-black/80 p-4"
+            >
+              <div className="w-full max-w-md rounded-2xl border border-red-500 bg-[#13233F] p-5 space-y-4 shadow-2xl">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-base font-bold text-red-300">
+                    {language === 'ur' ? 'ڈیٹا ری سیٹ' : 'Data Reset'} ({resetStep}/3)
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setShowResetModal(false)}
+                    className="p-1 text-slate-300 hover:text-white"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {resetStep === 1 && (
+                  <div className="space-y-3 text-xs text-slate-200">
+                    <p className="rounded-lg border border-red-500/40 bg-red-950/50 p-3 text-red-100 leading-relaxed">
+                      {language === 'ur'
+                        ? 'خبردار! اس سے اس کمپنی کے کسٹمرز، وینڈرز، آئٹمز، اسٹاک، سیلز، پرچیز، انٹریز، کیری انوائسز، اوپننگ بیلنس اور بینک/ایزی پیسہ/جاز کیش اکاؤنٹس حذف ہو جائیں گے۔ دوسری کمپنیز اور لاگ ان اکاؤنٹس محفوظ رہیں گے۔'
+                        : 'Warning! This removes all customers, vendors, items, stock, sales, purchases, entries, Carry Invoices, opening balances, and Bank/Easypaisa/JazzCash accounts for THIS company only. Other companies and login accounts stay completely safe.'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleTriggerEmergencyBackup('Pre-Reset Emergency Backup')}
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-[#D4AF37] bg-[#D4AF37]/15 px-4 py-2.5 text-xs font-bold text-[#D4AF37] min-h-[40px]"
+                    >
+                      <Download className="w-4 h-4" />
+                      {language === 'ur'
+                        ? 'پہلے ایمرجنسی بیک اپ ڈاؤن لوڈ کریں'
+                        : 'Download Emergency Backup First'}
+                    </button>
+                    <div className="flex justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowResetModal(false)}
+                        className="rounded-lg border border-[#243B61] px-4 py-2 text-xs font-semibold text-slate-200"
+                      >
+                        {language === 'ur' ? 'منسوخ کریں' : 'Cancel'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setResetStep(2)}
+                        className="rounded-lg bg-red-600 px-4 py-2 text-xs font-bold text-white"
+                      >
+                        {language === 'ur' ? 'آگے بڑھیں' : 'Continue'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {resetStep === 2 && (
+                  <div className="space-y-3 text-xs text-slate-200">
+                    <p>
+                      {language === 'ur'
+                        ? 'تصدیق کے لیے نیچے بڑے حروف میں RESET لکھیں:'
+                        : 'Type RESET in capital letters to confirm:'}
+                    </p>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={resetKeyword}
+                      onChange={(e) => {
+                        setResetKeyword(e.target.value);
+                        setResetError('');
+                      }}
+                      placeholder="RESET"
+                      className="w-full rounded-lg border border-red-500/60 bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
+                    />
+                    {resetError && <p className="text-xs font-semibold text-red-300">{resetError}</p>}
+                    <div className="flex justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setResetStep(1)}
+                        className="rounded-lg border border-[#243B61] px-4 py-2 text-xs font-semibold text-slate-200"
+                      >
+                        {language === 'ur' ? 'واپس' : 'Back'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleProceedResetStep2}
+                        className="rounded-lg bg-red-600 px-4 py-2 text-xs font-bold text-white"
+                      >
+                        {language === 'ur' ? 'آگے بڑھیں' : 'Continue'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {resetStep === 3 && (
+                  <form onSubmit={handleConfirmFinalReset} className="space-y-3 text-xs text-slate-200">
+                    <p>
+                      {currentUser.passwordHash && currentUser.passwordSalt
+                        ? language === 'ur'
+                          ? 'آخری تصدیق کے لیے اپنا لاگ ان پاس ورڈ دوبارہ درج کریں:'
+                          : 'Re-enter your login password for final confirmation:'
+                        : language === 'ur'
+                        ? 'آخری تصدیق کے لیے اپنا Owner ای میل درج کریں:'
+                        : 'Enter your Owner email for final confirmation:'}
+                    </p>
+                    <input
+                      type={currentUser.passwordHash && currentUser.passwordSalt ? 'password' : 'email'}
+                      dir="ltr"
+                      value={resetPassword}
+                      onChange={(e) => {
+                        setResetPassword(e.target.value);
+                        setResetError('');
+                      }}
+                      placeholder={
+                        currentUser.passwordHash && currentUser.passwordSalt
+                          ? 'Password'
+                          : currentUser.email
+                      }
+                      className="w-full rounded-lg border border-red-500/60 bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+                      required
+                    />
+                    {resetError && <p className="text-xs font-semibold text-red-300">{resetError}</p>}
+                    <div className="flex justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={resetBusy}
+                        onClick={() => setResetStep(2)}
+                        className="rounded-lg border border-[#243B61] px-4 py-2 text-xs font-semibold text-slate-200"
+                      >
+                        {language === 'ur' ? 'واپس' : 'Back'}
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={resetBusy}
+                        className="rounded-lg bg-red-600 hover:bg-red-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-60"
+                      >
+                        {resetBusy
+                          ? language === 'ur'
+                            ? 'ری سیٹ ہو رہا ہے...'
+                            : 'Resetting...'
+                          : language === 'ur'
+                          ? 'حتمی تصدیق اور ری سیٹ'
+                          : 'Final Confirm & Reset'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
