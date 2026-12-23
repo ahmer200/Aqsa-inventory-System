@@ -55,7 +55,10 @@ test('Aqsa_Inventory_Full_Software.xlsx generates all sheets in exact order with
   assert.equal(wb.Sheets['Sale']['A4'].v, 'NA-1215');
   assert.equal(wb.Sheets['Invoice_Print']['F3'].v, 'NA-1215');
   assert.match(wb.Sheets['Invoice_Print']['B6'].f || '', /VLOOKUP\(\$F\$3,Sale!\$A\$4:\$N\$503/);
-  assert.equal(wb.Sheets['Purchase']['P4'].f, 'IF(L4="",0,ROUND((L4+M4)*RMB_Rate,0))');
+  assert.equal(wb.Sheets['Purchase']['P2'].v, 'Audit Cost / Gram (PKR)');
+  assert.equal(wb.Sheets['Purchase']['P4']?.f, undefined);
+  assert.equal(wb.Sheets['Inventory']['P2'].v, 'Audit Cost / Gram (PKR)');
+  assert.equal(wb.Sheets['Inventory']['P4']?.f, undefined);
   assert.equal(wb.Sheets['Inventory']['O4'].f, 'IF(N4="",0,N4*K4)');
   assert.equal(wb.Sheets['Inventory']['O503'].f, 'IF(N503="",0,N503*K503)');
   assert.match(wb.Sheets['Shipments']['L4'].f || '', /"Paid"/);

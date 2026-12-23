@@ -157,7 +157,7 @@ export const SaleScreen: React.FC<SaleScreenProps> = ({
         ? item.salePricePkr
         : calculatePricedRate(item.salePricePkr, mode, customNumeric);
 
-    const costPkrAtSale = Math.round((item.centRmb + item.freight) * db.settings.rmbRate);
+    const costPkrAtSale = item.costPerGramPkr || 0;
     const amountPkr = Math.round(rawQty * finalRate);
 
     setCart((prev) => {

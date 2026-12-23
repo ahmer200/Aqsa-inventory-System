@@ -9,12 +9,14 @@ import {
 } from 'firebase/auth';
 import { AppShell } from './components/AppShell';
 import { AutoResolveModal } from './components/AutoResolveModal';
+import { BirthstoneZaichaScreen } from './components/BirthstoneZaichaScreen';
 import { CarryInvoiceScreen } from './components/CarryInvoiceScreen';
 import { ChatScreen } from './components/ChatScreen';
 import { DailyClosingScreen } from './components/DailyClosingScreen';
 import { DashboardScreen } from './components/DashboardScreen';
 import { InventoryScreen } from './components/InventoryScreen';
 import { InvoiceModal } from './components/InvoiceModal';
+import { LedgerAssistantScreen } from './components/LedgerAssistantScreen';
 import { LoginScreen } from './components/LoginScreen';
 import { NewsRatesScreen } from './components/NewsRatesScreen';
 import { OnlineOrdersScreen } from './components/OnlineOrdersScreen';
@@ -48,6 +50,7 @@ import {
   saveLocalDatabase,
   syncCashOpeningToFirestore,
   syncConsignmentServiceToFirestore,
+  syncCostAuditToFirestore,
   syncDatabaseFromFirestore,
   syncItemAttributeToFirestore,
   syncPaymentAccountToFirestore,
@@ -59,6 +62,7 @@ import type {
   CashOpeningBalance,
   CashSaleEntry,
   ConsignmentService,
+  CostAuditRecord,
   CustomerReceivingEntry,
   FontSizeOption,
   InventoryItem,
@@ -921,6 +925,8 @@ function ABMSAppContent() {
       screen !== 'news_rates' &&
       screen !== 'rozana_entry' &&
       screen !== 'carry_invoice' &&
+      screen !== 'ledger_assistant' &&
+      screen !== 'birthstone_zaicha' &&
       screen !== 'sale_return' &&
       screen !== 'settings' &&
       currentUser.role !== 'Owner' &&
@@ -1363,6 +1369,17 @@ function ABMSAppContent() {
       `Carry Invoice updated: ${invoice.invoiceNo} (${invoice.customerName}, Rs ${invoice.amount})`,
     );
     syncRozanaEntryToFirestore({ ...invoice, kind: 'carry_invoice' }).catch(() => {});
+  };
+
+  const handleAddCostAuditRecord = (record: CostAuditRecord) => {
+    updateDatabase(
+      (prev) => ({
+        ...prev,
+        costAuditHistory: [record, ...(prev.costAuditHistory || [])],
+      }),
+      `Cost Audit saved: ${record.sku} (${record.itemName}) — Rs ${record.costPerGramPkr.toFixed(2)} / Gram`,
+    );
+    syncCostAuditToFirestore(record).catch(() => {});
   };
 
   const handleDeleteCarryInvoice = (id: string) => {
@@ -1811,7 +1828,7 @@ function ABMSAppContent() {
           <PurchaseScreen
             db={db}
             currentUser={currentUser}
-            onAddPurchase={(purchase, inventoryItem) =>
+            onAddPurchase={(purchase, inventoryItem, costAuditRecord) => {
               updateDatabase((prev) => {
                 const hasVendor = prev.parties.some(
                   (p) =>
@@ -1822,6 +1839,9 @@ function ABMSAppContent() {
                   ...prev,
                   purchases: [purchase, ...prev.purchases],
                   inventory: [inventoryItem, ...prev.inventory],
+                  costAuditHistory: costAuditRecord
+                    ? [costAuditRecord, ...(prev.costAuditHistory || [])]
+                    : prev.costAuditHistory || [],
                   parties:
                     hasVendor || !purchase.supplier.trim()
                       ? prev.parties
@@ -1837,8 +1857,11 @@ function ABMSAppContent() {
                           },
                         ],
                 };
-              }, `Purchase saved: ${purchase.sku} (${purchase.name}, Qty ${purchase.qty})`)
-            }
+              }, `Purchase saved: ${purchase.sku} (${purchase.name}, Qty ${purchase.qty})`);
+              if (costAuditRecord) {
+                syncCostAuditToFirestore(costAuditRecord).catch(() => {});
+              }
+            }}
             onOpenSticker={(item) => setStickerItem(item)}
             onAddMasterAttribute={handleAddMasterAttribute}
           />
@@ -1874,8 +1897,13 @@ function ABMSAppContent() {
             }
             onOpenSticker={(item) => setStickerItem(item)}
             onAddMasterAttribute={handleAddMasterAttribute}
+            onAddCostAuditRecord={handleAddCostAuditRecord}
           />
         )}
+
+        {activeScreen === 'ledger_assistant' && <LedgerAssistantScreen db={db} />}
+
+        {activeScreen === 'birthstone_zaicha' && <BirthstoneZaichaScreen />}
 
         {activeScreen === 'shipments' && (
           <ShipmentsScreen
@@ -1885,6 +1913,15 @@ function ABMSAppContent() {
               updateDatabase(
                 (prev) => ({ ...prev, shipments: [sh, ...prev.shipments] }),
                 `Added shipment: ${sh.mode} (${sh.detail})`,
+              )
+            }
+            onUpdateShipment={(updated) =>
+              updateDatabase(
+                (prev) => ({
+                  ...prev,
+                  shipments: prev.shipments.map((s) => (s.id === updated.id ? updated : s)),
+                }),
+                `Updated shipment: ${updated.mode} (${updated.detail})`,
               )
             }
             onUpdateShipmentPaid={(id, paid) =>
@@ -1918,6 +1955,7 @@ function ABMSAppContent() {
                 `Added ${entry.kind}: ${entry.detail} (Rs ${entry.amount})`,
               )
             }
+            onAddCostAuditRecord={handleAddCostAuditRecord}
           />
         )}
 

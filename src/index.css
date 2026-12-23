@@ -242,6 +242,12 @@ html[data-theme="light"] .keep-dark-surface {
   color: #F1F5F9;
 }
 
+/* Preserve crisp white text on solid royal-blue buttons/badges in Light Mode */
+html[data-theme="light"] .keep-white-text,
+html[data-theme="light"] .keep-white-text .text-white {
+  color: #FFFFFF;
+}
+
 .abms-font-small {
   font-size: 13px;
 }

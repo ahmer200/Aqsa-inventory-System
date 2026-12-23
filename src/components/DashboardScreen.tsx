@@ -23,7 +23,9 @@ import {
   Ship,
   ShoppingBag,
   ShoppingCart,
+  Sparkles,
   Square,
+  Star,
   Trash2,
   UserCheck,
   Users,
@@ -55,6 +57,8 @@ const SCREEN_CARDS: {
   id: ScreenId;
   icon: React.FC<{ className?: string }>;
 }[] = [
+  { id: 'ledger_assistant', icon: Sparkles },
+  { id: 'birthstone_zaicha', icon: Star },
   { id: 'rozana_entry', icon: Wallet },
   { id: 'carry_invoice', icon: FileText },
   { id: 'sale', icon: ShoppingCart },
@@ -104,6 +108,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     if (sc.id === 'news_rates') return true;
     if (sc.id === 'rozana_entry') return true;
     if (sc.id === 'carry_invoice') return true;
+    if (sc.id === 'ledger_assistant') return true;
+    if (sc.id === 'birthstone_zaicha') return true;
     if (sc.id === 'sale_return') return canUserViewSaleReturn(currentUser);
     if (isOwner) return true;
     return currentUser.allowedScreens.includes(sc.id);

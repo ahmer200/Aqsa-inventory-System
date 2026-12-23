@@ -1056,6 +1056,8 @@ export function translateScreenLabel(id: ScreenId, lang: LanguageOption): string
     case 'news_rates': return t.navNewsRates;
     case 'online': return t.navOnlineOrders;
     case 'settings': return t.settings;
+    case 'ledger_assistant': return lang === 'ur' ? 'لیجر اسسٹنٹ' : 'Ledger Assistant';
+    case 'birthstone_zaicha': return lang === 'ur' ? 'برتھ اسٹون اور زائچہ' : 'Birthstone & Zaicha';
   }
 }
 

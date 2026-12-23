@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Plus, QrCode } from 'lucide-react';
 import type {
   ABMSDatabase,
+  CostAuditRecord,
   FreightMode,
   InventoryItem,
   PaymentMethod,
@@ -9,20 +10,28 @@ import type {
   UserAccount,
 } from '../types/abms';
 import {
-  calcCostPkr,
+  COST_AUDIT_MULTIPLIER,
+  calcCostPerGramPkr,
+  calcLotTotalCostAuditPkr,
+  formatAuditPKR,
   formatCategoryWithSub,
+  formatCostPerGram,
   formatPKR,
   generateNextSku,
   getSubCategoriesForCategory,
 } from '../utils/calculations';
-import { formatDateDDMMYYYY } from '../utils/dateUtils';
+import { formatDateDDMMYYYY, formatPKTDateTime } from '../utils/dateUtils';
 import { useUI } from '../utils/i18n';
 import { SearchableAttributeDropdown } from './SearchableAttributeDropdown';
 
 interface PurchaseScreenProps {
   db: ABMSDatabase;
   currentUser: UserAccount;
-  onAddPurchase: (purchase: PurchaseRecord, inventoryItem: InventoryItem) => void;
+  onAddPurchase: (
+    purchase: PurchaseRecord,
+    inventoryItem: InventoryItem,
+    costAuditRecord?: CostAuditRecord,
+  ) => void;
   onOpenSticker: (item: InventoryItem) => void;
   onAddMasterAttribute: (field: 'sizes' | 'colours' | 'shapes', value: string) => void;
 }
@@ -47,7 +56,9 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
   const [unit, setUnit] = useState(db.masterData.units[0] || 'KG');
   const [batch, setBatch] = useState('');
   const [centRmb, setCentRmb] = useState('0');
+  const [pieces, setPieces] = useState('');
   const [freight, setFreight] = useState('0');
+  const [totalWeightGrams, setTotalWeightGrams] = useState('');
   const [freightMode, setFreightMode] = useState<FreightMode>('By Sea');
   const [rmbRate, setRmbRate] = useState(String(db.settings.rmbRate));
   const [qty, setQty] = useState('1');
@@ -110,11 +121,29 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
   }, [db.purchases, historyCatFilter, historySubFilter]);
 
   const centNum = Math.max(0, Number(centRmb) || 0);
+  const piecesNum = Math.max(0, Number(pieces) || 0);
   const freightNum = Math.max(0, Number(freight) || 0);
+  const weightGramsNum = Math.max(0, Number(totalWeightGrams) || 0);
   const rateNum = Math.max(0.01, Number(rmbRate) || db.settings.rmbRate);
   const qtyNum = Math.max(0, Number(qty) || 0);
-  const costPkr = calcCostPkr(centNum, freightNum, rateNum);
-  const totalCostPkr = Math.round(costPkr * qtyNum);
+  const hasGramAudit = weightGramsNum > 0 && rateNum > 0;
+  const costPerGramPkr = hasGramAudit
+    ? calcCostPerGramPkr({
+        cent: centNum,
+        pieces: piecesNum,
+        freightTotal: freightNum,
+        currencyRate: rateNum,
+        totalWeightGrams: weightGramsNum,
+      })
+    : 0;
+  const totalLotCostAuditPkr = hasGramAudit
+    ? calcLotTotalCostAuditPkr({
+        cent: centNum,
+        pieces: piecesNum,
+        freightTotal: freightNum,
+        currencyRate: rateNum,
+      })
+    : 0;
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -145,8 +174,10 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
     const salePriceNum = Math.max(0, Number(salePricePkr) || 0);
     const paidNum = Math.max(0, Number(paidAmount) || 0);
 
+    const nowMs = Date.now();
+    const itemId = `inv_${nowMs}`;
     const newItem: InventoryItem = {
-      id: `inv_${Date.now()}`,
+      id: itemId,
       sku,
       name: computedName,
       category,
@@ -165,10 +196,18 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
       supplier,
       remarks: remarks.trim(),
       updatedAt: today,
+      ...(hasGramAudit
+        ? {
+            pieces: piecesNum,
+            totalWeightGrams: weightGramsNum,
+            costPerGramPkr,
+            costAuditMultiplier: COST_AUDIT_MULTIPLIER,
+          }
+        : {}),
     };
 
     const newPurchase: PurchaseRecord = {
-      id: `pur_${Date.now()}`,
+      id: `pur_${nowMs}`,
       date: today,
       sku,
       name: computedName,
@@ -185,19 +224,54 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
       freightMode,
       rmbRate: rateNum,
       qty: qtyNum,
-      costPkr,
-      totalCostPkr,
+      costPkr: costPerGramPkr,
+      totalCostPkr: Math.round(totalLotCostAuditPkr),
       salePricePkr: salePriceNum,
       supplier,
       paymentMethod,
       paidAmount: paidNum,
       remarks: remarks.trim(),
+      ...(hasGramAudit
+        ? {
+            pieces: piecesNum,
+            totalWeightGrams: weightGramsNum,
+            costPerGramPkr,
+            costAuditMultiplier: COST_AUDIT_MULTIPLIER,
+          }
+        : {}),
     };
 
-    onAddPurchase(newPurchase, newItem);
+    const costAuditRecord: CostAuditRecord | undefined = hasGramAudit
+      ? {
+          id: `caud_${nowMs}`,
+          date: today,
+          createdAt: formatPKTDateTime(),
+          createdAtMs: nowMs,
+          itemId,
+          sku,
+          itemName: computedName,
+          batch: batch.trim(),
+          supplier,
+          cent: centNum,
+          pieces: piecesNum,
+          freightTotal: freightNum,
+          currencyRate: rateNum,
+          totalWeightGrams: weightGramsNum,
+          multiplier: COST_AUDIT_MULTIPLIER,
+          costPerGramPkr,
+          totalLotCostPkr: totalLotCostAuditPkr,
+          recordedBy: currentUser.name,
+          recordedByEmail: currentUser.email,
+          note: remarks.trim() || 'Recorded at purchase time (Audit only)',
+        }
+      : undefined;
+
+    onAddPurchase(newPurchase, newItem, costAuditRecord);
     setLastCreatedItem(newItem);
     setName('');
     setBatch('');
+    setPieces('');
+    setTotalWeightGrams('');
     setRemarks('');
     setOwnerOverrideDup(false);
   };
@@ -356,7 +430,9 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs text-slate-300 mb-1">Cent (RMB)</label>
+            <label className="block text-xs text-slate-300 mb-1">
+              {isUr ? 'سینٹ (Cent)' : 'Cent (per piece)'}
+            </label>
             <input
               type="number"
               step="any"
@@ -368,13 +444,45 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs text-slate-300 mb-1">Freight (RMB)</label>
+            <label className="block text-xs text-slate-300 mb-1">
+              {isUr ? 'تعداد پیس (پورا لاٹ)' : 'Pieces (Whole Lot)'}
+            </label>
+            <input
+              type="number"
+              step="any"
+              min="0"
+              value={pieces}
+              onChange={(e) => setPieces(e.target.value)}
+              placeholder="e.g. 100000"
+              className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs text-slate-300 mb-1">
+              {isUr ? 'کل کرایہ (پورے لاٹ کا)' : 'Total Freight (Whole Lot)'}
+            </label>
             <input
               type="number"
               step="any"
               min="0"
               value={freight}
               onChange={(e) => setFreight(e.target.value)}
+              className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs text-slate-300 mb-1">
+              {isUr ? 'کل وزن (گرام میں)' : 'Total Weight (Grams)'}
+            </label>
+            <input
+              type="number"
+              step="any"
+              min="0"
+              value={totalWeightGrams}
+              onChange={(e) => setTotalWeightGrams(e.target.value)}
+              placeholder="e.g. 500"
               className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
             />
           </div>
@@ -392,7 +500,9 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs text-slate-300 mb-1">RMB to PKR Rate</label>
+            <label className="block text-xs text-slate-300 mb-1">
+              {isUr ? 'کرنسی ریٹ (PKR)' : 'Currency Rate (PKR)'}
+            </label>
             <input
               type="number"
               step="any"
@@ -477,13 +587,29 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
           </div>
         </div>
 
-        <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-3 flex flex-wrap gap-6 text-xs font-mono-num">
-          <span>
-            Unit Cost PKR: <strong className="text-[#D4AF37]">{formatPKR(costPkr)}</strong>
-          </span>
-          <span>
-            Total Cost PKR: <strong className="text-white">{formatPKR(totalCostPkr)}</strong>
-          </span>
+        <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-3.5 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-mono-num">
+            <span>
+              {isUr ? 'آڈٹ لاگت / گرام (خودکار):' : 'Audit Cost / Gram (Auto Calculated):'}{' '}
+              <strong className="text-[#D4AF37]">
+                {hasGramAudit ? formatCostPerGram(costPerGramPkr) : '—'}
+              </strong>
+            </span>
+            <span>
+              {isUr ? 'کل لاٹ لاگت (آڈٹ):' : 'Total Lot Cost (Audit):'}{' '}
+              <strong className="text-white">
+                {hasGramAudit ? formatAuditPKR(totalLotCostAuditPkr) : '—'}
+              </strong>
+            </span>
+            <span className="rounded border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-2 py-0.5 text-[11px] font-semibold text-[#D4AF37]">
+              × {COST_AUDIT_MULTIPLIER.toFixed(2)} (1% Constant — Locked)
+            </span>
+          </div>
+          <p className="text-[11px] text-slate-400">
+            {isUr
+              ? 'صرف لاگت آڈٹ کے لیے (گرام میں) — فروخت کی قیمت یا انوائس ریٹ خودکار تبدیل نہیں ہوگا۔ فارمولا: ((سینٹ × پیس + کل کرایہ) × ریٹ / وزن گرام) × 1.01'
+              : 'Audit only (Grams) — does NOT set Selling Price or appear on Invoices. Formula: ((Cent × Pieces + Total Freight) × Rate / Total Weight in Grams) × 1.01'}
+          </p>
         </div>
 
         {isOwner && (
@@ -562,15 +688,14 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
                 <th className="py-2.5 px-3">Category / Sub-Category</th>
                 <th className="py-2.5 px-3">Supplier</th>
                 <th className="py-2.5 px-3 text-right">Qty</th>
-                <th className="py-2.5 px-3 text-right">Cost PKR</th>
-                <th className="py-2.5 px-3 text-right">Total Cost</th>
+                <th className="py-2.5 px-3 text-right">{isUr ? 'کل لاٹ لاگت' : 'Total Lot Cost'}</th>
                 <th className="py-2.5 px-3 text-right">Paid</th>
               </tr>
             </thead>
             <tbody>
               {filteredPurchases.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-6 text-center text-slate-400">
+                  <td colSpan={8} className="py-6 text-center text-slate-400">
                     No purchases match the selected filters.
                   </td>
                 </tr>
@@ -585,8 +710,9 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
                     </td>
                     <td className="py-2.5 px-3">{p.supplier}</td>
                     <td className="py-2.5 px-3 text-right font-mono-num">{p.qty} {p.unit}</td>
-                    <td className="py-2.5 px-3 text-right font-mono-num">{formatPKR(p.costPkr)}</td>
-                    <td className="py-2.5 px-3 text-right font-mono-num text-white">{formatPKR(p.totalCostPkr)}</td>
+                    <td className="py-2.5 px-3 text-right font-mono-num text-white">
+                      {p.costPerGramPkr ? formatPKR(p.totalCostPkr) : '—'}
+                    </td>
                     <td className="py-2.5 px-3 text-right font-mono-num">{formatPKR(p.paidAmount)}</td>
                   </tr>
                 ))

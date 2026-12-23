@@ -30,6 +30,8 @@ export const ALL_SCREENS: ScreenId[] = [
   'online',
   'news_rates',
   'rozana_entry',
+  'ledger_assistant',
+  'birthstone_zaicha',
 ];
 
 export const DEFAULT_EXPENSE_CATEGORIES: string[] = [

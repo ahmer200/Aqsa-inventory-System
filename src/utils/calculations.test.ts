@@ -6,8 +6,10 @@ import {
   applyRevertDispatchBlocked,
   applyStaffPermissionUpdate,
   applyUpdateInvoiceDeliveryDate,
+  COST_AUDIT_MULTIPLIER,
   buildInvoiceQrUrl,
-  calcCostPkr,
+  calcCostPerGramPkr,
+  calcLotTotalCostAuditPkr,
   calcRmbTotal,
   calculatePricedRate,
   canAddQuantityToCart,
@@ -20,14 +22,18 @@ import {
   computePartyBalance,
   computeReservedStockByItem,
   formatCategoryWithSub,
+  formatCostPerGram,
   generateNextInvoiceNo,
   generateNextReturnNo,
   generateNextSku,
   getAvailableStockForItem,
   getInvoiceReturnSummary,
+  getShipmentCode,
+  getShipmentEffectiveRate,
   getShipmentStatus,
   getSubCategoriesForCategory,
   resolveCarryInvoiceCustomer,
+  resolveCarryInvoiceShipment,
   resolveCheckoutShippingAddress,
   resolveInvoiceAddresses,
 } from './calculations';
@@ -52,9 +58,56 @@ test('seed invoice NA-1215 math and dashboard metrics match specification', () =
   assert.equal(metrics.onlinePendingCount, 0);
 });
 
-test('inventory RMB total and PKR cost formulas are accurate', () => {
+test('inventory RMB total and gram-based Cost Audit formula (constant 1.01) match specification', () => {
   assert.equal(calcRmbTotal(25, 240), 6000);
-  assert.equal(calcCostPkr(240, 15, 39.5), 10073);
+  assert.equal(COST_AUDIT_MULTIPLIER, 1.01);
+
+  // User verification example:
+  // Cent = 0.025, Pieces = 100,000, Freight = 50 (whole lot), Rate = 45, Total Weight = 500 Gram
+  // ((0.025 * 100,000 + 50) * 45 / 500) * 1.01 = 231.795 -> 231.80 PKR / Gram
+  const costPerGram = calcCostPerGramPkr({
+    cent: 0.025,
+    pieces: 100000,
+    freightTotal: 50,
+    currencyRate: 45,
+    totalWeightGrams: 500,
+  });
+  assert.equal(costPerGram, 231.8);
+  assert.equal(formatCostPerGram(costPerGram), 'Rs 231.80 / Gram');
+
+  // Total Lot Cost (Audit): (0.025 * 100,000 + 50) * 45 * 1.01 = 115,897.50
+  assert.equal(
+    calcLotTotalCostAuditPkr({
+      cent: 0.025,
+      pieces: 100000,
+      freightTotal: 50,
+      currencyRate: 45,
+    }),
+    115897.5,
+  );
+
+  // Zero-safety guards
+  assert.equal(
+    calcCostPerGramPkr({
+      cent: 0.025,
+      pieces: 100000,
+      freightTotal: 50,
+      currencyRate: 45,
+      totalWeightGrams: 0,
+    }),
+    0,
+  );
+  assert.equal(
+    calcCostPerGramPkr({
+      cent: 0.025,
+      pieces: 100000,
+      freightTotal: 50,
+      currencyRate: 0,
+      totalWeightGrams: 500,
+    }),
+    0,
+  );
+  assert.equal(formatCostPerGram(0), '—');
 });
 
 test('shipment status calculates Paid, Partial, and Unpaid automatically', () => {
@@ -554,6 +607,92 @@ test('resolveCarryInvoiceCustomer updates displayed customer name/phone dynamica
   const legacy = resolveCarryInvoiceCustomer({ ...inv, customerId: undefined }, parties);
   assert.equal(legacy.name, 'Haji Imran Old');
   assert.equal(legacy.phone, '03001110000');
+});
+
+test('resolveCarryInvoiceShipment links live Shipment fields, auto-updates on edit, and falls back to snapshot', () => {
+  const originalShipment = {
+    id: 'ship_abc123',
+    date: '19.12.2026',
+    mode: 'By Sea' as const,
+    box: 17,
+    weight: 500,
+    days: 35,
+    detail: 'Az 2 box 100kg, FJ 8 Ball 50kg, IM 7 Box 350kg',
+    supplier: 'Shenzhen Cargo',
+    rate: 0,
+    amount: 250000,
+    paid: 100000,
+  };
+
+  assert.equal(getShipmentEffectiveRate(originalShipment), 500);
+  assert.equal(getShipmentEffectiveRate({ ...originalShipment, rate: 480 }), 480);
+
+  const inv = {
+    id: 'ci_ship_1',
+    invoiceNo: 'CI-2001',
+    shipmentNumber: getShipmentCode(originalShipment),
+    linkedShipmentId: originalShipment.id,
+    shipmentSupplier: 'Shenzhen Cargo',
+    shipmentDate: '19.12.2026',
+    shipmentDays: 35,
+    shipmentDetail: 'Az 2 box 100kg, FJ 8 Ball 50kg, IM 7 Box 350kg',
+    shipmentRate: 0,
+    shipmentAmount: 250000,
+    shipmentPaid: 100000,
+    date: '20.12.2026',
+    customerName: 'Ahmed Traders',
+    boxCount: 17,
+    via: 'By Sea' as const,
+    totalWeightKg: 500,
+    ratePerKg: 500,
+    amount: 250000,
+    createdAt: '20.12.2026 10:00 PKT',
+    createdAtMs: 1766224800000,
+    createdBy: 'Ahmer Iqbal',
+    createdByEmail: 'ahmer.iqbal.khan@gmail.com',
+  };
+
+  // Editing Shipment Detail, Supplier, Days, Rate, Amount, Paid reflects live immediately
+  const editedShipment = {
+    ...originalShipment,
+    supplier: 'Guangzhou Express',
+    days: 28,
+    detail: 'Az 2 box 100kg, FJ 8 Ball 50kg, IM 7 Box 350kg, NK 1 Box 25kg',
+    rate: 520,
+    amount: 273000,
+    paid: 150000,
+    weight: 525,
+    box: 18,
+  };
+  const liveResolved = resolveCarryInvoiceShipment(inv, [editedShipment]);
+  assert.ok(liveResolved);
+  assert.equal(liveResolved.linked, true);
+  assert.equal(liveResolved.supplier, 'Guangzhou Express');
+  assert.equal(liveResolved.days, 28);
+  assert.equal(liveResolved.box, 18);
+  assert.equal(liveResolved.weight, 525);
+  assert.equal(liveResolved.detail, 'Az 2 box 100kg, FJ 8 Ball 50kg, IM 7 Box 350kg, NK 1 Box 25kg');
+  assert.equal(liveResolved.rate, 520);
+  assert.equal(liveResolved.amount, 273000);
+  assert.equal(liveResolved.paid, 150000);
+
+  // If Shipment is later deleted, snapshot fields remain intact
+  const fallback = resolveCarryInvoiceShipment(inv, []);
+  assert.ok(fallback);
+  assert.equal(fallback.linked, false);
+  assert.equal(fallback.supplier, 'Shenzhen Cargo');
+  assert.equal(fallback.detail, 'Az 2 box 100kg, FJ 8 Ball 50kg, IM 7 Box 350kg');
+  assert.equal(fallback.amount, 250000);
+  assert.equal(fallback.paid, 100000);
+
+  // Legacy unlinked Carry Invoice with matching shipmentNumber code resolves live
+  const codeMatched = resolveCarryInvoiceShipment(
+    { ...inv, linkedShipmentId: undefined, shipmentDetail: undefined },
+    [editedShipment],
+  );
+  assert.ok(codeMatched);
+  assert.equal(codeMatched.linked, true);
+  assert.equal(codeMatched.detail, editedShipment.detail);
 });
 
 

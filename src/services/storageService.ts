@@ -16,6 +16,7 @@ import type {
   CashOpeningBalance,
   CashSaleEntry,
   ConsignmentService,
+  CostAuditRecord,
   CustomerReceivingEntry,
   LedgerEntry,
   PaymentAccount,
@@ -112,6 +113,7 @@ export function loadLocalDatabase(): ABMSDatabase {
           }
         : { amount: 0, date: formatDateDDMMYYYY() },
       paymentAccounts: Array.isArray(parsed.paymentAccounts) ? parsed.paymentAccounts : [],
+      costAuditHistory: Array.isArray(parsed.costAuditHistory) ? parsed.costAuditHistory : [],
       consignmentServices: getConsignmentServices(parsed.consignmentServices),
       users: (parsed.users && parsed.users.length > 0 ? parsed.users : seed.users).map((u) => ({
         ...u,
@@ -377,6 +379,11 @@ export async function syncDatabaseFromFirestore(): Promise<ABMSDatabase | null> 
         ledgerEntries.filter((e) => e.kind === 'payment_account').length > 0
           ? (ledgerEntries.filter((e) => e.kind === 'payment_account') as unknown as PaymentAccount[])
           : local.paymentAccounts || [],
+      costAuditHistory:
+        ledgerEntries.filter((e) => e.kind === 'inventory_cost_audit').length > 0
+          ? (ledgerEntries.filter((e) => e.kind === 'inventory_cost_audit') as unknown as CostAuditRecord[])
+              .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+          : local.costAuditHistory || [],
       consignmentServices: getConsignmentServices([
         ...(local.consignmentServices || []),
         ...(ledgerEntries.filter((e) => e.kind === 'consignment_service') as unknown as ConsignmentService[]),
@@ -561,6 +568,24 @@ export async function syncItemAttributeToFirestore(
         value: clean,
         ownerUid: auth.currentUser.uid,
         updatedAt: new Date().toISOString(),
+      },
+      { merge: true },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
+export async function syncCostAuditToFirestore(record: CostAuditRecord): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
+  const colPath = `workspaces/${WORKSPACE_ID}/ledgerEntries/${record.id}`;
+  try {
+    await setDoc(
+      doc(db, 'workspaces', WORKSPACE_ID, 'ledgerEntries', record.id),
+      {
+        ...record,
+        kind: 'inventory_cost_audit',
+        ownerUid: auth.currentUser.uid,
       },
       { merge: true },
     );

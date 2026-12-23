@@ -1,20 +1,29 @@
 import React, { useMemo, useState } from 'react';
-import { Download, Edit3, QrCode, Search, Trash2, X } from 'lucide-react';
+import { Download, Edit3, Lock, Plus, QrCode, Search, Trash2, X } from 'lucide-react';
 import {
   downloadSampleInventoryExcel,
   exportInventoryExcel,
 } from '../services/excelExportService';
-import type { ABMSDatabase, FreightMode, InventoryItem, UserAccount } from '../types/abms';
+import type {
+  ABMSDatabase,
+  CostAuditRecord,
+  FreightMode,
+  InventoryItem,
+  UserAccount,
+} from '../types/abms';
 import { isAuthorizedExcelUser } from '../utils/appVersion';
 import {
-  calcCostPkr,
+  COST_AUDIT_MULTIPLIER,
+  calcCostPerGramPkr,
+  calcLotTotalCostAuditPkr,
   calcRmbTotal,
   computeReservedStockByItem,
+  formatAuditPKR,
   formatCategoryWithSub,
-  formatPKR,
+  formatCostPerGram,
   getSubCategoriesForCategory,
 } from '../utils/calculations';
-import { formatDateDDMMYYYY } from '../utils/dateUtils';
+import { formatDateDDMMYYYY, formatPKTDateTime } from '../utils/dateUtils';
 import { useUI } from '../utils/i18n';
 import { SearchableAttributeDropdown } from './SearchableAttributeDropdown';
 
@@ -26,6 +35,7 @@ interface InventoryScreenProps {
   onDeleteItem: (itemId: string) => void;
   onOpenSticker: (item: InventoryItem) => void;
   onAddMasterAttribute: (field: 'sizes' | 'colours' | 'shapes', value: string) => void;
+  onAddCostAuditRecord?: (record: CostAuditRecord) => void;
 }
 
 export const InventoryScreen: React.FC<InventoryScreenProps> = ({
@@ -36,15 +46,155 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   onDeleteItem,
   onOpenSticker,
   onAddMasterAttribute,
+  onAddCostAuditRecord,
 }) => {
   const { language } = useUI();
   const isUr = language === 'ur';
+  const [activeTab, setActiveTab] = useState<'inventory' | 'cost_audit'>('inventory');
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [subCategoryFilter, setSubCategoryFilter] = useState('All');
   const [rmbInput, setRmbInput] = useState(String(db.settings.rmbRate));
   const [excelError, setExcelError] = useState('');
   const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
+
+  // Cost Audit (Grams only, × 1.01 constant) state
+  const [auditSearch, setAuditSearch] = useState('');
+  const [auditItemId, setAuditItemId] = useState('');
+  const [auditSku, setAuditSku] = useState('');
+  const [auditItemName, setAuditItemName] = useState('');
+  const [auditBatch, setAuditBatch] = useState('');
+  const [auditSupplier, setAuditSupplier] = useState('');
+  const [auditCent, setAuditCent] = useState('');
+  const [auditPieces, setAuditPieces] = useState('');
+  const [auditFreightTotal, setAuditFreightTotal] = useState('');
+  const [auditRate, setAuditRate] = useState(String(db.settings.rmbRate));
+  const [auditWeightGrams, setAuditWeightGrams] = useState('');
+  const [auditNote, setAuditNote] = useState('');
+  const [auditError, setAuditError] = useState('');
+  const [auditSuccess, setAuditSuccess] = useState('');
+
+  const auditCentNum = Math.max(0, Number(auditCent) || 0);
+  const auditPiecesNum = Math.max(0, Number(auditPieces) || 0);
+  const auditFreightNum = Math.max(0, Number(auditFreightTotal) || 0);
+  const auditRateNum = Math.max(0, Number(auditRate) || 0);
+  const auditWeightNum = Math.max(0, Number(auditWeightGrams) || 0);
+  const auditReady = auditWeightNum > 0 && auditRateNum > 0;
+  const auditCostPerGram = auditReady
+    ? calcCostPerGramPkr({
+        cent: auditCentNum,
+        pieces: auditPiecesNum,
+        freightTotal: auditFreightNum,
+        currencyRate: auditRateNum,
+        totalWeightGrams: auditWeightNum,
+      })
+    : 0;
+  const auditLotTotal = auditReady
+    ? calcLotTotalCostAuditPkr({
+        cent: auditCentNum,
+        pieces: auditPiecesNum,
+        freightTotal: auditFreightNum,
+        currencyRate: auditRateNum,
+      })
+    : 0;
+
+  const filteredAuditHistory = useMemo(() => {
+    const q = auditSearch.trim().toLowerCase();
+    const list = db.costAuditHistory || [];
+    if (!q) return list;
+    return list.filter((rec) =>
+      [rec.sku, rec.itemName, rec.batch || '', rec.supplier || '', rec.note || '']
+        .join(' ')
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [db.costAuditHistory, auditSearch]);
+
+  const handleSelectAuditItem = (itemId: string) => {
+    setAuditItemId(itemId);
+    setAuditError('');
+    setAuditSuccess('');
+    const matched = db.inventory.find((it) => it.id === itemId);
+    if (!matched) return;
+    setAuditSku(matched.sku);
+    setAuditItemName(matched.name);
+    setAuditBatch(matched.batch || '');
+    setAuditSupplier(matched.supplier || '');
+    setAuditCent(String(matched.centRmb || 0));
+    if (matched.pieces) setAuditPieces(String(matched.pieces));
+    setAuditFreightTotal(String(matched.freight || 0));
+    if (matched.totalWeightGrams) setAuditWeightGrams(String(matched.totalWeightGrams));
+  };
+
+  const handleSaveCostAudit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuditError('');
+    setAuditSuccess('');
+    const cleanName = auditItemName.trim();
+    if (!cleanName) {
+      setAuditError(
+        isUr ? 'براہ کرم آئٹم منتخب کریں یا نام درج کریں۔' : 'Please select an item or enter an item name.',
+      );
+      return;
+    }
+    if (auditWeightNum <= 0) {
+      setAuditError(
+        isUr ? 'کل وزن (گرام میں) صفر سے زیادہ ہونا چاہیے۔' : 'Total Weight (in Grams) must be greater than 0.',
+      );
+      return;
+    }
+    if (auditRateNum <= 0) {
+      setAuditError(
+        isUr ? 'کرنسی ریٹ صفر سے زیادہ ہونا چاہیے۔' : 'Currency Rate must be greater than 0.',
+      );
+      return;
+    }
+    const costPerGramPkr = calcCostPerGramPkr({
+      cent: auditCentNum,
+      pieces: auditPiecesNum,
+      freightTotal: auditFreightNum,
+      currencyRate: auditRateNum,
+      totalWeightGrams: auditWeightNum,
+    });
+    const totalLotCostPkr = calcLotTotalCostAuditPkr({
+      cent: auditCentNum,
+      pieces: auditPiecesNum,
+      freightTotal: auditFreightNum,
+      currencyRate: auditRateNum,
+    });
+    const nowMs = Date.now();
+    const record: CostAuditRecord = {
+      id: `caud_${nowMs}`,
+      date: formatDateDDMMYYYY(),
+      createdAt: formatPKTDateTime(),
+      createdAtMs: nowMs,
+      itemId: auditItemId || undefined,
+      sku: auditSku.trim() || 'AUDIT',
+      itemName: cleanName,
+      batch: auditBatch.trim() || undefined,
+      supplier: auditSupplier.trim() || undefined,
+      cent: auditCentNum,
+      pieces: auditPiecesNum,
+      freightTotal: auditFreightNum,
+      currencyRate: auditRateNum,
+      totalWeightGrams: auditWeightNum,
+      multiplier: COST_AUDIT_MULTIPLIER,
+      costPerGramPkr,
+      totalLotCostPkr,
+      recordedBy: currentUser.name,
+      recordedByEmail: currentUser.email,
+      note: auditNote.trim() || undefined,
+    };
+    if (onAddCostAuditRecord) {
+      onAddCostAuditRecord(record);
+    }
+    setAuditSuccess(
+      isUr
+        ? `آڈٹ محفوظ ہو گیا: ${formatCostPerGram(costPerGramPkr)} (پرانا ریکارڈ محفوظ ہے، فروخت قیمت تبدیل نہیں ہوئی)`
+        : `Cost Audit saved: ${formatCostPerGram(costPerGramPkr)} (previous history kept, selling price unchanged).`,
+    );
+    setAuditNote('');
+  };
 
   const canEdit = currentUser.role === 'Owner' || currentUser.permissions.canEdit;
   const canDelete = currentUser.role === 'Owner' || currentUser.permissions.canDelete;
@@ -149,12 +299,360 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
   return (
     <div className="space-y-5">
+      {/* Inventory / Cost Audit Tabs */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#243B61] bg-[#13233F] p-2.5">
+        <button
+          type="button"
+          onClick={() => setActiveTab('inventory')}
+          className={`rounded-lg px-4 py-2 text-xs sm:text-sm font-bold min-h-[40px] transition-colors ${
+            activeTab === 'inventory'
+              ? 'bg-[#D4AF37] text-[#0A1628]'
+              : 'border border-[#243B61] bg-[#0A1628] text-slate-300 hover:border-[#D4AF37]'
+          }`}
+        >
+          {isUr ? `انوینٹری (${db.inventory.length})` : `Inventory (${db.inventory.length})`}
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('cost_audit')}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs sm:text-sm font-bold min-h-[40px] transition-colors ${
+            activeTab === 'cost_audit'
+              ? 'bg-[#D4AF37] text-[#0A1628]'
+              : 'border border-[#D4AF37]/40 bg-[#0A1628] text-[#D4AF37] hover:border-[#D4AF37]'
+          }`}
+        >
+          <Lock className="w-3.5 h-3.5" />
+          {isUr
+            ? `لاگت آڈٹ (${(db.costAuditHistory || []).length})`
+            : `Cost Audit (${(db.costAuditHistory || []).length})`}
+        </button>
+      </div>
+
+      {activeTab === 'cost_audit' ? (
+        <div className="space-y-5">
+          <form
+            onSubmit={handleSaveCostAudit}
+            className="rounded-xl border border-[#D4AF37]/50 bg-[#13233F] p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-[#D4AF37]">
+                  {isUr ? 'انوینٹری لاگت آڈٹ (صرف گرام میں)' : 'Cost Audit (Grams Only — Audit Only)'}
+                </h2>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  {isUr
+                    ? 'خریداری کے وقت کی اصل لاگت کا ریکارڈ۔ پرانی اور نئی دونوں ہسٹری محفوظ رہتی ہے۔ انوائس یا فروخت قیمت پر اثر نہیں۔'
+                    : 'Tracks actual purchase Cost / Gram at purchase time. Keeps full history (old + new). Never shown on Invoices or Sales.'}
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#D4AF37]/15 px-3 py-1.5 text-xs font-bold text-[#D4AF37]">
+                <Lock className="w-3.5 h-3.5" />
+                × {COST_AUDIT_MULTIPLIER.toFixed(2)} (1% Constant)
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-xs text-slate-300 mb-1">
+                  {isUr ? 'موجودہ آئٹم منتخب کریں (اختیاری)' : 'Select Existing Item (Optional)'}
+                </label>
+                <select
+                  value={auditItemId}
+                  onChange={(e) => handleSelectAuditItem(e.target.value)}
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+                >
+                  <option value="">
+                    {isUr ? '-- نیا یا دستی آئٹم / لاٹ --' : '-- Manual Item / Lot Entry --'}
+                  </option>
+                  {db.inventory.map((it) => (
+                    <option key={it.id} value={it.id}>
+                      {it.sku} — {it.name} {it.batch ? `(${it.batch})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">SKU</label>
+                <input
+                  type="text"
+                  value={auditSku}
+                  onChange={(e) => setAuditSku(e.target.value)}
+                  placeholder="e.g. ABMS-001"
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">
+                  {isUr ? 'آئٹم کا نام *' : 'Item Name *'}
+                </label>
+                <input
+                  type="text"
+                  value={auditItemName}
+                  onChange={(e) => setAuditItemName(e.target.value)}
+                  placeholder="e.g. 2.00 mm CZ White"
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">
+                  {isUr ? 'لاٹ / بیچ نمبر' : 'Lot / Batch Number'}
+                </label>
+                <input
+                  type="text"
+                  value={auditBatch}
+                  onChange={(e) => setAuditBatch(e.target.value)}
+                  placeholder="e.g. Lot-2026-A"
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">
+                  {isUr ? 'سپلائر' : 'Supplier'}
+                </label>
+                <input
+                  type="text"
+                  value={auditSupplier}
+                  onChange={(e) => setAuditSupplier(e.target.value)}
+                  placeholder="Supplier name"
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">
+                  {isUr ? 'سینٹ (فی پیس) *' : 'Cent (per piece) *'}
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={auditCent}
+                  onChange={(e) => setAuditCent(e.target.value)}
+                  placeholder="0.025"
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">
+                  {isUr ? 'پیس (پورے لاٹ کے) *' : 'Pieces (total in lot) *'}
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={auditPieces}
+                  onChange={(e) => setAuditPieces(e.target.value)}
+                  placeholder="100000"
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">
+                  {isUr ? 'کل کرایہ (پورے لاٹ کا) *' : 'Total Freight (Whole Lot) *'}
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={auditFreightTotal}
+                  onChange={(e) => setAuditFreightTotal(e.target.value)}
+                  placeholder="50"
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">
+                  {isUr ? 'کرنسی ریٹ *' : 'Currency Rate *'}
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0.01"
+                  value={auditRate}
+                  onChange={(e) => setAuditRate(e.target.value)}
+                  placeholder="45"
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">
+                  {isUr ? 'کل وزن (گرام میں) *' : 'Total Weight (Grams) *'}
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0.001"
+                  value={auditWeightGrams}
+                  onChange={(e) => setAuditWeightGrams(e.target.value)}
+                  placeholder="500"
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">
+                  {isUr ? '1% ضرب (ثابت / بند)' : '1% Multiplier (Constant)'}
+                </label>
+                <input
+                  type="text"
+                  value={`× ${COST_AUDIT_MULTIPLIER.toFixed(2)}`}
+                  readOnly
+                  disabled
+                  className="w-full rounded-lg border border-[#D4AF37]/40 bg-[#0A1628]/70 px-3 py-2 text-sm font-mono-num font-bold text-[#D4AF37] min-h-[42px] cursor-not-allowed"
+                />
+              </div>
+
+              <div className="sm:col-span-2 lg:col-span-3">
+                <label className="block text-xs text-slate-300 mb-1">
+                  {isUr ? 'نوٹ (اختیاری)' : 'Note (Optional)'}
+                </label>
+                <input
+                  type="text"
+                  value={auditNote}
+                  onChange={(e) => setAuditNote(e.target.value)}
+                  placeholder={isUr ? 'خریداری یا لاٹ کی تفصیل...' : 'Lot purchase note...'}
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+                />
+              </div>
+
+              <div className="flex items-end">
+                <button
+                  type="submit"
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#D4AF37] px-4 py-2.5 text-xs font-bold text-[#0A1628] hover:bg-[#c5a02e] min-h-[42px]"
+                >
+                  <Plus className="w-4 h-4" />
+                  {isUr ? 'آڈٹ محفوظ کریں' : 'Save Cost Audit'}
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-mono-num">
+                <span>
+                  {isUr ? 'آڈٹ لاگت / گرام (خودکار):' : 'Audit Cost / Gram (Auto Calculated):'}{' '}
+                  <strong className="text-base text-[#D4AF37]">
+                    {auditReady ? formatCostPerGram(auditCostPerGram) : '—'}
+                  </strong>
+                </span>
+                <span>
+                  {isUr ? 'کل لاٹ لاگت:' : 'Total Lot Cost:'}{' '}
+                  <strong className="text-white">{auditReady ? formatAuditPKR(auditLotTotal) : '—'}</strong>
+                </span>
+              </div>
+              <span className="text-[11px] text-slate-400 font-mono-num">
+                ((Cent × Pieces + Freight) × Rate / Weight g) × 1.01
+              </span>
+            </div>
+
+            {auditError && (
+              <p role="alert" className="text-xs text-red-300 bg-red-950/60 border border-red-500/40 rounded-lg px-3 py-2">
+                {auditError}
+              </p>
+            )}
+            {auditSuccess && (
+              <p className="text-xs text-emerald-300 bg-emerald-950/50 border border-emerald-500/40 rounded-lg px-3 py-2">
+                {auditSuccess}
+              </p>
+            )}
+          </form>
+
+          <div className="rounded-xl border border-[#243B61] bg-[#13233F] p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <h3 className="text-base font-bold text-white">
+                {isUr
+                  ? `لاگت آڈٹ ہسٹری (${filteredAuditHistory.length})`
+                  : `Cost Audit History (${filteredAuditHistory.length})`}
+              </h3>
+              <div className="relative w-full sm:w-64">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={auditSearch}
+                  onChange={(e) => setAuditSearch(e.target.value)}
+                  placeholder={isUr ? 'SKU، آئٹم، لاٹ تلاش کریں...' : 'Search SKU, Item, Lot...'}
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] pl-9 pr-3 py-2 text-xs text-white min-h-[38px]"
+                />
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left border-collapse min-w-[980px]">
+                <thead>
+                  <tr className="border-b border-[#243B61] bg-[#0A1628] text-[#D4AF37]">
+                    <th className="py-2.5 px-3">{isUr ? 'تاریخ' : 'Date'}</th>
+                    <th className="py-2.5 px-3">SKU</th>
+                    <th className="py-2.5 px-3">{isUr ? 'آئٹم' : 'Item'}</th>
+                    <th className="py-2.5 px-3">{isUr ? 'لاٹ / بیچ' : 'Lot / Batch'}</th>
+                    <th className="py-2.5 px-3 text-right">{isUr ? 'سینٹ' : 'Cent'}</th>
+                    <th className="py-2.5 px-3 text-right">{isUr ? 'پیس' : 'Pieces'}</th>
+                    <th className="py-2.5 px-3 text-right">{isUr ? 'کل کرایہ' : 'Total Freight'}</th>
+                    <th className="py-2.5 px-3 text-right">{isUr ? 'ریٹ' : 'Rate'}</th>
+                    <th className="py-2.5 px-3 text-right">{isUr ? 'وزن (گرام)' : 'Weight (g)'}</th>
+                    <th className="py-2.5 px-3 text-center">× 1.01</th>
+                    <th className="py-2.5 px-3 text-right">{isUr ? 'لاگت / گرام' : 'Cost / Gram'}</th>
+                    <th className="py-2.5 px-3 text-right">{isUr ? 'کل لاٹ لاگت' : 'Total Lot Cost'}</th>
+                    <th className="py-2.5 px-3">{isUr ? 'ریکارڈ کنندہ' : 'Recorded By'}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredAuditHistory.length === 0 ? (
+                    <tr>
+                      <td colSpan={13} className="py-6 text-center text-slate-400">
+                        {isUr ? 'کوئی ڈیٹا نہیں' : 'No Data'}
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredAuditHistory.map((rec) => (
+                      <tr key={rec.id} className="border-b border-[#243B61]/70">
+                        <td className="py-2.5 px-3 font-mono-num">{rec.date}</td>
+                        <td className="py-2.5 px-3 font-mono-num font-bold text-[#D4AF37]">{rec.sku}</td>
+                        <td className="py-2.5 px-3 text-white font-medium">{rec.itemName}</td>
+                        <td className="py-2.5 px-3 font-mono-num">{rec.batch || '—'}</td>
+                        <td className="py-2.5 px-3 text-right font-mono-num">{rec.cent}</td>
+                        <td className="py-2.5 px-3 text-right font-mono-num">{rec.pieces.toLocaleString('en-PK')}</td>
+                        <td className="py-2.5 px-3 text-right font-mono-num">{rec.freightTotal}</td>
+                        <td className="py-2.5 px-3 text-right font-mono-num">{rec.currencyRate}</td>
+                        <td className="py-2.5 px-3 text-right font-mono-num">{rec.totalWeightGrams}</td>
+                        <td className="py-2.5 px-3 text-center font-mono-num text-[#D4AF37]">× 1.01</td>
+                        <td className="py-2.5 px-3 text-right font-mono-num font-bold text-[#D4AF37]">
+                          {formatCostPerGram(rec.costPerGramPkr)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono-num text-white">
+                          {formatAuditPKR(rec.totalLotCostPkr)}
+                        </td>
+                        <td className="py-2.5 px-3">{rec.recordedBy}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
       <div className="rounded-xl border border-[#243B61] bg-[#13233F] p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold text-white">Inventory ({db.inventory.length} SKUs)</h2>
             <p className="text-xs text-slate-400">
-              Cost PKR = (Cent + Freight) × RMB Rate. Low stock highlighted at &le; {db.settings.lowStockLimit}.
+              {isUr
+                ? `آڈٹ لاگت / گرام صرف "لاگت آڈٹ" ٹیب اور رپورٹ میں محفوظ ہوتی ہے، انوائس یا فروخت پر نہیں۔ کم اسٹاک حد: ≤ ${db.settings.lowStockLimit}۔`
+                : `Audit Cost / Gram is shown only in the "Cost Audit" tab and Cost Audit Report — never on Invoices or Sales. Low stock highlighted at ≤ ${db.settings.lowStockLimit}.`}
             </p>
           </div>
 
@@ -270,8 +768,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               <th className="py-2.5 px-3 text-right">Available</th>
               <th className="py-2.5 px-3 text-right">Cent</th>
               <th className="py-2.5 px-3 text-right">RMB Total</th>
-              <th className="py-2.5 px-3">Freight</th>
-              <th className="py-2.5 px-3 text-right">Cost PKR</th>
+              <th className="py-2.5 px-3">{isUr ? 'کل کرایہ' : 'Total Freight'}</th>
               <th className="py-2.5 px-3">Batch</th>
               <th className="py-2.5 px-3">Actions</th>
             </tr>
@@ -279,7 +776,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={12} className="py-6 text-center text-slate-400">
+                <td colSpan={11} className="py-6 text-center text-slate-400">
                   No inventory records match your search or category filters.
                 </td>
               </tr>
@@ -289,7 +786,6 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 const available = Math.max(0, Number((item.inHand - reserved).toFixed(3)));
                 const isLow = item.inHand <= db.settings.lowStockLimit;
                 const rmbTotal = calcRmbTotal(item.inHand, item.centRmb);
-                const costPkr = calcCostPkr(item.centRmb, item.freight, db.settings.rmbRate);
                 return (
                   <tr key={item.id} className="border-b border-[#243B61]/70">
                     <td className="py-2.5 px-3 font-mono-num font-bold text-[#D4AF37]">
@@ -318,9 +814,6 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </td>
                     <td className="py-2.5 px-3">
                       Freight {item.freight} {item.freightMode}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono-num text-white font-semibold">
-                      {formatPKR(costPkr)}
                     </td>
                     <td className="py-2.5 px-3 font-mono-num">{item.batch || '—'}</td>
                     <td className="py-2.5 px-3">
@@ -370,6 +863,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           </tbody>
         </table>
       </div>
+        </>
+      )}
 
       {/* Edit Item / Product Modal */}
       {editingItem && (

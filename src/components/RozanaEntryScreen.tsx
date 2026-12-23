@@ -30,7 +30,6 @@ import type {
 import {
   buildUnifiedDailyEntries,
   calcCashSaleTotal,
-  calcCostPkr,
   canUserManageRozanaEntries,
   computeAajKaHisabTotals,
   computeAccountBalances,
@@ -248,11 +247,7 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
       setCsError(t.totalGreaterZeroError);
       return;
     }
-    const costPkrAtSale = calcCostPkr(
-      selectedItem.centRmb,
-      selectedItem.freight,
-      db.settings.rmbRate,
-    );
+    const costPkrAtSale = selectedItem.costPerGramPkr || 0;
     const entry: CashSaleEntry = {
       id: `cs_${Date.now()}`,
       date: csDate || today,

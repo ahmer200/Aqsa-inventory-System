@@ -22,6 +22,8 @@ import {
   Ship,
   ShoppingBag,
   ShoppingCart,
+  Sparkles,
+  Star,
   UserCheck,
   Users,
   Wallet,
@@ -65,6 +67,8 @@ const NAV_ITEMS: {
   icon: React.FC<{ className?: string }>;
 }[] = [
   { id: 'dashboard', icon: LayoutDashboard },
+  { id: 'ledger_assistant', icon: Sparkles },
+  { id: 'birthstone_zaicha', icon: Star },
   { id: 'rozana_entry', icon: Wallet },
   { id: 'carry_invoice', icon: FileText },
   { id: 'sale', icon: ShoppingCart },
@@ -170,6 +174,8 @@ export const AppShell: React.FC<AppShellProps> = ({
     if (item.id === 'news_rates') return true;
     if (item.id === 'rozana_entry') return true;
     if (item.id === 'carry_invoice') return true;
+    if (item.id === 'ledger_assistant') return true;
+    if (item.id === 'birthstone_zaicha') return true;
     if (item.id === 'sale_return') return canUserViewSaleReturn(currentUser);
     if (isOwner) return true;
     return currentUser.allowedScreens.includes(item.id);

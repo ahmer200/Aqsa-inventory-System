@@ -14,7 +14,9 @@ export type ScreenId =
   | 'online'
   | 'news_rates'
   | 'rozana_entry'
-  | 'carry_invoice';
+  | 'carry_invoice'
+  | 'ledger_assistant'
+  | 'birthstone_zaicha';
 
 export type RozanaTabId =
   | 'cash_sale'
@@ -109,6 +111,11 @@ export interface InventoryItem {
   supplier: string;
   remarks: string;
   updatedAt: string;
+  /** Gram-based Cost Audit fields ONLY (never auto-sets salePricePkr or invoice rate) */
+  pieces?: number;
+  totalWeightGrams?: number;
+  costPerGramPkr?: number;
+  costAuditMultiplier?: number;
 }
 
 export interface SaleLineItem {
@@ -206,6 +213,34 @@ export interface PurchaseRecord {
   paymentMethod: PaymentMethod;
   paidAmount: number;
   remarks: string;
+  /** Gram-based Cost Audit fields ONLY (never auto-sets salePricePkr or invoice rate) */
+  pieces?: number;
+  totalWeightGrams?: number;
+  costPerGramPkr?: number;
+  costAuditMultiplier?: number;
+}
+
+export interface CostAuditRecord {
+  id: string;
+  date: string; // DD.MM.YYYY
+  createdAt: string; // DD.MM.YYYY HH:MM PKT
+  createdAtMs: number;
+  itemId?: string;
+  sku: string;
+  itemName: string;
+  batch?: string;
+  supplier?: string;
+  cent: number;
+  pieces: number;
+  freightTotal: number; // ALWAYS total freight for the whole lot, NOT per gram
+  currencyRate: number;
+  totalWeightGrams: number; // ALWAYS in Grams
+  multiplier: number; // CONSTANT 1.01 (1%) — not editable
+  costPerGramPkr: number; // ((cent * pieces + freightTotal) * currencyRate / totalWeightGrams) * 1.01
+  totalLotCostPkr: number; // (cent * pieces + freightTotal) * currencyRate * 1.01
+  recordedBy: string;
+  recordedByEmail: string;
+  note?: string;
 }
 
 export interface ShipmentRecord {
@@ -337,6 +372,14 @@ export interface CarryInvoice {
   id: string;
   invoiceNo: string; // e.g. CI-1001
   shipmentNumber?: string; // e.g. SHP-2026-00147
+  linkedShipmentId?: string; // Live link to ShipmentRecord.id
+  shipmentSupplier?: string;
+  shipmentDate?: string;
+  shipmentDays?: number;
+  shipmentDetail?: string;
+  shipmentRate?: number;
+  shipmentAmount?: number;
+  shipmentPaid?: number;
   linkedInvoiceNo?: string; // Section 3 Invoice Number (matched & locked)
   invoiceMatchedLocked?: boolean;
   actualInvoiceNo?: string; // Section 4 Actual Goods Received Invoice Number
@@ -546,6 +589,7 @@ export interface ABMSDatabase {
   consignmentServices?: ConsignmentService[];
   cashOpening?: CashOpeningBalance;
   paymentAccounts?: PaymentAccount[];
+  costAuditHistory?: CostAuditRecord[];
   tasks: TaskItem[];
   chatMessages: ChatMessage[];
   auditLogs: AuditLog[];

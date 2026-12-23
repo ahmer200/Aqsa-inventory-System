@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Box,
@@ -35,13 +35,18 @@ import type {
   ConsignmentService,
   FreightMode,
   PartyRecord,
+  ShipmentRecord,
   UserAccount,
 } from '../types/abms';
 import {
   formatPKR,
   generateNextCarryInvoiceNo,
   generateNextCarryShipmentNo,
+  getShipmentCode,
+  getShipmentEffectiveRate,
   resolveCarryInvoiceCustomer,
+  resolveCarryInvoiceShipment,
+  type ResolvedCarryShipment,
 } from '../utils/calculations';
 import {
   formatDateDDMMYYYY,
@@ -148,6 +153,7 @@ interface PrintableCardProps {
   invoice: {
     invoiceNo: string;
     shipmentNumber: string;
+    linkedShipment?: ResolvedCarryShipment | null;
     linkedInvoiceNo: string;
     invoiceMatchedLocked: boolean;
     actualInvoiceNo: string;
@@ -173,6 +179,7 @@ interface PrintableCardProps {
   ptclNumber: string;
   assignedPersonNumber: string;
   companyEmail: string;
+  isUr?: boolean;
   isPrintMode?: boolean;
 }
 
@@ -185,6 +192,7 @@ const PrintableCarryInvoiceSheet: React.FC<PrintableCardProps> = ({
   ptclNumber,
   assignedPersonNumber,
   companyEmail,
+  isUr = false,
   isPrintMode = false,
 }) => {
   const isSea = invoice.via === 'By Sea';
@@ -271,13 +279,13 @@ const PrintableCarryInvoiceSheet: React.FC<PrintableCardProps> = ({
           </div>
 
           {/* Large Royal-Blue BY SEA / BY AIR badge matching reference image */}
-          <div className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-br from-[#0E56D9] to-[#083593] px-3.5 py-2.5 text-white shadow-md shrink-0">
+          <div className="keep-white-text inline-flex items-center gap-2 rounded-xl bg-gradient-to-br from-[#0E56D9] to-[#083593] px-3.5 py-2.5 text-white shadow-md shrink-0">
             {isSea ? (
               <Ship className="w-6 h-6 text-white shrink-0" />
             ) : (
               <Plane className="w-6 h-6 text-white shrink-0" />
             )}
-            <span className="text-xs font-extrabold leading-tight tracking-wider text-center whitespace-pre-line">
+            <span className="text-xs font-extrabold leading-tight tracking-wider text-center whitespace-pre-line text-white">
               {isSea ? 'BY\nSEA' : 'BY\nAIR'}
             </span>
           </div>
@@ -310,7 +318,7 @@ const PrintableCarryInvoiceSheet: React.FC<PrintableCardProps> = ({
                 </div>
               </div>
             </div>
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#6D5DF6] via-[#0B42B0] to-[#0EA5E9] text-[11px] font-extrabold text-white shadow-sm">
+            <div className="keep-white-text flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#6D5DF6] via-[#0B42B0] to-[#0EA5E9] text-[11px] font-extrabold text-white shadow-sm">
               {getInitials(invoice.customerName || 'CU')}
             </div>
           </div>
@@ -349,6 +357,75 @@ const PrintableCarryInvoiceSheet: React.FC<PrintableCardProps> = ({
           </div>
         </div>
 
+        {/* LINKED SHIPMENT DETAIL CARD (full wrapped Detail, Supplier, Days, Rate, Amount, Paid) */}
+        {invoice.linkedShipment && (
+          <div className="rounded-xl border border-[#C7D7F2] bg-[#F5F8FE] overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DCE4F2] bg-[#EAF1FD] px-3.5 py-2">
+              <div className="flex items-center gap-2">
+                <Truck className="w-4 h-4 text-[#0B42B0] shrink-0" />
+                <h3 className="text-xs font-extrabold text-[#0C1E45]">
+                  {isUr ? 'شپمنٹ کی تفصیل' : 'Shipment Detail'}
+                </h3>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] font-semibold text-[#334155]">
+                <span>
+                  {isUr ? 'سپلائر:' : 'Supplier:'}{' '}
+                  <strong className="text-[#0C1E45]">{invoice.linkedShipment.supplier || '—'}</strong>
+                </span>
+                <span className="font-mono-num">{invoice.linkedShipment.date || '—'}</span>
+              </div>
+            </div>
+            <div className="p-3 space-y-2.5">
+              <div className="rounded-lg border border-[#DCE4F2] bg-white px-3 py-2 text-xs">
+                <div className="text-[10px] font-semibold text-[#64748B] mb-0.5">
+                  {isUr ? 'تفصیل' : 'Detail'}
+                </div>
+                <div className="font-bold text-[#0C1E45] leading-relaxed whitespace-pre-wrap break-words">
+                  {invoice.linkedShipment.detail || '—'}
+                </div>
+              </div>
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-[10px]">
+                <div className="rounded-md border border-[#DCE4F2] bg-white px-2 py-1.5">
+                  <div className="text-[#64748B]">Box</div>
+                  <div className="font-mono-num font-extrabold text-[#0C1E45] text-xs">
+                    {invoice.linkedShipment.box}
+                  </div>
+                </div>
+                <div className="rounded-md border border-[#DCE4F2] bg-white px-2 py-1.5">
+                  <div className="text-[#64748B]">Weight</div>
+                  <div className="font-mono-num font-extrabold text-[#0C1E45] text-xs">
+                    {invoice.linkedShipment.weight} kg
+                  </div>
+                </div>
+                <div className="rounded-md border border-[#DCE4F2] bg-white px-2 py-1.5">
+                  <div className="text-[#64748B]">{isUr ? 'دن' : 'Days'}</div>
+                  <div className="font-mono-num font-extrabold text-[#0C1E45] text-xs">
+                    {invoice.linkedShipment.days}
+                  </div>
+                </div>
+                <div className="rounded-md border border-[#DCE4F2] bg-white px-2 py-1.5">
+                  <div className="text-[#64748B]">{isUr ? 'ریٹ' : 'Rate'}</div>
+                  <div className="font-mono-num font-extrabold text-[#0C1E45] text-xs">
+                    {formatRs(invoice.linkedShipment.rate)}
+                  </div>
+                </div>
+                <div className="rounded-md border border-[#DCE4F2] bg-white px-2 py-1.5">
+                  <div className="text-[#64748B]">Amount (PKR)</div>
+                  <div className="font-mono-num font-extrabold text-[#0C1E45] text-xs">
+                    {formatRs(invoice.linkedShipment.amount)}
+                  </div>
+                </div>
+                <div className="rounded-md border border-[#DCE4F2] bg-white px-2 py-1.5">
+                  <div className="text-[#64748B]">Paid (PKR)</div>
+                  <div className="font-mono-num font-extrabold text-[#15803D] text-xs">
+                    {formatRs(invoice.linkedShipment.paid)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* GOODS DETAIL CARD */}
         <div className="rounded-xl border border-[#DCE4F2] bg-[#FAFBFD] overflow-hidden">
           <div className="flex items-center gap-2 border-b border-[#DCE4F2] bg-[#F1F5FC] px-3.5 py-2.5">
@@ -369,11 +446,11 @@ const PrintableCarryInvoiceSheet: React.FC<PrintableCardProps> = ({
               <tbody>
                 {displayRows.map((row) => (
                   <tr key={row.id} className="border-b border-[#E7EEF8] last:border-b-0">
-                    <td className="px-3 py-2.5">
-                      <div className="flex items-center gap-2">
-                        <Box className="w-4 h-4 text-[#0B42B0] shrink-0" />
+                    <td className="px-3 py-2.5 max-w-[260px]">
+                      <div className="flex items-start gap-2">
+                        <Box className="w-4 h-4 text-[#0B42B0] shrink-0 mt-0.5" />
                         <div className="min-w-0">
-                          <div className="font-bold text-[#0C1E45] leading-snug">
+                          <div className="font-bold text-[#0C1E45] leading-snug whitespace-pre-wrap break-words">
                             {row.description || 'Box / Ball (Packets)'}
                           </div>
                           <div className="text-[10px] text-[#64748B]">
@@ -439,7 +516,7 @@ const PrintableCarryInvoiceSheet: React.FC<PrintableCardProps> = ({
           <div className="p-3.5 space-y-3">
             <div className="flex items-center gap-2.5">
               <span
-                className={`inline-flex h-7 min-w-[42px] items-center justify-center rounded-md px-2 text-[11px] font-extrabold ${getServiceBadgeColor(
+                className={`keep-white-text inline-flex h-7 min-w-[42px] items-center justify-center rounded-md px-2 text-[11px] font-extrabold ${getServiceBadgeColor(
                   invoice.consignmentServiceName,
                 )}`}
               >
@@ -555,10 +632,29 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
     [existingInvoices],
   );
 
+  // All Shipments sorted newest first (including old shipments)
+  const allShipmentsSorted = useMemo(() => {
+    return [...(db.shipments || [])].sort((a, b) => {
+      const da = parseDDMMYYYY(a.date)?.getTime() || 0;
+      const dbDate = parseDDMMYYYY(b.date)?.getTime() || 0;
+      if (dbDate !== da) return dbDate - da;
+      return b.id.localeCompare(a.id);
+    });
+  }, [db.shipments]);
+
   const availableShipments = useMemo(() => {
     const map = new Map<
       string,
-      { shipmentNo: string; mode: FreightMode; date: string; partyNames: string[]; boxCount: number; weight: number }
+      {
+        shipmentNo: string;
+        shipmentId?: string;
+        mode: FreightMode;
+        date: string;
+        partyNames: string[];
+        boxCount: number;
+        weight: number;
+        detail: string;
+      }
     >();
     map.set(autoShipmentNo, {
       shipmentNo: autoShipmentNo,
@@ -567,17 +663,20 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
       partyNames: [],
       boxCount: 0,
       weight: 0,
+      detail: '',
     });
-    for (const s of db.shipments || []) {
-      const code = `SHP-${s.id.slice(-5).toUpperCase()}`;
+    for (const s of allShipmentsSorted) {
+      const code = getShipmentCode(s);
       if (!map.has(code)) {
         map.set(code, {
           shipmentNo: code,
+          shipmentId: s.id,
           mode: s.mode || 'By Sea',
           date: s.date,
           partyNames: s.supplier ? [s.supplier] : [],
           boxCount: Number(s.box) || 0,
           weight: Number(s.weight) || 0,
+          detail: s.detail || '',
         });
       }
     }
@@ -590,21 +689,47 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
       } else {
         map.set(ci.shipmentNumber, {
           shipmentNo: ci.shipmentNumber,
+          shipmentId: ci.linkedShipmentId,
           mode: ci.via,
           date: ci.date,
           partyNames: liveCust ? [liveCust] : [],
           boxCount: ci.boxCount,
           weight: ci.totalWeightKg,
+          detail: ci.shipmentDetail || '',
         });
       }
     }
     return Array.from(map.values());
-  }, [autoShipmentNo, db.shipments, existingInvoices, db.parties, today]);
+  }, [autoShipmentNo, allShipmentsSorted, existingInvoices, db.parties, today]);
 
   // Form state
   const [editingId, setEditingId] = useState<string | null>(null);
   const [invoiceNo, setInvoiceNo] = useState(() => generateNextCarryInvoiceNo(existingInvoices));
   const [date, setDate] = useState(today);
+
+  // Live Shipment Link state (top "Select Shipment" dropdown)
+  const [linkedShipmentId, setLinkedShipmentId] = useState<string>('');
+  const [shipmentSearch, setShipmentSearch] = useState('');
+  const [shipmentDropdownOpen, setShipmentDropdownOpen] = useState(false);
+  const shipmentDropdownRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!shipmentDropdownOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (shipmentDropdownRef.current && !shipmentDropdownRef.current.contains(e.target as Node)) {
+        setShipmentDropdownOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShipmentDropdownOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [shipmentDropdownOpen]);
 
   // Section 1: Shipment Number + BY SEA / BY AIR
   const [shipmentNumber, setShipmentNumber] = useState(() =>
@@ -706,6 +831,52 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
     return customers.filter((c) => ids.has(c.id) || names.has(c.name.toLowerCase()));
   }, [existingInvoices, shipmentNumber, availableShipments, customers]);
 
+  // Live resolution of currently selected Shipment (auto-updates immediately when edited in Shipments screen!)
+  const editingTargetInvoice = useMemo(
+    () => (editingId ? existingInvoices.find((i) => i.id === editingId) || null : null),
+    [editingId, existingInvoices],
+  );
+
+  const selectedShipmentLive = useMemo<ShipmentRecord | null>(() => {
+    if (!linkedShipmentId) return null;
+    return (db.shipments || []).find((s) => s.id === linkedShipmentId) || null;
+  }, [db.shipments, linkedShipmentId]);
+
+  const activeResolvedShipment = useMemo<ResolvedCarryShipment | null>(() => {
+    if (selectedShipmentLive) {
+      return {
+        linked: true,
+        shipment: selectedShipmentLive,
+        shipmentId: selectedShipmentLive.id,
+        shipmentCode: getShipmentCode(selectedShipmentLive),
+        supplier: selectedShipmentLive.supplier || '',
+        date: selectedShipmentLive.date || '',
+        mode: selectedShipmentLive.mode || via,
+        box: Number(selectedShipmentLive.box) || 0,
+        weight: Number(selectedShipmentLive.weight) || 0,
+        days: Number(selectedShipmentLive.days) || 0,
+        detail: selectedShipmentLive.detail || '',
+        rate: Number(selectedShipmentLive.rate) || 0,
+        amount: Number(selectedShipmentLive.amount) || 0,
+        paid: Number(selectedShipmentLive.paid) || 0,
+      };
+    }
+    if (editingTargetInvoice) {
+      return resolveCarryInvoiceShipment(editingTargetInvoice, db.shipments || []);
+    }
+    return null;
+  }, [selectedShipmentLive, editingTargetInvoice, db.shipments, via]);
+
+  const filteredShipmentOptions = useMemo(() => {
+    const q = shipmentSearch.trim().toLowerCase();
+    if (!q) return allShipmentsSorted;
+    return allShipmentsSorted.filter((s) =>
+      `${s.supplier || ''} ${s.date || ''} ${s.detail || ''} ${s.mode || ''} ${getShipmentCode(s)}`
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [allShipmentsSorted, shipmentSearch]);
+
   const matchingCustomers = useMemo(() => {
     const q = customerSearch.trim().toLowerCase();
     if (!q) return customers.slice(0, 25);
@@ -714,15 +885,56 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
     );
   }, [customers, customerSearch]);
 
+  // Selecting a Shipment from the top dropdown auto-fills Supplier, Box, Weight, Days, full Detail, Rate, Amount, Paid
+  const handlePickShipmentRecord = (sh: ShipmentRecord) => {
+    const code = getShipmentCode(sh);
+    setLinkedShipmentId(sh.id);
+    setShipmentNumber(code);
+    setVia(sh.mode || 'By Sea');
+    setShipmentDropdownOpen(false);
+    setShipmentSearch('');
+    const effectiveRate = getShipmentEffectiveRate(sh);
+    const computedAmount =
+      sh.weight > 0 && effectiveRate > 0
+        ? calcItemAmount(sh.weight, effectiveRate)
+        : Math.max(0, Number(sh.amount) || 0);
+    setLineItems([
+      makeItem('shipment', {
+        description: sh.detail || 'Box / Ball (Packets)',
+        boxCount: Number(sh.box) || 0,
+        totalWeightKg: Number(sh.weight) || 0,
+        ratePerKg: effectiveRate,
+        amount: computedAmount,
+        invoiceNumber: linkedInvoiceNo,
+        locked: invoiceMatchedLocked,
+        received: true,
+      }),
+    ]);
+    setFormError('');
+  };
+
+  const handleClearSelectedShipment = () => {
+    setLinkedShipmentId('');
+    setShipmentNumber(autoShipmentNo);
+    setShipmentDropdownOpen(false);
+    setShipmentSearch('');
+  };
+
   const handleSelectShipment = (shpNo: string) => {
     setShipmentNumber(shpNo);
+    const matchedRecord = allShipmentsSorted.find((s) => getShipmentCode(s) === shpNo);
+    if (matchedRecord) {
+      handlePickShipmentRecord(matchedRecord);
+      return;
+    }
+    setLinkedShipmentId('');
     const meta = availableShipments.find((s) => s.shipmentNo === shpNo);
     if (meta && meta.shipmentNo !== autoShipmentNo) {
       setVia(meta.mode);
       if (meta.boxCount > 0 || meta.weight > 0) {
         setLineItems([
           makeItem('shipment', {
-            description: 'Box / Ball (Packets)',
+            description: meta.detail || 'Box / Ball (Packets)',
             boxCount: meta.boxCount || 1,
             totalWeightKg: meta.weight || 0,
             ratePerKg: 0,
@@ -747,6 +959,27 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
     );
     const shpMeta = availableShipments.find((s) => s.shipmentNo === shipmentNumber);
 
+    // Keep auto-filled Shipment values intact if a real Shipment is already linked!
+    if (selectedShipmentLive && !editingId) {
+      setLineItems((prev) => {
+        if (prev.length > 0 && (prev[0].totalWeightKg > 0 || prev[0].ratePerKg > 0 || prev[0].description === selectedShipmentLive.detail)) {
+          return prev;
+        }
+        const effectiveRate = getShipmentEffectiveRate(selectedShipmentLive);
+        return [
+          makeItem('shipment', {
+            description: selectedShipmentLive.detail || 'Box / Ball (Packets)',
+            boxCount: Number(selectedShipmentLive.box) || 0,
+            totalWeightKg: Number(selectedShipmentLive.weight) || 0,
+            ratePerKg: effectiveRate,
+            amount: calcItemAmount(Number(selectedShipmentLive.weight) || 0, effectiveRate),
+            invoiceNumber: linkedInvoiceNo,
+          }),
+        ];
+      });
+      return;
+    }
+
     if (matchingInv && matchingInv.lineItems && matchingInv.lineItems.length > 0 && !editingId) {
       setLineItems(
         matchingInv.lineItems.map((li) => ({
@@ -759,7 +992,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
     } else if (!editingId) {
       setLineItems([
         makeItem('shipment', {
-          description: 'Box / Ball (Packets)',
+          description: shpMeta?.detail || 'Box / Ball (Packets)',
           boxCount: shpMeta?.boxCount && shpMeta.boxCount > 0 ? shpMeta.boxCount : 1,
           totalWeightKg: shpMeta?.weight && shpMeta.weight > 0 ? shpMeta.weight : 0,
           ratePerKg: 0,
@@ -889,6 +1122,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
         if (!isDateInRange(inv.date, dateFrom || undefined, dateTo || undefined)) return false;
         if (q) {
           const live = resolveCarryInvoiceCustomer(inv, db.parties);
+          const liveShp = resolveCarryInvoiceShipment(inv, db.shipments || []);
           const hay = [
             inv.invoiceNo,
             inv.shipmentNumber || '',
@@ -897,6 +1131,8 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
             live.name,
             live.phone,
             inv.customerName,
+            liveShp?.supplier || '',
+            liveShp?.detail || '',
             inv.via,
             inv.consignmentServiceName || '',
             inv.trackingId || '',
@@ -914,7 +1150,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
         if (dbDate !== da) return dbDate - da;
         return (b.createdAtMs || 0) - (a.createdAtMs || 0);
       });
-  }, [existingInvoices, db.parties, searchQuery, dateFrom, dateTo]);
+  }, [existingInvoices, db.parties, db.shipments, searchQuery, dateFrom, dateTo]);
 
   const totalFilteredAmount = useMemo(
     () => filteredInvoices.reduce((s, inv) => s + (Number(inv.amount) || 0), 0),
@@ -930,6 +1166,9 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
     setEditingId(null);
     setInvoiceNo(generateNextCarryInvoiceNo(list));
     setDate(today);
+    setLinkedShipmentId('');
+    setShipmentSearch('');
+    setShipmentDropdownOpen(false);
     setShipmentNumber(generateNextCarryShipmentNo(list));
     setVia('By Sea');
     setSelectedCustomerId('');
@@ -991,10 +1230,23 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
       totals.totalWeight > 0 ? Math.round((totals.subTotal / totals.totalWeight) * 100) / 100 : 0;
 
     const existingTarget = editingId ? existingInvoices.find((i) => i.id === editingId) : null;
+    const liveDetailForSave = activeResolvedShipment?.detail || '';
     const saved: CarryInvoice = {
       id: editingId || `carry_inv_${Date.now()}`,
       invoiceNo: invoiceNo.trim() || generateNextCarryInvoiceNo(existingInvoices),
       shipmentNumber: shipmentNumber.trim() || autoShipmentNo,
+      ...(activeResolvedShipment
+        ? {
+            linkedShipmentId: activeResolvedShipment.shipmentId || existingTarget?.linkedShipmentId,
+            shipmentSupplier: activeResolvedShipment.supplier,
+            shipmentDate: activeResolvedShipment.date,
+            shipmentDays: activeResolvedShipment.days,
+            shipmentDetail: activeResolvedShipment.detail,
+            shipmentRate: activeResolvedShipment.rate,
+            shipmentAmount: activeResolvedShipment.amount,
+            shipmentPaid: activeResolvedShipment.paid,
+          }
+        : {}),
       linkedInvoiceNo: linkedInvoiceNo.trim(),
       invoiceMatchedLocked,
       actualInvoiceNo: actualInvoiceNo.trim(),
@@ -1010,7 +1262,14 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
       subTotal: totals.subTotal,
       cargoFreightCharges: totals.freight,
       amount: totals.grandTotal,
-      lineItems: lineItems.map((i) => ({ ...i, amount: calcItemAmount(i.totalWeightKg, i.ratePerKg) })),
+      lineItems: lineItems.map((i, idx) => ({
+        ...i,
+        description:
+          idx === 0 && i.source === 'shipment' && liveDetailForSave
+            ? liveDetailForSave
+            : i.description,
+        amount: calcItemAmount(i.totalWeightKg, i.ratePerKg),
+      })),
       actualGoodsReceived: actualGoods.map((i) => ({
         ...i,
         invoiceNumber: i.invoiceNumber || actualInvoiceNo.trim(),
@@ -1048,10 +1307,12 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
   const handleStartEdit = (inv: CarryInvoice) => {
     if (!isOwner) return;
     const live = resolveCarryInvoiceCustomer(inv, db.parties);
+    const liveShp = resolveCarryInvoiceShipment(inv, db.shipments || []);
     setEditingId(inv.id);
     setInvoiceNo(inv.invoiceNo);
     setDate(inv.date);
-    setShipmentNumber(inv.shipmentNumber || autoShipmentNo);
+    setLinkedShipmentId(liveShp?.shipmentId || inv.linkedShipmentId || '');
+    setShipmentNumber(inv.shipmentNumber || liveShp?.shipmentCode || autoShipmentNo);
     setVia(inv.via);
     setSelectedCustomerId(inv.customerId || live.party?.id || '');
     setCustomerName(live.name);
@@ -1060,7 +1321,13 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
     setInvoiceMatchedLocked(Boolean(inv.invoiceMatchedLocked));
     setDeliveredDate(inv.deliveredDate || inv.date);
     if (inv.lineItems && inv.lineItems.length > 0) {
-      setLineItems(inv.lineItems);
+      setLineItems(
+        inv.lineItems.map((li, idx) =>
+          idx === 0 && li.source === 'shipment' && liveShp?.detail
+            ? { ...li, description: liveShp.detail }
+            : li,
+        ),
+      );
     } else {
       setLineItems([
         makeItem('shipment', {
@@ -1092,11 +1359,15 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
 
   const buildWhatsAppText = (inv: CarryInvoice) => {
     const live = resolveCarryInvoiceCustomer(inv, db.parties);
+    const liveShp = resolveCarryInvoiceShipment(inv, db.shipments || []);
     return isUr
       ? [
           `*${companyName}* — کیری انوائس`,
           `انوائس نمبر: ${inv.invoiceNo}`,
           inv.shipmentNumber ? `شپمنٹ نمبر: ${inv.shipmentNumber}` : '',
+          liveShp?.supplier ? `سپلائر: ${liveShp.supplier}` : '',
+          liveShp?.detail ? `تفصیل: ${liveShp.detail}` : '',
+          liveShp && liveShp.days > 0 ? `دن: ${liveShp.days}` : '',
           `ذریعہ: ${viaLabel(inv.via)}`,
           `گاہک: ${live.name}${live.phone ? ` (${live.phone})` : ''}`,
           inv.linkedInvoiceNo ? `انوائس حوالہ: ${inv.linkedInvoiceNo}` : '',
@@ -1117,6 +1388,9 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
           `*${companyName}* — Carry Invoice`,
           `Invoice No: ${inv.invoiceNo}`,
           inv.shipmentNumber ? `Shipment No: ${inv.shipmentNumber}` : '',
+          liveShp?.supplier ? `Supplier: ${liveShp.supplier}` : '',
+          liveShp?.detail ? `Detail: ${liveShp.detail}` : '',
+          liveShp && liveShp.days > 0 ? `Days: ${liveShp.days}` : '',
           `Mode: ${inv.via}`,
           `Customer: ${live.name}${live.phone ? ` (${live.phone})` : ''}`,
           inv.linkedInvoiceNo ? `Ref Invoice No: ${inv.linkedInvoiceNo}` : '',
@@ -1135,11 +1409,17 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
           .join('\n');
   };
 
-  // Live preview object synchronized with the left-side Create Carry Invoice form
-  const livePreviewData = useMemo(
-    () => ({
+  // Live preview object synchronized with the left-side Create Carry Invoice form AND live Shipment edits
+  const livePreviewData = useMemo(() => {
+    const syncedRows = totals.allActive.map((row, idx) =>
+      idx === 0 && row.source === 'shipment' && activeResolvedShipment?.detail
+        ? { ...row, description: activeResolvedShipment.detail }
+        : row,
+    );
+    return {
       invoiceNo,
       shipmentNumber,
+      linkedShipment: activeResolvedShipment,
       linkedInvoiceNo,
       invoiceMatchedLocked,
       actualInvoiceNo,
@@ -1149,7 +1429,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
       customerPhone: selectedCustomerLive?.phone || customerPhone,
       customerCity: selectedCustomerLive?.city || '',
       via,
-      rows: totals.allActive,
+      rows: syncedRows,
       subTotal: totals.subTotal,
       cargoFreightCharges: totals.freight,
       totalAmount: totals.grandTotal,
@@ -1158,42 +1438,43 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
       trackingId,
       expectedDeliveryDate,
       note,
-    }),
-    [
-      invoiceNo,
-      shipmentNumber,
-      linkedInvoiceNo,
-      invoiceMatchedLocked,
-      actualInvoiceNo,
-      date,
-      deliveredDate,
-      selectedCustomerLive,
-      customerName,
-      customerPhone,
-      via,
-      totals,
-      activeService,
-      consignmentUan,
-      trackingId,
-      expectedDeliveryDate,
-      note,
-    ],
-  );
+    };
+  }, [
+    invoiceNo,
+    shipmentNumber,
+    activeResolvedShipment,
+    linkedInvoiceNo,
+    invoiceMatchedLocked,
+    actualInvoiceNo,
+    date,
+    deliveredDate,
+    selectedCustomerLive,
+    customerName,
+    customerPhone,
+    via,
+    totals,
+    activeService,
+    consignmentUan,
+    trackingId,
+    expectedDeliveryDate,
+    note,
+  ]);
 
-  // Full-modal print preview object from saved invoice
+  // Full-modal print preview object from saved invoice (ALWAYS resolves live Shipment edits!)
   const modalPreviewData = useMemo(() => {
     if (!previewInvoice) return null;
     const live = resolveCarryInvoiceCustomer(previewInvoice, db.parties);
+    const liveShp = resolveCarryInvoiceShipment(previewInvoice, db.shipments || []);
     const activeShip = (previewInvoice.lineItems || []).filter((i) => i.received);
     const activeAct = (previewInvoice.actualGoodsReceived || []).filter((i) => i.received);
     const activeMan = (previewInvoice.manualEntries || []).filter((i) => i.received);
     const combined = [...activeShip, ...activeAct, ...activeMan];
-    const rows =
+    const baseRows =
       combined.length > 0
         ? combined
         : [
             makeItem('shipment', {
-              description: 'Box / Ball (Packets)',
+              description: liveShp?.detail || 'Box / Ball (Packets)',
               boxCount: previewInvoice.boxCount,
               totalWeightKg: previewInvoice.totalWeightKg,
               ratePerKg: previewInvoice.ratePerKg,
@@ -1201,9 +1482,15 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
               invoiceNumber: previewInvoice.linkedInvoiceNo || previewInvoice.invoiceNo,
             }),
           ];
+    const rows = baseRows.map((row, idx) =>
+      idx === 0 && row.source === 'shipment' && liveShp?.detail
+        ? { ...row, description: liveShp.detail }
+        : row,
+    );
     return {
       invoiceNo: previewInvoice.invoiceNo,
-      shipmentNumber: previewInvoice.shipmentNumber || '',
+      shipmentNumber: previewInvoice.shipmentNumber || liveShp?.shipmentCode || '',
+      linkedShipment: liveShp,
       linkedInvoiceNo: previewInvoice.linkedInvoiceNo || '',
       invoiceMatchedLocked: Boolean(previewInvoice.invoiceMatchedLocked),
       actualInvoiceNo: previewInvoice.actualInvoiceNo || '',
@@ -1223,17 +1510,262 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
       expectedDeliveryDate: previewInvoice.expectedDeliveryDate || '',
       note: previewInvoice.note || '',
     };
-  }, [previewInvoice, db.parties]);
+  }, [previewInvoice, db.parties, db.shipments]);
 
   const cardShell =
     'rounded-2xl border border-[#DCE4F2] bg-white p-4 shadow-[0_4px_16px_-6px_rgba(12,30,69,0.08)] text-[#0C1E45]';
   const inputBox =
     'w-full rounded-xl border border-[#D4DFEF] bg-[#F3F6FB] px-3 py-2.5 text-sm font-semibold text-[#0C1E45] placeholder:text-[#94A3B8] focus:border-[#0B42B0] focus:outline-none focus:ring-2 focus:ring-[#0B42B0]/15 min-h-[42px]';
   const numBadge =
-    'flex h-7 w-6 shrink-0 items-center justify-center rounded-md bg-[#0B42B0] text-xs font-extrabold text-white shadow-sm';
+    'keep-white-text flex h-7 w-6 shrink-0 items-center justify-center rounded-md bg-[#0B42B0] text-xs font-extrabold text-white shadow-sm';
 
   return (
-    <div className="space-y-6 rounded-2xl bg-[#EEF3FA] p-3 sm:p-5 text-[#0C1E45]">
+    <div className="space-y-5 rounded-2xl bg-[#EEF3FA] p-3 sm:p-5 text-[#0C1E45]">
+      {/* VERY TOP OF CARRY INVOICE PAGE: "Select Shipment" searchable wrapping dropdown linked live to Shipments */}
+      <div
+        ref={shipmentDropdownRef}
+        className={`${cardShell} space-y-3 border-2 border-[#0B42B0]/30 bg-gradient-to-r from-white to-[#F5F9FF] print:hidden`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <span className="keep-white-text flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#0B42B0] text-white shadow-sm">
+              <Truck className="w-4 h-4 text-white" />
+            </span>
+            <div>
+              <label
+                htmlFor="carry-select-shipment-btn"
+                className="block text-sm sm:text-base font-extrabold text-[#0C1E45]"
+              >
+                {isUr ? 'شپمنٹ منتخب کریں' : 'Select Shipment'}
+              </label>
+              <p className="text-[11px] text-[#475569]">
+                {isUr
+                  ? 'سپلائر، تاریخ اور مکمل تفصیل کے ساتھ تمام شپمنٹس'
+                  : 'All shipments with Supplier, Date & full Detail — auto-fills Carry Invoice'}
+              </p>
+            </div>
+          </div>
+          {activeResolvedShipment && (
+            <button
+              type="button"
+              onClick={handleClearSelectedShipment}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#CBD8EC] bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#334155] hover:bg-[#F3F6FB]"
+            >
+              <X className="w-3.5 h-3.5" />
+              {isUr ? 'صاف کریں' : 'Clear'}
+            </button>
+          )}
+        </div>
+
+        {/* Custom Wrapping Dropdown Trigger */}
+        <div className="relative">
+          <button
+            id="carry-select-shipment-btn"
+            type="button"
+            aria-haspopup="listbox"
+            aria-expanded={shipmentDropdownOpen}
+            onClick={() => setShipmentDropdownOpen((o) => !o)}
+            className="w-full rounded-xl border-2 border-[#CBD8EC] bg-white px-3.5 py-3 text-start shadow-sm transition hover:border-[#0B42B0] focus:border-[#0B42B0] focus:outline-none focus:ring-2 focus:ring-[#0B42B0]/15 flex items-start justify-between gap-3"
+          >
+            {activeResolvedShipment ? (
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                  <span className="keep-white-text inline-flex items-center gap-1 rounded-md bg-[#0B42B0] px-2 py-0.5 text-[10px] font-extrabold text-white">
+                    {activeResolvedShipment.mode === 'By Sea' ? (
+                      <Ship className="w-3 h-3 text-white" />
+                    ) : (
+                      <Plane className="w-3 h-3 text-white" />
+                    )}
+                    {activeResolvedShipment.mode === 'By Sea' ? 'BY SEA' : 'BY AIR'}
+                  </span>
+                  <span className="font-extrabold text-[#0C1E45]">
+                    {isUr ? 'سپلائر:' : 'Supplier:'}{' '}
+                    {activeResolvedShipment.supplier || '—'}
+                  </span>
+                  <span className="font-mono-num text-[#475569] font-semibold">
+                    {activeResolvedShipment.date || '—'}
+                  </span>
+                  <span className="font-mono-num text-[#0B42B0] font-bold">
+                    {activeResolvedShipment.box} Box · {activeResolvedShipment.weight} kg ·{' '}
+                    {activeResolvedShipment.days} {isUr ? 'دن' : 'Days'}
+                  </span>
+                </div>
+                <div className="text-xs sm:text-sm font-bold text-[#0C1E45] leading-snug whitespace-pre-wrap break-words">
+                  <span className="text-[#475569] font-semibold me-1">
+                    {isUr ? 'تفصیل:' : 'Detail:'}
+                  </span>
+                  {activeResolvedShipment.detail || '—'}
+                </div>
+              </div>
+            ) : (
+              <span className="text-sm font-semibold text-[#64748B]">
+                {allShipmentsSorted.length > 0
+                  ? isUr
+                    ? `شپمنٹ منتخب کریں (${allShipmentsSorted.length} شپمنٹس دستیاب)`
+                    : `Select Shipment (${allShipmentsSorted.length} available — Supplier + Date + Detail)`
+                  : isUr
+                  ? 'ابھی کوئی شپمنٹ محفوظ نہیں ہے'
+                  : 'No shipments found yet'}
+              </span>
+            )}
+            <ChevronDown
+              className={`w-5 h-5 text-[#0B42B0] shrink-0 mt-0.5 transition-transform ${
+                shipmentDropdownOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {/* Dropdown Panel with Search + FULL WRAPPED Detail (NO truncate!) */}
+          {shipmentDropdownOpen && (
+            <div
+              role="listbox"
+              aria-label={isUr ? 'شپمنٹ منتخب کریں' : 'Select Shipment'}
+              className="mt-1.5 w-full rounded-xl border-2 border-[#0B42B0]/40 bg-white shadow-2xl overflow-hidden z-40"
+            >
+              <div className="p-2.5 border-b border-[#DCE4F2] bg-[#F5F9FF]">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-[#64748B] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={shipmentSearch}
+                    onChange={(e) => setShipmentSearch(e.target.value)}
+                    placeholder={
+                      isUr
+                        ? 'سپلائر، تاریخ یا تفصیل سے تلاش کریں...'
+                        : 'Search by supplier, date or detail...'
+                    }
+                    className="w-full rounded-lg border border-[#CBD8EC] bg-white ps-9 pe-3 py-2 text-xs font-medium text-[#0C1E45] focus:border-[#0B42B0] focus:outline-none"
+                    autoFocus
+                  />
+                </div>
+              </div>
+              <div className="max-h-72 overflow-y-auto divide-y divide-[#EDF2FA]">
+                {filteredShipmentOptions.length === 0 ? (
+                  <div className="p-4 text-center text-xs text-[#64748B]">
+                    {isUr ? 'کوئی شپمنٹ نہیں ملی' : 'No matching shipments found'}
+                  </div>
+                ) : (
+                  filteredShipmentOptions.map((sh) => {
+                    const isSelected = linkedShipmentId === sh.id;
+                    return (
+                      <button
+                        key={sh.id}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        onClick={() => handlePickShipmentRecord(sh)}
+                        className={`w-full text-start px-3.5 py-3 transition hover:bg-[#EDF3FC] flex items-start justify-between gap-3 ${
+                          isSelected ? 'bg-[#E6F0FF] ring-1 ring-inset ring-[#0B42B0]/30' : 'bg-white'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs">
+                            <span className="font-extrabold text-[#0C1E45]">
+                              {isUr ? 'سپلائر:' : 'Supplier:'} {sh.supplier || '—'}
+                            </span>
+                            <span className="font-mono-num text-[#475569] font-semibold">
+                              {sh.date}
+                            </span>
+                            <span className="rounded bg-[#F1F5FC] border border-[#DCE4F2] px-1.5 py-0.5 text-[10px] font-bold text-[#0B42B0]">
+                              {sh.mode}
+                            </span>
+                            <span className="font-mono-num text-[11px] text-[#334155]">
+                              {sh.box} Box · {sh.weight} kg · {sh.days} {isUr ? 'دن' : 'Days'}
+                            </span>
+                          </div>
+                          <div className="text-xs sm:text-[13px] font-bold text-[#0C1E45] leading-snug whitespace-pre-wrap break-words">
+                            <span className="text-[#475569] font-semibold me-1">
+                              {isUr ? 'تفصیل:' : 'Detail:'}
+                            </span>
+                            {sh.detail}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono-num text-[#475569]">
+                            <span>{isUr ? 'ریٹ:' : 'Rate:'} {formatRs(sh.rate)}</span>
+                            <span>Amount: <strong className="text-[#0C1E45]">{formatRs(sh.amount)}</strong></span>
+                            <span>Paid: <strong className="text-[#15803D]">{formatRs(sh.paid)}</strong></span>
+                          </div>
+                        </div>
+                        {isSelected && (
+                          <span className="keep-white-text flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#0B42B0] text-white mt-0.5">
+                            <Check className="w-3 h-3 text-white" />
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Auto-filled Linked Shipment Summary Card (full wrapped Detail, NEVER truncated) */}
+        {activeResolvedShipment && (
+          <div className="rounded-xl border border-[#B7CDEE] bg-[#F2F7FF] p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-1.5 font-extrabold text-[#0B42B0]">
+                <CheckCircle2 className="w-4 h-4 text-[#15803D]" />
+                <span>
+                  {isUr ? 'سپلائر:' : 'Supplier:'}{' '}
+                  <span className="text-[#0C1E45]">{activeResolvedShipment.supplier || '—'}</span>
+                </span>
+              </div>
+              <span className="font-mono-num text-[11px] font-bold text-[#475569]">
+                {activeResolvedShipment.shipmentCode} · {activeResolvedShipment.date}
+              </span>
+            </div>
+
+            <div className="rounded-lg border border-[#DCE4F2] bg-white px-3 py-2 text-xs">
+              <div className="text-[10px] font-bold uppercase tracking-wide text-[#64748B] mb-0.5">
+                {isUr ? 'تفصیل' : 'Detail'}
+              </div>
+              <div className="font-bold text-[#0C1E45] leading-relaxed whitespace-pre-wrap break-words">
+                {activeResolvedShipment.detail || '—'}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-[11px]">
+              <div className="rounded-lg border border-[#DCE4F2] bg-white px-2.5 py-1.5">
+                <div className="text-[10px] text-[#64748B]">Box</div>
+                <div className="font-mono-num font-extrabold text-[#0C1E45]">
+                  {activeResolvedShipment.box}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#DCE4F2] bg-white px-2.5 py-1.5">
+                <div className="text-[10px] text-[#64748B]">Weight (kg)</div>
+                <div className="font-mono-num font-extrabold text-[#0C1E45]">
+                  {activeResolvedShipment.weight} kg
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#DCE4F2] bg-white px-2.5 py-1.5">
+                <div className="text-[10px] text-[#64748B]">{isUr ? 'دن' : 'Days'}</div>
+                <div className="font-mono-num font-extrabold text-[#0C1E45]">
+                  {activeResolvedShipment.days}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#DCE4F2] bg-white px-2.5 py-1.5">
+                <div className="text-[10px] text-[#64748B]">{isUr ? 'ریٹ' : 'Rate'}</div>
+                <div className="font-mono-num font-extrabold text-[#0C1E45]">
+                  {formatRs(activeResolvedShipment.rate)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#DCE4F2] bg-white px-2.5 py-1.5">
+                <div className="text-[10px] text-[#64748B]">Amount (PKR)</div>
+                <div className="font-mono-num font-extrabold text-[#0C1E45]">
+                  {formatRs(activeResolvedShipment.amount)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#DCE4F2] bg-white px-2.5 py-1.5">
+                <div className="text-[10px] text-[#64748B]">Paid (PKR)</div>
+                <div className="font-mono-num font-extrabold text-[#15803D]">
+                  {formatRs(activeResolvedShipment.paid)}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* SIDE-BY-SIDE LAYOUT: LEFT = Create Carry Invoice (1–5) | RIGHT = Live Print Carry Invoice */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* LEFT COLUMN: CREATE CARRY INVOICE FORM (Sections 1–5 matching attached image) */}
@@ -1270,18 +1802,20 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
               </span>
             </div>
 
-            {/* SECTION 1: Shipment Number (NO Invoice Number here!) + Shipment found pill + BY SEA / BY AIR toggle */}
+            {/* SECTION 1: Shipment Number (synced with top Select Shipment) + BY SEA / BY AIR toggle */}
             <div className="space-y-2.5">
               <div className="relative">
                 <Truck className="w-4 h-4 text-[#0B42B0] absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
                 <select
                   value={shipmentNumber}
                   onChange={(e) => handleSelectShipment(e.target.value)}
-                  className={`${inputBox} appearance-none ps-9 pe-8 font-mono-num text-base font-extrabold`}
+                  className={`${inputBox} appearance-none ps-9 pe-8 font-mono-num text-sm font-extrabold`}
                 >
                   {availableShipments.map((s) => (
                     <option key={s.shipmentNo} value={s.shipmentNo}>
                       {s.shipmentNo}
+                      {s.partyNames[0] ? ` — ${s.partyNames[0]}` : ''}
+                      {s.date ? ` (${s.date})` : ''}
                     </option>
                   ))}
                 </select>
@@ -1304,7 +1838,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
                   onClick={() => setVia('By Sea')}
                   className={`flex items-center justify-center gap-2 rounded-lg py-2.5 text-sm font-extrabold transition min-h-[44px] ${
                     via === 'By Sea'
-                      ? 'bg-[#0B42B0] text-white shadow-md'
+                      ? 'keep-white-text bg-[#0B42B0] text-white shadow-md'
                       : 'bg-transparent text-[#334155] hover:bg-white/70'
                   }`}
                 >
@@ -1316,7 +1850,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
                   onClick={() => setVia('By Air')}
                   className={`flex items-center justify-center gap-2 rounded-lg py-2.5 text-sm font-extrabold transition min-h-[44px] ${
                     via === 'By Air'
-                      ? 'bg-[#0B42B0] text-white shadow-md'
+                      ? 'keep-white-text bg-[#0B42B0] text-white shadow-md'
                       : 'bg-transparent text-[#334155] hover:bg-white/70'
                   }`}
                 >
@@ -1410,7 +1944,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
             {(selectedCustomerLive || customerName) && (
               <div className="rounded-xl border-2 border-[#0B42B0] bg-[#F7FAFF] p-3 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#6D5DF6] via-[#0B42B0] to-[#0EA5E9] text-sm font-extrabold text-white shadow-sm">
+                  <div className="keep-white-text flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#6D5DF6] via-[#0B42B0] to-[#0EA5E9] text-sm font-extrabold text-white shadow-sm">
                     {getInitials(selectedCustomerLive?.name || customerName)}
                   </div>
                   <div className="min-w-0">
@@ -1429,8 +1963,8 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
                     </div>
                   </div>
                 </div>
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#0B42B0] text-white">
-                  <Check className="w-3.5 h-3.5" />
+                <span className="keep-white-text flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#0B42B0] text-white">
+                  <Check className="w-3.5 h-3.5 text-white" />
                 </span>
               </div>
             )}
@@ -2005,9 +2539,9 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
 
             <button
               type="submit"
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#0E56D9] to-[#083593] hover:brightness-110 py-3.5 text-sm font-extrabold text-white shadow-lg transition min-h-[48px]"
+              className="keep-white-text w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#0E56D9] to-[#083593] hover:brightness-110 py-3.5 text-sm font-extrabold text-white shadow-lg transition min-h-[48px]"
             >
-              <FileText className="w-4 h-4" />
+              <FileText className="w-4 h-4 text-white" />
               <span>
                 {editingId
                   ? isUr
@@ -2017,7 +2551,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
                   ? 'کیری انوائس بنائیں'
                   : 'Generate Carry Invoice'}
               </span>
-              <ArrowRight className="w-4 h-4" />
+              <ArrowRight className="w-4 h-4 text-white" />
             </button>
             {editingId && (
               <button
@@ -2040,9 +2574,9 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B42B0] px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-[#093590]"
+              className="keep-white-text inline-flex items-center gap-1.5 rounded-lg bg-[#0B42B0] px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-[#093590]"
             >
-              <Printer className="w-3.5 h-3.5" />
+              <Printer className="w-3.5 h-3.5 text-white" />
               {t.printDownloadPdf}
             </button>
           </div>
@@ -2054,6 +2588,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
             ptclNumber={ptclNumber}
             assignedPersonNumber={assignedPersonNumber}
             companyEmail={companyEmail}
+            isUr={isUr}
           />
         </div>
       </div>
@@ -2112,6 +2647,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
                 <tr className="border-b border-[#DCE4F2] bg-[#F3F6FB] text-[#0C1E45]">
                   <th className="py-2.5 px-3 text-start">{t.invoiceNo}</th>
                   <th className="py-2.5 px-3 text-start">{isUr ? 'شپمنٹ نمبر' : 'Shipment No'}</th>
+                  <th className="py-2.5 px-3 text-start min-w-[180px]">{isUr ? 'سپلائر / تفصیل' : 'Supplier / Detail'}</th>
                   <th className="py-2.5 px-3 text-start">{t.date}</th>
                   <th className="py-2.5 px-3 text-start">{t.customer}</th>
                   <th className="py-2.5 px-3 text-start">{t.via}</th>
@@ -2124,6 +2660,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
               <tbody>
                 {filteredInvoices.map((inv) => {
                   const live = resolveCarryInvoiceCustomer(inv, db.parties);
+                  const liveShp = resolveCarryInvoiceShipment(inv, db.shipments || []);
                   return (
                     <tr key={inv.id} className="border-b border-[#EDF2FA] hover:bg-[#F7FAFF]">
                       <td className="py-2.5 px-3 font-mono-num font-bold text-[#0C1E45]">
@@ -2137,9 +2674,25 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
                         )}
                       </td>
                       <td className="py-2.5 px-3 font-mono-num text-[#334155]">
-                        {inv.shipmentNumber || '—'}
+                        {inv.shipmentNumber || liveShp?.shipmentCode || '—'}
                       </td>
-                      <td className="py-2.5 px-3 font-mono-num text-[#334155]">{inv.date}</td>
+                      <td className="py-2.5 px-3 text-[#0C1E45] max-w-[260px]">
+                        {liveShp ? (
+                          <div className="space-y-0.5">
+                            {liveShp.supplier && (
+                              <div className="text-[10px] font-bold text-[#0B42B0]">
+                                {liveShp.supplier}
+                              </div>
+                            )}
+                            <div className="text-[11px] font-medium text-[#0C1E45] leading-snug whitespace-pre-wrap break-words">
+                              {liveShp.detail || '—'}
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-[#94A3B8]">—</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono-num text-[#334155] whitespace-nowrap">{inv.date}</td>
                       <td className="py-2.5 px-3 text-[#0C1E45]">
                         <div className="font-bold">{live.name}</div>
                         {live.phone && (
@@ -2149,11 +2702,11 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
                         )}
                       </td>
                       <td className="py-2.5 px-3">
-                        <span className="inline-flex items-center gap-1 rounded-md bg-[#0B42B0] px-2 py-0.5 text-[10px] font-extrabold text-white">
+                        <span className="keep-white-text inline-flex items-center gap-1 rounded-md bg-[#0B42B0] px-2 py-0.5 text-[10px] font-extrabold text-white whitespace-nowrap">
                           {inv.via === 'By Sea' ? (
-                            <Ship className="w-3 h-3" />
+                            <Ship className="w-3 h-3 text-white" />
                           ) : (
-                            <Plane className="w-3 h-3" />
+                            <Plane className="w-3 h-3 text-white" />
                           )}
                           {inv.via === 'By Sea' ? 'BY SEA' : 'BY AIR'}
                         </span>
@@ -2164,7 +2717,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
                       <td className="py-2.5 px-3 text-end font-mono-num font-semibold text-[#0C1E45]">
                         {inv.totalWeightKg}
                       </td>
-                      <td className="py-2.5 px-3 text-end font-mono-num font-extrabold text-[#0B42B0]">
+                      <td className="py-2.5 px-3 text-end font-mono-num font-extrabold text-[#0B42B0] whitespace-nowrap">
                         {formatRs(inv.amount)}
                       </td>
                       <td className="py-2.5 px-3">
@@ -2257,7 +2810,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
               </button>
               <button
                 type="submit"
-                className="rounded-xl bg-[#0B42B0] px-4 py-2 text-xs font-extrabold text-white"
+                className="keep-white-text rounded-xl bg-[#0B42B0] px-4 py-2 text-xs font-extrabold text-white"
               >
                 {isUr ? 'محفوظ اور منتخب کریں' : 'Save & Select'}
               </button>
@@ -2308,7 +2861,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
               </button>
               <button
                 type="submit"
-                className="rounded-xl bg-[#0B42B0] px-4 py-2 text-xs font-extrabold text-white"
+                className="keep-white-text rounded-xl bg-[#0B42B0] px-4 py-2 text-xs font-extrabold text-white"
               >
                 {t.save}
               </button>
@@ -2334,17 +2887,17 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
                   href={`https://wa.me/?text=${encodeURIComponent(buildWhatsAppText(previewInvoice))}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white"
+                  className="keep-white-text inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white"
                 >
-                  <MessageCircle className="w-3.5 h-3.5" />
+                  <MessageCircle className="w-3.5 h-3.5 text-white" />
                   {t.shareWhatsApp}
                 </a>
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B42B0] px-3.5 py-1.5 text-xs font-bold text-white"
+                  className="keep-white-text inline-flex items-center gap-1.5 rounded-lg bg-[#0B42B0] px-3.5 py-1.5 text-xs font-bold text-white"
                 >
-                  <Printer className="w-3.5 h-3.5" />
+                  <Printer className="w-3.5 h-3.5 text-white" />
                   {t.printDownloadPdf}
                 </button>
                 <button
@@ -2365,6 +2918,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
               ptclNumber={ptclNumber}
               assignedPersonNumber={assignedPersonNumber}
               companyEmail={companyEmail}
+              isUr={isUr}
               isPrintMode
             />
           </div>
@@ -2398,7 +2952,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
                   setDeleteTarget(null);
                   setStatusMessage(t.carryInvoiceDeleted);
                 }}
-                className="rounded-xl bg-red-600 px-3 py-1.5 text-xs font-bold text-white"
+                className="keep-white-text rounded-xl bg-red-600 px-3 py-1.5 text-xs font-bold text-white"
               >
                 {isUr ? 'حذف کریں' : 'Delete'}
               </button>

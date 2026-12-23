@@ -1,19 +1,36 @@
 import React, { useMemo, useState } from 'react';
-import { Download, Plus, Printer } from 'lucide-react';
-import type { ABMSDatabase, LedgerEntry, PaymentMethod, ReportId, UserAccount } from '../types/abms';
+import { Download, Lock, Plus, Printer, Search } from 'lucide-react';
+import type {
+  ABMSDatabase,
+  CostAuditRecord,
+  LedgerEntry,
+  PaymentMethod,
+  ReportId,
+  UserAccount,
+} from '../types/abms';
 import {
-  calcCostPkr,
+  COST_AUDIT_MULTIPLIER,
+  calcCostPerGramPkr,
+  calcLotTotalCostAuditPkr,
   computePartyBalance,
   filterLedgerEntries,
   filterSalesForReport,
   filterShipmentsForReport,
+  formatAuditPKR,
   formatCategoryWithSub,
+  formatCostPerGram,
   formatPKR,
   getShipmentStatus,
   getSubCategoriesForCategory,
   getTotalReturnedAmountForInvoice,
 } from '../utils/calculations';
-import { formatDateDDMMYYYY, fromInputDateValue, isDateInRange, toInputDateValue } from '../utils/dateUtils';
+import {
+  formatDateDDMMYYYY,
+  formatPKTDateTime,
+  fromInputDateValue,
+  isDateInRange,
+  toInputDateValue,
+} from '../utils/dateUtils';
 import {
   REPORT_TITLES_UR,
   translateExpenseCategory,
@@ -26,21 +43,26 @@ interface ReportsScreenProps {
   db: ABMSDatabase;
   currentUser: UserAccount;
   onAddLedgerEntry: (entry: LedgerEntry) => void;
+  onAddCostAuditRecord?: (record: CostAuditRecord) => void;
 }
 
 export const ReportsScreen: React.FC<ReportsScreenProps> = ({
   db,
   currentUser,
   onAddLedgerEntry,
+  onAddCostAuditRecord,
 }) => {
   const { language, t } = useUI();
+  const isUr = language === 'ur';
   const isOwner = currentUser.role === 'Owner';
   const allowedReports: ReportId[] = isOwner
     ? ALL_REPORTS
     : ALL_REPORTS.filter((id) => currentUser.allowedReports.includes(id));
 
   const [activeReport, setActiveReport] = useState<ReportId>(allowedReports[0] || 1);
-  const [extraTab, setExtraTab] = useState<'cash_sales' | 'customer_receiving' | 'vendor_payments' | 'expenses' | null>(null);
+  const [extraTab, setExtraTab] = useState<
+    'cash_sales' | 'customer_receiving' | 'vendor_payments' | 'expenses' | 'cost_audit' | null
+  >(null);
   const [fromDate, setFromDate] = useState<string>('');
   const [toDate, setToDate] = useState<string>('');
   const [modeFilter, setModeFilter] = useState<string>('All');
@@ -52,6 +74,46 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
   const [entryAmount, setEntryAmount] = useState('');
   const [entryPaidBy, setEntryPaidBy] = useState<PaymentMethod>('Cash');
   const [entryDate, setEntryDate] = useState(formatDateDDMMYYYY());
+
+  // Cost Audit (Grams only, × 1.01 constant) state
+  const [auditSearch, setAuditSearch] = useState('');
+  const [auditItemId, setAuditItemId] = useState('');
+  const [auditSku, setAuditSku] = useState('');
+  const [auditItemName, setAuditItemName] = useState('');
+  const [auditBatch, setAuditBatch] = useState('');
+  const [auditSupplier, setAuditSupplier] = useState('');
+  const [auditCent, setAuditCent] = useState('');
+  const [auditPieces, setAuditPieces] = useState('');
+  const [auditFreightTotal, setAuditFreightTotal] = useState('');
+  const [auditRate, setAuditRate] = useState(String(db.settings.rmbRate));
+  const [auditWeightGrams, setAuditWeightGrams] = useState('');
+  const [auditNote, setAuditNote] = useState('');
+  const [auditError, setAuditError] = useState('');
+  const [auditSuccess, setAuditSuccess] = useState('');
+
+  const auditCentNum = Math.max(0, Number(auditCent) || 0);
+  const auditPiecesNum = Math.max(0, Number(auditPieces) || 0);
+  const auditFreightNum = Math.max(0, Number(auditFreightTotal) || 0);
+  const auditRateNum = Math.max(0, Number(auditRate) || 0);
+  const auditWeightNum = Math.max(0, Number(auditWeightGrams) || 0);
+  const auditPreviewReady = auditWeightNum > 0 && auditRateNum > 0;
+  const auditPreviewCostPerGram = auditPreviewReady
+    ? calcCostPerGramPkr({
+        cent: auditCentNum,
+        pieces: auditPiecesNum,
+        freightTotal: auditFreightNum,
+        currencyRate: auditRateNum,
+        totalWeightGrams: auditWeightNum,
+      })
+    : 0;
+  const auditPreviewLotTotal = auditPreviewReady
+    ? calcLotTotalCostAuditPkr({
+        cent: auditCentNum,
+        pieces: auditPiecesNum,
+        freightTotal: auditFreightNum,
+        currencyRate: auditRateNum,
+      })
+    : 0;
 
   const subCategoryFilterOptions = useMemo(() => {
     const names = new Set<string>();
@@ -244,21 +306,102 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
       return { headers, rows, profitSummary };
     }
 
+    if (extraTab === 'cost_audit') {
+      headers = isUr
+        ? [
+            t.date,
+            'SKU',
+            'آئٹم',
+            'بیچ / لاٹ',
+            'سپلائر',
+            'سینٹ',
+            'پیس',
+            'کل کرایہ (لاٹ)',
+            'کرنسی ریٹ',
+            'کل وزن (گرام)',
+            'ضرب (ثابت)',
+            'لاگت / گرام (PKR)',
+            'کل لاٹ لاگت (PKR)',
+            'ریکارڈ کنندہ',
+            'نوٹ',
+          ]
+        : [
+            'Date',
+            'SKU',
+            'Item',
+            'Batch / Lot',
+            'Supplier',
+            'Cent',
+            'Pieces',
+            'Total Freight',
+            'Rate',
+            'Weight (Grams)',
+            'Multiplier',
+            'Cost / Gram (PKR)',
+            'Total Lot Cost (PKR)',
+            'Recorded By',
+            'Note',
+          ];
+      const q = auditSearch.trim().toLowerCase();
+      const history = (db.costAuditHistory || []).filter((rec) => {
+        if (!isDateInRange(rec.date, fromDate || undefined, toDate || undefined)) return false;
+        if (!q) return true;
+        return [rec.sku, rec.itemName, rec.batch || '', rec.supplier || '', rec.note || '']
+          .join(' ')
+          .toLowerCase()
+          .includes(q);
+      });
+      rows = history.map((rec) => [
+        rec.date,
+        rec.sku || '—',
+        rec.itemName,
+        rec.batch || '—',
+        rec.supplier || '—',
+        rec.cent,
+        rec.pieces,
+        rec.freightTotal,
+        rec.currencyRate,
+        rec.totalWeightGrams,
+        `× ${COST_AUDIT_MULTIPLIER.toFixed(2)}`,
+        formatCostPerGram(rec.costPerGramPkr),
+        formatAuditPKR(rec.totalLotCostPkr),
+        rec.recordedBy || 'Owner',
+        rec.note || '—',
+      ]);
+      return { headers, rows, profitSummary };
+    }
+
     switch (activeReport) {
       case 1: // Sale
         headers = ['Invoice No', 'Date', 'Delivery Date', 'Customer', 'City', 'Subtotal', 'Courier', 'Grand Total', 'Paid', 'Status'];
         rows = sales.map((s) => [s.invoiceNo, s.date, s.expectedDelivery || '—', s.customerName, s.city, s.subtotal, s.courierCharges, s.grandTotal, s.paidAmount, s.dispatched ? 'Dispatched' : 'Not Dispatched']);
         break;
       case 2: // Purchase
-        headers = ['Date', 'SKU', 'Item', 'Category / Sub-Category', 'Supplier', 'Qty', 'Cost PKR', 'Total Cost', 'Paid', 'Mode'];
-        rows = purchases.map((p) => [p.date, p.sku, p.name, formatCategoryWithSub(p.category, p.subCategory), p.supplier, p.qty, p.costPkr, p.totalCostPkr, p.paidAmount, p.freightMode]);
+        headers = ['Date', 'SKU', 'Item', 'Category / Sub-Category', 'Supplier', 'Qty', 'Total Lot Cost', 'Paid', 'Mode'];
+        rows = purchases.map((p) => [
+          p.date,
+          p.sku,
+          p.name,
+          formatCategoryWithSub(p.category, p.subCategory),
+          p.supplier,
+          p.qty,
+          p.costPerGramPkr ? formatPKR(p.totalCostPkr) : '—',
+          p.paidAmount,
+          p.freightMode,
+        ]);
         break;
       case 3: // Stock
-        headers = ['SKU', 'Name', 'Category / Sub-Category', 'In Hand', 'Unit', 'Cent RMB', 'Cost PKR', 'Sale Price', 'Stock Value'];
-        rows = inventoryFiltered.map((i) => {
-          const cost = calcCostPkr(i.centRmb, i.freight, db.settings.rmbRate);
-          return [i.sku, i.name, formatCategoryWithSub(i.category, i.subCategory), i.inHand, i.unit, i.centRmb, cost, i.salePricePkr, Math.round(i.inHand * i.salePricePkr)];
-        });
+        headers = ['SKU', 'Name', 'Category / Sub-Category', 'In Hand', 'Unit', 'Cent RMB', 'Sale Price', 'Stock Value'];
+        rows = inventoryFiltered.map((i) => [
+          i.sku,
+          i.name,
+          formatCategoryWithSub(i.category, i.subCategory),
+          i.inHand,
+          i.unit,
+          i.centRmb,
+          i.salePricePkr,
+          Math.round(i.inHand * i.salePricePkr),
+        ]);
         break;
       case 4: { // Profit
         headers = language === 'ur'
@@ -394,7 +537,7 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
     }
 
     return { headers, rows, profitSummary };
-  }, [activeReport, extraTab, db, fromDate, toDate, modeFilter, categoryFilter, subCategoryFilter, language, t]);
+  }, [activeReport, extraTab, db, fromDate, toDate, modeFilter, categoryFilter, subCategoryFilter, auditSearch, language, isUr, t]);
 
   if (allowedReports.length === 0) {
     return (
@@ -424,6 +567,8 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
         ? 'Expenses'
         : extraTab === 'customer_receiving'
         ? 'Customer_Receiving'
+        : extraTab === 'cost_audit'
+        ? 'Cost_Audit_Per_Gram'
         : `${activeReport}_${REPORT_TITLES[activeReport].replace(/\s+/g, '_')}`;
     a.download = `Report_${reportTitleName}.csv`;
     document.body.appendChild(a);
@@ -446,6 +591,92 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
     });
     setEntryDetail('');
     setEntryAmount('');
+  };
+
+  const handleSelectAuditItem = (itemId: string) => {
+    setAuditItemId(itemId);
+    setAuditError('');
+    setAuditSuccess('');
+    const matched = db.inventory.find((it) => it.id === itemId);
+    if (!matched) return;
+    setAuditSku(matched.sku);
+    setAuditItemName(matched.name);
+    setAuditBatch(matched.batch || '');
+    setAuditSupplier(matched.supplier || '');
+    setAuditCent(String(matched.centRmb || 0));
+    if (matched.pieces) setAuditPieces(String(matched.pieces));
+    setAuditFreightTotal(String(matched.freight || 0));
+    if (matched.totalWeightGrams) setAuditWeightGrams(String(matched.totalWeightGrams));
+  };
+
+  const handleSaveCostAudit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuditError('');
+    setAuditSuccess('');
+    const cleanName = auditItemName.trim();
+    if (!cleanName) {
+      setAuditError(
+        isUr ? 'براہ کرم آئٹم کا نام درج کریں یا فہرست سے منتخب کریں۔' : 'Please select an item or enter an item name.',
+      );
+      return;
+    }
+    if (auditWeightNum <= 0) {
+      setAuditError(
+        isUr ? 'کل وزن (گرام میں) صفر سے زیادہ ہونا چاہیے۔' : 'Total Weight (in Grams) must be greater than 0.',
+      );
+      return;
+    }
+    if (auditRateNum <= 0) {
+      setAuditError(
+        isUr ? 'کرنسی ریٹ صفر سے زیادہ ہونا چاہیے۔' : 'Currency Rate must be greater than 0.',
+      );
+      return;
+    }
+    const costPerGramPkr = calcCostPerGramPkr({
+      cent: auditCentNum,
+      pieces: auditPiecesNum,
+      freightTotal: auditFreightNum,
+      currencyRate: auditRateNum,
+      totalWeightGrams: auditWeightNum,
+    });
+    const totalLotCostPkr = calcLotTotalCostAuditPkr({
+      cent: auditCentNum,
+      pieces: auditPiecesNum,
+      freightTotal: auditFreightNum,
+      currencyRate: auditRateNum,
+    });
+    const nowMs = Date.now();
+    const record: CostAuditRecord = {
+      id: `caud_${nowMs}`,
+      date: formatDateDDMMYYYY(),
+      createdAt: formatPKTDateTime(),
+      createdAtMs: nowMs,
+      itemId: auditItemId || undefined,
+      sku: auditSku.trim() || 'AUDIT',
+      itemName: cleanName,
+      batch: auditBatch.trim() || undefined,
+      supplier: auditSupplier.trim() || undefined,
+      cent: auditCentNum,
+      pieces: auditPiecesNum,
+      freightTotal: auditFreightNum,
+      currencyRate: auditRateNum,
+      totalWeightGrams: auditWeightNum,
+      multiplier: COST_AUDIT_MULTIPLIER,
+      costPerGramPkr,
+      totalLotCostPkr,
+      recordedBy: currentUser.name,
+      recordedByEmail: currentUser.email,
+      note: auditNote.trim() || undefined,
+    };
+    if (onAddCostAuditRecord) {
+      onAddCostAuditRecord(record);
+    }
+    setAuditSuccess(
+      isUr
+        ? `آڈٹ محفوظ ہو گیا: ${formatCostPerGram(costPerGramPkr)} (فروخت کی قیمت یا انوائس تبدیل نہیں ہوئی)`
+        : `Cost Audit saved: ${formatCostPerGram(costPerGramPkr)} (selling price and invoices unchanged).`,
+    );
+    setAuditNote('');
   };
 
   return (
@@ -509,6 +740,7 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
               { id: 'customer_receiving', label: t.customerReceiving },
               { id: 'vendor_payments', label: t.vendorPayment },
               { id: 'expenses', label: t.expense },
+              { id: 'cost_audit', label: isUr ? 'لاگت آڈٹ رپورٹ' : 'Cost Audit Report' },
             ] as const
           ).map((tab) => (
             <button
@@ -605,6 +837,265 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
         </div>
       </div>
 
+      {/* Add Cost Audit Entry (Grams Only — × 1.01 Constant) */}
+      {extraTab === 'cost_audit' && (
+        <form
+          onSubmit={handleSaveCostAudit}
+          className="no-print rounded-xl border border-[#D4AF37]/50 bg-[#13233F] p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="text-base font-bold text-[#D4AF37]">
+                {isUr
+                  ? 'لاگت آڈٹ کیلکولیٹر اور ہسٹری (صرف گرام میں)'
+                  : 'Inventory Cost Audit Calculator & History (Grams Only)'}
+              </h3>
+              <p className="text-xs text-slate-300 mt-0.5">
+                {isUr
+                  ? 'صرف آڈٹ ریکارڈ کے لیے۔ یہ فروخت کی قیمت یا انوائس ریٹ تبدیل نہیں کرتا اور انوائس پر نہیں دکھایا جاتا۔'
+                  : 'For Cost Audit ONLY — NOT for Selling Price, NOT for Invoice Rate, and NEVER shown on Invoices.'}
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#D4AF37]/15 px-3 py-1.5 text-xs font-bold text-[#D4AF37]">
+              <Lock className="w-3.5 h-3.5" />
+              × {COST_AUDIT_MULTIPLIER.toFixed(2)} (1% Constant)
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-xs text-slate-300 mb-1">
+                {isUr ? 'موجودہ آئٹم منتخب کریں (اختیاری)' : 'Select Existing Item (Optional)'}
+              </label>
+              <select
+                value={auditItemId}
+                onChange={(e) => handleSelectAuditItem(e.target.value)}
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+              >
+                <option value="">
+                  {isUr ? '-- نیا یا دستی آئٹم / لاٹ --' : '-- Manual Item / Lot Entry --'}
+                </option>
+                {db.inventory.map((it) => (
+                  <option key={it.id} value={it.id}>
+                    {it.sku} — {it.name} {it.batch ? `(${it.batch})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">SKU</label>
+              <input
+                type="text"
+                value={auditSku}
+                onChange={(e) => setAuditSku(e.target.value)}
+                placeholder="e.g. ABMS-001"
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">
+                {isUr ? 'آئٹم کا نام *' : 'Item Name *'}
+              </label>
+              <input
+                type="text"
+                value={auditItemName}
+                onChange={(e) => setAuditItemName(e.target.value)}
+                placeholder="e.g. 2.00 mm CZ White"
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+                required
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">
+                {isUr ? 'بیچ / لاٹ' : 'Batch / Lot'}
+              </label>
+              <input
+                type="text"
+                value={auditBatch}
+                onChange={(e) => setAuditBatch(e.target.value)}
+                placeholder="e.g. Lot-2026-A"
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">
+                {isUr ? 'سپلائر' : 'Supplier'}
+              </label>
+              <input
+                type="text"
+                value={auditSupplier}
+                onChange={(e) => setAuditSupplier(e.target.value)}
+                placeholder="Supplier name"
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">
+                {isUr ? 'سینٹ (Cent) *' : 'Cent *'}
+              </label>
+              <input
+                type="number"
+                step="any"
+                min="0"
+                value={auditCent}
+                onChange={(e) => setAuditCent(e.target.value)}
+                placeholder="0.025"
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
+                required
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">
+                {isUr ? 'پیس (Pieces) *' : 'Pieces *'}
+              </label>
+              <input
+                type="number"
+                step="any"
+                min="0"
+                value={auditPieces}
+                onChange={(e) => setAuditPieces(e.target.value)}
+                placeholder="100000"
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
+                required
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">
+                {isUr ? 'کل کرایہ (پورے لاٹ کا) *' : 'Total Freight (Whole Lot) *'}
+              </label>
+              <input
+                type="number"
+                step="any"
+                min="0"
+                value={auditFreightTotal}
+                onChange={(e) => setAuditFreightTotal(e.target.value)}
+                placeholder="50"
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
+                required
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">
+                {isUr ? 'کرنسی ریٹ (PKR) *' : 'Currency Rate *'}
+              </label>
+              <input
+                type="number"
+                step="any"
+                min="0.01"
+                value={auditRate}
+                onChange={(e) => setAuditRate(e.target.value)}
+                placeholder="45"
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
+                required
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">
+                {isUr ? 'کل وزن (گرام میں) *' : 'Total Weight (Grams) *'}
+              </label>
+              <input
+                type="number"
+                step="any"
+                min="0.001"
+                value={auditWeightGrams}
+                onChange={(e) => setAuditWeightGrams(e.target.value)}
+                placeholder="500"
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
+                required
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">
+                {isUr ? '1% ضرب (لازمی / غیر قابل تبدیلی)' : '1% Multiplier (Locked Constant)'}
+              </label>
+              <input
+                type="text"
+                value={`× ${COST_AUDIT_MULTIPLIER.toFixed(2)}`}
+                readOnly
+                disabled
+                aria-label="Locked 1 percent constant multiplier"
+                className="w-full rounded-lg border border-[#D4AF37]/40 bg-[#0A1628]/70 px-3 py-2 text-sm font-mono-num font-bold text-[#D4AF37] min-h-[42px] cursor-not-allowed"
+              />
+            </div>
+
+            <div className="sm:col-span-2 lg:col-span-3">
+              <label className="block text-xs text-slate-300 mb-1">
+                {isUr ? 'نوٹ (اختیاری)' : 'Note (Optional)'}
+              </label>
+              <input
+                type="text"
+                value={auditNote}
+                onChange={(e) => setAuditNote(e.target.value)}
+                placeholder={isUr ? 'خریداری یا لاٹ کی تفصیل...' : 'Optional purchase or lot audit note...'}
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
+              />
+            </div>
+
+            <div className="flex items-end">
+              <button
+                type="submit"
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#D4AF37] px-4 py-2.5 text-xs font-bold text-[#0A1628] hover:bg-[#c5a02e] min-h-[42px]"
+              >
+                <Plus className="w-4 h-4" />
+                {isUr ? 'لاگت آڈٹ محفوظ کریں' : 'Save Cost Audit'}
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-mono-num">
+              <span>
+                {isUr ? 'لاگت / گرام (PKR):' : 'Cost / Gram (PKR):'}{' '}
+                <strong className="text-base text-[#D4AF37]">
+                  {auditPreviewReady ? formatCostPerGram(auditPreviewCostPerGram) : '—'}
+                </strong>
+              </span>
+              <span>
+                {isUr ? 'کل لاٹ لاگت (PKR):' : 'Total Lot Cost (PKR):'}{' '}
+                <strong className="text-white">
+                  {auditPreviewReady ? formatAuditPKR(auditPreviewLotTotal) : '—'}
+                </strong>
+              </span>
+            </div>
+            <span className="text-[11px] text-slate-400 font-mono-num">
+              ((Cent × Pieces + Freight) × Rate / Weight g) × 1.01
+            </span>
+          </div>
+
+          {auditError && (
+            <p role="alert" className="text-xs text-red-300 bg-red-950/60 border border-red-500/40 rounded-lg px-3 py-2">
+              {auditError}
+            </p>
+          )}
+          {auditSuccess && (
+            <p className="text-xs text-emerald-300 bg-emerald-950/50 border border-emerald-500/40 rounded-lg px-3 py-2">
+              {auditSuccess}
+            </p>
+          )}
+
+          <div className="relative max-w-sm">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={auditSearch}
+              onChange={(e) => setAuditSearch(e.target.value)}
+              placeholder={isUr ? 'SKU، آئٹم، بیچ یا سپلائر تلاش کریں...' : 'Search SKU, Item, Batch, Supplier...'}
+              className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] pl-9 pr-3 py-2 text-xs text-white min-h-[38px]"
+            />
+          </div>
+        </form>
+      )}
+
       {/* Add Expense / Add Carry form for Reports 11 & 12 */}
       {extraTab === null && (activeReport === 11 || activeReport === 12) && (
         <form
@@ -676,6 +1167,10 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
               ? t.nonRefundableExpense
               : extraTab === 'customer_receiving'
               ? t.customerReceiving
+              : extraTab === 'cost_audit'
+              ? isUr
+                ? 'لاگت آڈٹ ہسٹری (گرام)'
+                : 'Inventory Cost Audit History (Grams — × 1.01)'
               : `${activeReport}. ${language === 'ur' ? REPORT_TITLES_UR[activeReport] : REPORT_TITLES[activeReport]}`}
           </h3>
           <span className="text-xs text-slate-400 print:text-black font-mono-num">
@@ -703,11 +1198,11 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
                   {row.map((cell, cIdx) => {
                     const hdr = reportData.headers[cIdx] || '';
                     const isCountOrQty =
-                      /qty|count|hand|box|weight|تعداد/i.test(hdr);
+                      /qty|count|hand|box|weight|pieces|cent|rate|تعداد|وزن|پیس|سینٹ|ریٹ/i.test(hdr);
                     return (
                       <td
                         key={cIdx}
-                        className={`py-2.5 px-3 ${typeof cell === 'number' ? 'font-mono-num' : ''}`}
+                        className={`py-2.5 px-3 ${typeof cell === 'number' || /Rs /.test(String(cell)) ? 'font-mono-num' : ''}`}
                       >
                         {typeof cell === 'number' && !isCountOrQty
                           ? formatPKR(cell)

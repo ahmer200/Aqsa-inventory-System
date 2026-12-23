@@ -299,8 +299,8 @@ export async function buildFullSoftwareWorkbookBuffer(
         'Freight',
         'Freight Mode',
         'Qty',
-        'Cost PKR',
-        'Total Cost PKR',
+        'Audit Cost / Gram (PKR)',
+        'Total Lot Cost PKR',
         'Sale Price PKR',
         'Supplier',
         'Payment Method',
@@ -324,8 +324,8 @@ export async function buildFullSoftwareWorkbookBuffer(
     p.freight,
     p.freightMode,
     p.qty,
-    p.costPkr,
-    p.totalCostPkr,
+    p.costPerGramPkr || '',
+    p.costPerGramPkr ? p.totalCostPkr : '',
     p.salePricePkr,
     p.supplier,
     p.paymentMethod,
@@ -334,19 +334,15 @@ export async function buildFullSoftwareWorkbookBuffer(
   ]);
   const wsPurch = makeSheetFromRows(
     isUr
-      ? 'ہدایت: پیلے خانوں میں خریداری درج کریں۔ لاگت روپے اور کل لاگت خودکار شمار ہوں گی۔'
-      : 'Hidayat: Yellow cells me purchase entry likho. Cost PKR aur Total Cost automatic Settings!RMB_Rate se calculate honge.',
+      ? 'ہدایت: آڈٹ لاگت / گرام صرف آڈٹ ریکارڈ کے لیے محفوظ ہے (گرام اور 1.01 ثابت ضرب)۔ فروخت قیمت خودکار تبدیل نہیں ہوتی۔'
+      : 'Hidayat: Audit Cost / Gram sirf Cost Audit ke liye hai — formula: ((Cent * Pieces + Total Freight) * Rate / Weight Grams) * 1.01. Old formula removed.',
     purchHeaders,
     [purchTotals, ...purchRows],
-    [13, 12, 26, 14, 15, 13, 14, 12, 10, 10, 12, 12, 11, 13, 10, 14, 16, 14, 22, 15, 14, 24],
+    [13, 12, 26, 14, 15, 13, 14, 12, 10, 10, 12, 12, 11, 13, 10, 20, 16, 14, 22, 15, 14, 24],
   );
   setFormulaCell(wsPurch, 'O3', 'SUM(O4:O503)', 'n', undefined, '#,##0.##');
   setFormulaCell(wsPurch, 'Q3', 'SUM(Q4:Q503)', 'n', undefined, '#,##0');
   setFormulaCell(wsPurch, 'U3', 'SUM(U4:U503)', 'n', undefined, '#,##0');
-  for (let r = FORMULA_ROW_START; r <= FORMULA_ROW_END; r++) {
-    setFormulaCell(wsPurch, `P${r}`, `IF(L${r}="",0,ROUND((L${r}+M${r})*RMB_Rate,0))`, 'n', undefined, '#,##0');
-    setFormulaCell(wsPurch, `Q${r}`, `IF(O${r}="",0,P${r}*O${r})`, 'n', undefined, '#,##0');
-  }
   wsPurch['!ref'] = `A1:V${FORMULA_ROW_END}`;
   XLSX.utils.book_append_sheet(wb, wsPurch, 'Purchase');
 
@@ -369,7 +365,7 @@ export async function buildFullSoftwareWorkbookBuffer(
         'Freight Mode',
         'In Hand',
         'RMB Total',
-        'Cost PKR',
+        'Audit Cost / Gram (PKR)',
         'Sale Price PKR',
         'Stock Value PKR',
       ];
@@ -390,24 +386,23 @@ export async function buildFullSoftwareWorkbookBuffer(
     it.freightMode,
     it.inHand,
     0,
-    0,
+    it.costPerGramPkr || '',
     it.salePricePkr,
     0,
   ]);
   const wsInvSheet = makeSheetFromRows(
     isUr
-      ? 'ہدایت: نیا اسٹاک پیلے خانوں میں شامل کریں۔ کل RMB، لاگت اور مالیت خودکار شمار ہوتی ہیں۔'
-      : 'Hidayat: Naya stock yellow cells me add ya paste karo. RMB Total, Cost PKR aur Stock Value 500 rows tak automatic chalte hain.',
+      ? 'ہدایت: نیا اسٹاک پیلے خانوں میں شامل کریں۔ آڈٹ لاگت / گرام صرف آڈٹ ریکارڈ کے لیے محفوظ ہے۔'
+      : 'Hidayat: Naya stock yellow cells me add ya paste karo. Audit Cost / Gram sirf Cost Audit ke liye hai (Grams × 1.01 constant).',
     invHeaders,
     [invTotals, ...invRows],
-    [13, 28, 14, 15, 13, 14, 12, 10, 10, 12, 12, 11, 13, 12, 14, 14, 15, 17],
+    [13, 28, 14, 15, 13, 14, 12, 10, 10, 12, 12, 11, 13, 12, 14, 20, 15, 17],
   );
   setFormulaCell(wsInvSheet, 'N3', 'SUM(N4:N503)', 'n', undefined, '#,##0.##');
   setFormulaCell(wsInvSheet, 'O3', 'SUM(O4:O503)', 'n', undefined, '#,##0.##');
   setFormulaCell(wsInvSheet, 'R3', 'SUM(R4:R503)', 'n', undefined, '#,##0');
   for (let r = FORMULA_ROW_START; r <= FORMULA_ROW_END; r++) {
     setFormulaCell(wsInvSheet, `O${r}`, `IF(N${r}="",0,N${r}*K${r})`, 'n', undefined, '#,##0.##');
-    setFormulaCell(wsInvSheet, `P${r}`, `IF(K${r}="",0,ROUND((K${r}+L${r})*RMB_Rate,0))`, 'n', undefined, '#,##0');
     setFormulaCell(wsInvSheet, `R${r}`, `IF(N${r}="",0,N${r}*Q${r})`, 'n', undefined, '#,##0');
   }
   wsInvSheet['!ref'] = `A1:R${FORMULA_ROW_END}`;
@@ -1480,7 +1475,7 @@ export async function exportInventoryExcel(
     'Freight Mode',
     'In Hand',
     'RMB Total',
-    'Cost PKR',
+    'Audit Cost / Gram (PKR)',
     'Sale Price PKR',
     'Supplier',
     'Remarks',
@@ -1501,7 +1496,7 @@ export async function exportInventoryExcel(
     i.freightMode,
     i.inHand,
     Number((i.inHand * i.centRmb).toFixed(2)),
-    Math.round((i.centRmb + i.freight) * db.settings.rmbRate),
+    i.costPerGramPkr || '',
     i.salePricePkr,
     i.supplier,
     i.remarks,

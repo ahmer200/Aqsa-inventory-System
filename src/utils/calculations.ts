@@ -29,8 +29,72 @@ export function calcRmbTotal(inHand: number, centRmb: number): number {
   return Number((Math.max(0, inHand) * Math.max(0, centRmb)).toFixed(2));
 }
 
-export function calcCostPkr(centRmb: number, freight: number, rmbRate: number): number {
-  return Math.round((Math.max(0, centRmb) + Math.max(0, freight)) * Math.max(0, rmbRate));
+/**
+ * Constant 1% multiplier applied to every Cost Audit calculation.
+ * Never optional and never editable.
+ */
+export const COST_AUDIT_MULTIPLIER = 1.01;
+
+export interface CostAuditInput {
+  cent: number;
+  pieces: number;
+  /** ALWAYS total freight for the whole lot, NOT per gram */
+  freightTotal: number;
+  currencyRate: number;
+  /** ALWAYS total weight in GRAMS */
+  totalWeightGrams: number;
+}
+
+/**
+ * Audit-only Cost / Gram (PKR) formula:
+ * Cost / Gram = ((Cent * Pieces + Freight) * Currency Rate / Total Weight in Grams) * 1.01
+ * Never use for selling price or invoice rate.
+ */
+export function calcCostPerGramPkr(input: CostAuditInput): number {
+  const cent = Number.isFinite(input.cent) ? Math.max(0, input.cent) : 0;
+  const pieces = Number.isFinite(input.pieces) ? Math.max(0, input.pieces) : 0;
+  const freightTotal = Number.isFinite(input.freightTotal) ? Math.max(0, input.freightTotal) : 0;
+  const currencyRate = Number.isFinite(input.currencyRate) ? Math.max(0, input.currencyRate) : 0;
+  const totalWeightGrams = Number.isFinite(input.totalWeightGrams)
+    ? Math.max(0, input.totalWeightGrams)
+    : 0;
+  if (totalWeightGrams <= 0 || currencyRate <= 0) return 0;
+  const raw =
+    (((cent * pieces + freightTotal) * currencyRate) / totalWeightGrams) * COST_AUDIT_MULTIPLIER;
+  return Math.round(raw * 100) / 100;
+}
+
+/**
+ * Audit-only Total Lot Cost (PKR):
+ * Total Lot Cost = (Cent * Pieces + Freight) * Currency Rate * 1.01
+ */
+export function calcLotTotalCostAuditPkr(
+  input: Omit<CostAuditInput, 'totalWeightGrams'>,
+): number {
+  const cent = Number.isFinite(input.cent) ? Math.max(0, input.cent) : 0;
+  const pieces = Number.isFinite(input.pieces) ? Math.max(0, input.pieces) : 0;
+  const freightTotal = Number.isFinite(input.freightTotal) ? Math.max(0, input.freightTotal) : 0;
+  const currencyRate = Number.isFinite(input.currencyRate) ? Math.max(0, input.currencyRate) : 0;
+  if (currencyRate <= 0) return 0;
+  const raw = (cent * pieces + freightTotal) * currencyRate * COST_AUDIT_MULTIPLIER;
+  return Math.round(raw * 100) / 100;
+}
+
+export function formatCostPerGram(value?: number | null): string {
+  const safe = typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+  if (safe <= 0) return '—';
+  return `Rs ${safe.toLocaleString('en-PK', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })} / Gram`;
+}
+
+export function formatAuditPKR(amount?: number | null): string {
+  const safe = typeof amount === 'number' && Number.isFinite(amount) ? amount : 0;
+  return `Rs ${safe.toLocaleString('en-PK', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 }
 
 export function getShipmentStatus(amount: number, paid: number): 'Paid' | 'Partial' | 'Unpaid' {
@@ -1434,6 +1498,99 @@ export function resolveCarryInvoiceCustomer(
     name: inv.customerName,
     phone: inv.customerPhone || '',
   };
+}
+
+export function getShipmentCode(shipment: Pick<ShipmentRecord, 'id'>): string {
+  return `SHP-${shipment.id.slice(-5).toUpperCase()}`;
+}
+
+export function getShipmentEffectiveRate(shipment: Pick<ShipmentRecord, 'rate' | 'amount' | 'weight'>): number {
+  const r = Number(shipment.rate) || 0;
+  if (r > 0) return r;
+  const w = Number(shipment.weight) || 0;
+  const amt = Number(shipment.amount) || 0;
+  if (w > 0 && amt > 0) {
+    return Math.round((amt / w) * 100) / 100;
+  }
+  return 0;
+}
+
+export interface ResolvedCarryShipment {
+  linked: boolean;
+  shipment?: ShipmentRecord;
+  shipmentId: string;
+  shipmentCode: string;
+  supplier: string;
+  date: string;
+  mode: 'By Sea' | 'By Air';
+  box: number;
+  weight: number;
+  days: number;
+  detail: string;
+  rate: number;
+  amount: number;
+  paid: number;
+}
+
+export function resolveCarryInvoiceShipment(
+  inv: CarryInvoice,
+  shipments: ShipmentRecord[] = [],
+): ResolvedCarryShipment | null {
+  let matched: ShipmentRecord | undefined;
+  if (inv.linkedShipmentId) {
+    matched = shipments.find((s) => s.id === inv.linkedShipmentId);
+  }
+  if (!matched && inv.shipmentNumber) {
+    const cleanCode = inv.shipmentNumber.trim().toUpperCase();
+    matched = shipments.find((s) => getShipmentCode(s) === cleanCode);
+  }
+
+  if (matched) {
+    return {
+      linked: true,
+      shipment: matched,
+      shipmentId: matched.id,
+      shipmentCode: getShipmentCode(matched),
+      supplier: matched.supplier || inv.shipmentSupplier || '',
+      date: matched.date || inv.shipmentDate || inv.date,
+      mode: matched.mode || inv.via,
+      box: Number(matched.box) || 0,
+      weight: Number(matched.weight) || 0,
+      days: Number(matched.days) || 0,
+      detail: matched.detail || inv.shipmentDetail || '',
+      rate: Number(matched.rate) || 0,
+      amount: Number(matched.amount) || 0,
+      paid: Number(matched.paid) || 0,
+    };
+  }
+
+  if (
+    inv.linkedShipmentId ||
+    inv.shipmentDetail ||
+    inv.shipmentSupplier ||
+    inv.shipmentDays !== undefined ||
+    inv.shipmentRate !== undefined ||
+    inv.shipmentAmount !== undefined ||
+    inv.shipmentPaid !== undefined
+  ) {
+    return {
+      linked: false,
+      shipmentId: inv.linkedShipmentId || '',
+      shipmentCode: inv.shipmentNumber || '',
+      supplier: inv.shipmentSupplier || '',
+      date: inv.shipmentDate || inv.date,
+      mode: inv.via,
+      box: Number(inv.boxCount) || 0,
+      weight: Number(inv.totalWeightKg) || 0,
+      days: Number(inv.shipmentDays) || 0,
+      detail: inv.shipmentDetail || '',
+      rate: Number(inv.shipmentRate) || 0,
+      amount: Number(inv.shipmentAmount) || 0,
+      paid: Number(inv.shipmentPaid) || 0,
+    };
+  }
+
+  return null;
 }
 
 export function generateNextCarryShipmentNo(
