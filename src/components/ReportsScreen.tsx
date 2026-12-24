@@ -37,6 +37,11 @@ import {
   translatePaymentMethod,
   useUI,
 } from '../utils/i18n';
+import {
+  sortItemList,
+  sortPartiesAZ,
+  sortRecordsByNumber,
+} from '../utils/itemSort';
 import { ALL_REPORTS, REPORT_TITLES } from '../utils/seedData';
 
 interface ReportsScreenProps {
@@ -179,7 +184,7 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
       toDate || undefined,
       modeFilter,
     );
-    const sales = hasCatOrSubFilter
+    const salesUnsorted = hasCatOrSubFilter
       ? salesBase.filter((s) =>
           s.items.some(
             (l) =>
@@ -188,16 +193,21 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
           ),
         )
       : salesBase;
+    const sales = sortRecordsByNumber(salesUnsorted, (s) => s.invoiceNo);
 
-    const purchases = db.purchases.filter((p) => {
+    const purchasesUnsorted = db.purchases.filter((p) => {
       if (!isDateInRange(p.date, fromDate || undefined, toDate || undefined)) return false;
       if (modeFilter !== 'All' && modeFilter !== 'By Sea' && modeFilter !== 'By Air' && p.paymentMethod !== modeFilter) return false;
       if ((modeFilter === 'By Sea' || modeFilter === 'By Air') && p.freightMode !== modeFilter) return false;
       if (!matchesCatAndSub(p.category, p.subCategory)) return false;
       return true;
     });
-    const inventoryFiltered = db.inventory.filter((it) =>
-      matchesCatAndSub(it.category, it.subCategory),
+    const purchases = sortRecordsByNumber(purchasesUnsorted, (p) => p.sku);
+
+    const inventoryFiltered = sortItemList(
+      db.inventory.filter((it) => matchesCatAndSub(it.category, it.subCategory)),
+      (it) => it,
+      'category',
     );
     const shipments = filterShipmentsForReport(
       db.shipments,
@@ -466,35 +476,31 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
       }
       case 7: // Vendor Ledger
         headers = ['Vendor', 'Phone', 'City', 'Opening', 'Purchases', 'Paid', 'Balance'];
-        rows = db.parties
-          .filter((p) => p.type === 'vendor')
-          .map((v) => {
-            const b = computePartyBalance(
-              v,
-              db.sales,
-              db.purchases,
-              db.saleReturns || [],
-              db.vendorPayments || [],
-              db.customerReceivings || [],
-            );
-            return [v.name, v.phone, v.city, v.openingBalance, b.totalBilled, b.totalPaid, b.balance];
-          });
+        rows = sortPartiesAZ(db.parties.filter((p) => p.type === 'vendor')).map((v) => {
+          const b = computePartyBalance(
+            v,
+            db.sales,
+            db.purchases,
+            db.saleReturns || [],
+            db.vendorPayments || [],
+            db.customerReceivings || [],
+          );
+          return [v.name, v.phone, v.city, v.openingBalance, b.totalBilled, b.totalPaid, b.balance];
+        });
         break;
       case 8: // Customer Ledger
         headers = ['Customer', 'Phone', 'City', 'Opening', 'Sales', 'Returns', 'Paid', 'Balance'];
-        rows = db.parties
-          .filter((p) => p.type === 'customer')
-          .map((c) => {
-            const b = computePartyBalance(
-              c,
-              db.sales,
-              db.purchases,
-              db.saleReturns || [],
-              db.vendorPayments || [],
-              db.customerReceivings || [],
-            );
-            return [c.name, c.phone, c.city, c.openingBalance, b.totalBilled, b.totalReturned, b.totalPaid, b.balance];
-          });
+        rows = sortPartiesAZ(db.parties.filter((p) => p.type === 'customer')).map((c) => {
+          const b = computePartyBalance(
+            c,
+            db.sales,
+            db.purchases,
+            db.saleReturns || [],
+            db.vendorPayments || [],
+            db.customerReceivings || [],
+          );
+          return [c.name, c.phone, c.city, c.openingBalance, b.totalBilled, b.totalReturned, b.totalPaid, b.balance];
+        });
         break;
       case 9: // Item Postmortem
         headers = ['SKU', 'Name', 'Category / Sub-Category', 'In Hand', 'Qty Sold', 'Revenue PKR'];
@@ -875,9 +881,9 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
                 <option value="">
                   {isUr ? '-- نیا یا دستی آئٹم / لاٹ --' : '-- Manual Item / Lot Entry --'}
                 </option>
-                {db.inventory.map((it) => (
+                {sortItemList(db.inventory, (it) => it, 'category').map((it) => (
                   <option key={it.id} value={it.id}>
-                    {it.sku} — {it.name} {it.batch ? `(${it.batch})` : ''}
+                    {it.sku} — {it.category || 'Uncategorized'} | {it.name} {it.batch ? `(${it.batch})` : ''}
                   </option>
                 ))}
               </select>
@@ -1177,11 +1183,11 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
             {t.rows}: {reportData.rows.length}
           </span>
         </div>
-        <table className="w-full text-xs text-left border-collapse min-w-[680px]">
+        <table className="w-full text-[11px] text-left border-collapse min-w-[680px]">
           <thead>
             <tr className="border-b border-[#243B61] bg-[#0A1628] text-[#D4AF37] print:bg-neutral-200 print:text-black">
               {reportData.headers.map((h) => (
-                <th key={h} className="py-2.5 px-3">{h}</th>
+                <th key={h} className="py-1.5 px-2 whitespace-nowrap">{h}</th>
               ))}
             </tr>
           </thead>
@@ -1194,15 +1200,17 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
               </tr>
             ) : (
               reportData.rows.map((row, idx) => (
-                <tr key={idx} className="border-b border-[#243B61]/70 print:border-neutral-300">
+                <tr key={idx} className="border-b border-[#243B61]/60 hover:bg-[#0A1628]/60 print:border-neutral-300">
                   {row.map((cell, cIdx) => {
                     const hdr = reportData.headers[cIdx] || '';
                     const isCountOrQty =
                       /qty|count|hand|box|weight|pieces|cent|rate|تعداد|وزن|پیس|سینٹ|ریٹ/i.test(hdr);
+                    const cellStr = String(cell);
                     return (
                       <td
                         key={cIdx}
-                        className={`py-2.5 px-3 ${typeof cell === 'number' || /Rs /.test(String(cell)) ? 'font-mono-num' : ''}`}
+                        title={cellStr.length > 30 ? cellStr : undefined}
+                        className={`py-1.5 px-2 whitespace-nowrap max-w-[240px] truncate print:whitespace-normal ${typeof cell === 'number' || /Rs /.test(cellStr) ? 'font-mono-num' : ''}`}
                       >
                         {typeof cell === 'number' && !isCountOrQty
                           ? formatPKR(cell)

@@ -3,6 +3,7 @@ import { MessageCircle, Pencil, Plus, Printer, Search, Trash2, X } from 'lucide-
 import type { ABMSDatabase, PartyRecord, UserAccount } from '../types/abms';
 import { computePartyBalance, formatPKR } from '../utils/calculations';
 import { translatePaymentMethod, useUI } from '../utils/i18n';
+import { sortPartiesAZ } from '../utils/itemSort';
 
 interface PartyLedgerScreenProps {
   mode: 'vendor' | 'customer';
@@ -41,7 +42,7 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
 
   const list = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return db.parties
+    const matched = db.parties
       .filter((p) => p.type === mode)
       .filter((p) =>
         !q
@@ -51,6 +52,7 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
               .toLowerCase()
               .includes(q),
       );
+    return sortPartiesAZ(matched);
   }, [db.parties, mode, search]);
 
   const resetForm = () => {
@@ -285,18 +287,18 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-xs text-left border-collapse min-w-[820px]">
+          <table className="w-full text-[11px] text-left border-collapse min-w-[820px]">
             <thead>
               <tr className="border-b border-[#243B61] bg-[#0A1628] text-[#D4AF37]">
-                <th className="py-2.5 px-3">{t.nameLabel}</th>
-                <th className="py-2.5 px-3">{t.phoneLabel}</th>
-                <th className="py-2.5 px-3">{t.city}</th>
-                {isCustomer && <th className="py-2.5 px-3">{t.billingAddress}</th>}
-                <th className="py-2.5 px-3 text-right">{t.billed}</th>
-                {isCustomer && <th className="py-2.5 px-3 text-right">{t.returnsCol}</th>}
-                <th className="py-2.5 px-3 text-right">{t.paid}</th>
-                <th className="py-2.5 px-3 text-right">{t.balance}</th>
-                <th className="py-2.5 px-3">{t.actions}</th>
+                <th className="py-1.5 px-2 whitespace-nowrap">{t.nameLabel}</th>
+                <th className="py-1.5 px-2 whitespace-nowrap">{t.phoneLabel}</th>
+                <th className="py-1.5 px-2 whitespace-nowrap">{t.city}</th>
+                {isCustomer && <th className="py-1.5 px-2 whitespace-nowrap">{t.billingAddress}</th>}
+                <th className="py-1.5 px-2 text-right whitespace-nowrap">{t.billed}</th>
+                {isCustomer && <th className="py-1.5 px-2 text-right whitespace-nowrap">{t.returnsCol}</th>}
+                <th className="py-1.5 px-2 text-right whitespace-nowrap">{t.paid}</th>
+                <th className="py-1.5 px-2 text-right whitespace-nowrap">{t.balance}</th>
+                <th className="py-1.5 px-2 whitespace-nowrap">{t.actions}</th>
               </tr>
             </thead>
             <tbody>
@@ -309,66 +311,72 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
                   db.vendorPayments || [],
                   db.customerReceivings || [],
                 );
+                const addressTitle = [
+                  p.billingAddress || '',
+                  p.email ? `Email: ${p.email}` : '',
+                  p.ntnCnic ? `NTN/CNIC: ${p.ntnCnic}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
                 return (
-                  <tr key={p.id} className="border-b border-[#243B61]/70 align-top">
-                    <td className="py-2.5 px-3 font-semibold text-white">{p.name}</td>
-                    <td className="py-2.5 px-3 font-mono-num">{p.phone || '—'}</td>
-                    <td className="py-2.5 px-3">{p.city || '—'}</td>
+                  <tr key={p.id} className="border-b border-[#243B61]/60 hover:bg-[#0A1628]/60">
+                    <td
+                      className="py-1.5 px-2 font-semibold text-white whitespace-nowrap max-w-[180px] truncate"
+                      title={p.name}
+                    >
+                      {p.name}
+                    </td>
+                    <td className="py-1.5 px-2 font-mono-num whitespace-nowrap">{p.phone || '—'}</td>
+                    <td className="py-1.5 px-2 whitespace-nowrap">{p.city || '—'}</td>
                     {isCustomer && (
-                      <td className="py-2.5 px-3 max-w-[260px]">
-                        <p className="text-slate-200 whitespace-pre-line">
-                          {p.billingAddress || '—'}
-                        </p>
-                        {(p.email || p.ntnCnic) && (
-                          <p className="mt-1 text-[11px] text-slate-400">
-                            {p.email ? `${p.email}` : ''}
-                            {p.email && p.ntnCnic ? ' · ' : ''}
-                            {p.ntnCnic ? `NTN/CNIC: ${p.ntnCnic}` : ''}
-                          </p>
-                        )}
+                      <td
+                        className="py-1.5 px-2 max-w-[200px] truncate text-slate-300 whitespace-nowrap"
+                        title={addressTitle || undefined}
+                      >
+                        {p.billingAddress || p.email || p.ntnCnic || '—'}
                       </td>
                     )}
-                    <td className="py-2.5 px-3 text-right font-mono-num">{formatPKR(bal.totalBilled)}</td>
+                    <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap">{formatPKR(bal.totalBilled)}</td>
                     {isCustomer && (
-                      <td className="py-2.5 px-3 text-right font-mono-num text-sky-300">
+                      <td className="py-1.5 px-2 text-right font-mono-num text-sky-300 whitespace-nowrap">
                         {bal.totalReturned > 0 ? `-${formatPKR(bal.totalReturned)}` : '—'}
                       </td>
                     )}
-                    <td className="py-2.5 px-3 text-right font-mono-num">{formatPKR(bal.totalPaid)}</td>
+                    <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap">{formatPKR(bal.totalPaid)}</td>
                     <td
-                      className={`py-2.5 px-3 text-right font-mono-num font-bold ${
+                      className={`py-1.5 px-2 text-right font-mono-num font-bold whitespace-nowrap ${
                         bal.balance > 0 ? 'text-red-300' : 'text-emerald-300'
                       }`}
                     >
                       {formatPKR(bal.balance)}
                     </td>
-                    <td className="py-2.5 px-3">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                    <td className="py-1.5 px-2 whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1">
                         {canEdit && (
                           <button
                             type="button"
                             aria-label={`Edit ${p.name}`}
                             onClick={() => handleStartEdit(p)}
-                            className="inline-flex items-center gap-1 rounded border border-[#243B61] bg-[#0A1628] px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:border-[#D4AF37] whitespace-nowrap shrink-0"
+                            className="inline-flex items-center gap-1 rounded border border-[#243B61] bg-[#0A1628] px-2 py-1 text-[10px] font-semibold text-slate-200 hover:border-[#D4AF37] whitespace-nowrap shrink-0"
                           >
-                            <Pencil className="w-3.5 h-3.5 text-[#D4AF37]" />
+                            <Pencil className="w-3 h-3 text-[#D4AF37]" />
                             {t.edit}
                           </button>
                         )}
                         <button
                           type="button"
                           onClick={() => setLedgerParty(p)}
-                          className="inline-flex items-center gap-1 rounded bg-[#D4AF37] px-2.5 py-1.5 text-[11px] font-bold text-[#0A1628] whitespace-nowrap shrink-0"
+                          className="inline-flex items-center gap-1 rounded bg-[#D4AF37] px-2 py-1 text-[10px] font-bold text-[#0A1628] whitespace-nowrap shrink-0"
                         >
-                          <Printer className="w-3.5 h-3.5" />
+                          <Printer className="w-3 h-3" />
                           {t.printPdf}
                         </button>
                         <button
                           type="button"
                           onClick={() => handleWhatsAppLedger(p)}
-                          className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-950/50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-200 whitespace-nowrap shrink-0"
+                          className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-950/50 px-2 py-1 text-[10px] font-semibold text-emerald-200 whitespace-nowrap shrink-0"
                         >
-                          <MessageCircle className="w-3.5 h-3.5" />
+                          <MessageCircle className="w-3 h-3" />
                           {t.whatsapp}
                         </button>
                         {canDelete && (
@@ -376,9 +384,9 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
                             type="button"
                             aria-label={`${t.delete} ${p.name}`}
                             onClick={() => setPendingDeleteParty(p)}
-                            className="p-1.5 rounded border border-red-500/40 text-red-300"
+                            className="p-1 rounded border border-red-500/40 text-red-300"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="w-3 h-3" />
                           </button>
                         )}
                       </div>

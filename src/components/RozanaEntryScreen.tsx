@@ -56,6 +56,7 @@ import {
   useUnsavedGuard,
 } from '../utils/i18n';
 import { getExpenseCategories } from '../utils/seedData';
+import { sortItemList, sortPartiesAZ } from '../utils/itemSort';
 import { AccountsOpeningPanel, type AccountsPanelTab } from './AccountsOpeningPanel';
 
 interface RozanaEntryScreenProps {
@@ -141,8 +142,14 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
     setStatusMessage(null);
   }, [initialTab, activeTabOverride]);
 
-  const vendors = useMemo(() => db.parties.filter((p) => p.type === 'vendor'), [db.parties]);
-  const customers = useMemo(() => db.parties.filter((p) => p.type === 'customer'), [db.parties]);
+  const vendors = useMemo(
+    () => sortPartiesAZ(db.parties.filter((p) => p.type === 'vendor')),
+    [db.parties],
+  );
+  const customers = useMemo(
+    () => sortPartiesAZ(db.parties.filter((p) => p.type === 'customer')),
+    [db.parties],
+  );
   const expenseCategories = useMemo(
     () => getExpenseCategories(db.masterData.expenseCategories),
     [db.masterData.expenseCategories],
@@ -862,9 +869,9 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
                   required
                 >
                   <option value="">-- {t.selectItem} --</option>
-                  {db.inventory.map((it) => (
+                  {sortItemList(db.inventory, (it) => it, 'category').map((it) => (
                     <option key={it.id} value={it.id}>
-                      {it.sku} — {it.name} ({t.stock}: {it.inHand} {it.unit})
+                      {it.sku} — {it.category || 'Uncategorized'} | {it.name} ({t.stock}: {it.inHand} {it.unit})
                     </option>
                   ))}
                 </select>

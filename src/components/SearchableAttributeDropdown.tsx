@@ -10,6 +10,14 @@ interface SearchableAttributeDropdownProps {
   searchPlaceholder?: string;
   emptyLabel?: string;
   addNewLabel?: string;
+  disabled?: boolean;
+  addNewMode?: 'inline' | 'modal';
+  modalTitle?: string;
+  modalParentLabel?: string;
+  modalParentValue?: string;
+  modalInputPlaceholder?: string;
+  duplicateErrorText?: string;
+  alwaysShowGoldAddNew?: boolean;
   onChange: (value: string) => void;
   onAddNew: (value: string) => void;
 }
@@ -23,16 +31,35 @@ export const SearchableAttributeDropdown: React.FC<SearchableAttributeDropdownPr
   searchPlaceholder = 'Search...',
   emptyLabel = 'No match found.',
   addNewLabel = '+ Add New',
+  disabled = false,
+  addNewMode = 'inline',
+  modalTitle,
+  modalParentLabel,
+  modalParentValue,
+  modalInputPlaceholder,
+  duplicateErrorText,
+  alwaysShowGoldAddNew = false,
   onChange,
   onAddNew,
 }) => {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [showAddInput, setShowAddInput] = useState(false);
+  const [showAddModal, setShowAddModal] = useState(false);
   const [newValue, setNewValue] = useState('');
+  const [modalError, setModalError] = useState('');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const addInputRef = useRef<HTMLInputElement | null>(null);
+  const modalInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (disabled && open) {
+      setOpen(false);
+      setShowAddInput(false);
+      setQuery('');
+    }
+  }, [disabled, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -61,6 +88,23 @@ export const SearchableAttributeDropdown: React.FC<SearchableAttributeDropdownPr
   }, [open]);
 
   useEffect(() => {
+    if (!showAddModal) return;
+    const handleKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setShowAddModal(false);
+        setModalError('');
+        setNewValue('');
+      }
+    };
+    document.addEventListener('keydown', handleKey);
+    const t = window.setTimeout(() => modalInputRef.current?.focus(), 30);
+    return () => {
+      document.removeEventListener('keydown', handleKey);
+      window.clearTimeout(t);
+    };
+  }, [showAddModal]);
+
+  useEffect(() => {
     if (open && !showAddInput) {
       const t = window.setTimeout(() => searchInputRef.current?.focus(), 20);
       return () => window.clearTimeout(t);
@@ -81,14 +125,17 @@ export const SearchableAttributeDropdown: React.FC<SearchableAttributeDropdownPr
   const exactQueryMatch = useMemo(
     () =>
       Boolean(queryTrimmed) &&
-      options.some((opt) => opt.toLowerCase() === queryTrimmed.toLowerCase()),
+      options.some((opt) => opt.trim().toLowerCase() === queryTrimmed.toLowerCase()),
     [options, queryTrimmed],
   );
+
+  const displayAddLabel = addNewLabel.replace(/^\+\s*/, '');
+  const cleanFieldLabel = label.replace(/\s*\(.*?\)\s*/g, '').trim();
 
   const commitAdd = (raw: string) => {
     const clean = raw.trim();
     if (!clean) return;
-    const existing = options.find((opt) => opt.toLowerCase() === clean.toLowerCase());
+    const existing = options.find((opt) => opt.trim().toLowerCase() === clean.toLowerCase());
     if (existing) {
       onChange(existing);
     } else {
@@ -101,11 +148,43 @@ export const SearchableAttributeDropdown: React.FC<SearchableAttributeDropdownPr
     setNewValue('');
   };
 
+  const commitModalAdd = () => {
+    const clean = newValue.trim();
+    if (!clean) {
+      setModalError(`Please enter ${cleanFieldLabel} name.`);
+      return;
+    }
+    const existing = options.find((opt) => opt.trim().toLowerCase() === clean.toLowerCase());
+    if (existing) {
+      setModalError(duplicateErrorText || `Ye ${cleanFieldLabel} pehle se mojood hai!`);
+      return;
+    }
+    onAddNew(clean);
+    onChange(clean);
+    setShowAddModal(false);
+    setModalError('');
+    setNewValue('');
+    setQuery('');
+    setOpen(false);
+  };
+
   const handleSelect = (opt: string) => {
     onChange(opt);
     setOpen(false);
     setShowAddInput(false);
     setQuery('');
+  };
+
+  const handleOpenAdd = () => {
+    if (addNewMode === 'modal') {
+      setNewValue(queryTrimmed);
+      setModalError('');
+      setOpen(false);
+      setShowAddModal(true);
+    } else {
+      setNewValue(queryTrimmed);
+      setShowAddInput(true);
+    }
   };
 
   return (
@@ -117,16 +196,24 @@ export const SearchableAttributeDropdown: React.FC<SearchableAttributeDropdownPr
         <button
           id={id}
           type="button"
+          disabled={disabled}
           aria-haspopup="listbox"
           aria-expanded={open}
-          onClick={() => setOpen((prev) => !prev)}
-          className="w-full flex items-center justify-between gap-2 rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-left min-h-[42px] hover:border-[#D4AF37]/70 focus:border-[#D4AF37] focus:outline-none"
+          onClick={() => {
+            if (disabled) return;
+            setOpen((prev) => !prev);
+          }}
+          className={`w-full flex items-center justify-between gap-2 rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-left min-h-[42px] focus:border-[#D4AF37] focus:outline-none ${
+            disabled
+              ? 'opacity-60 cursor-not-allowed'
+              : 'hover:border-[#D4AF37]/70 cursor-pointer'
+          }`}
         >
-          <span className={`truncate ${value ? 'text-white' : 'text-slate-400'}`}>
-            {value || placeholder}
+          <span className={`truncate ${value && !disabled ? 'text-white' : 'text-slate-400'}`}>
+            {disabled ? placeholder : value || placeholder}
           </span>
           <span className="flex items-center gap-1 shrink-0">
-            {value && (
+            {value && !disabled && (
               <span
                 role="button"
                 tabIndex={-1}
@@ -147,10 +234,10 @@ export const SearchableAttributeDropdown: React.FC<SearchableAttributeDropdownPr
         </button>
       </div>
 
-      {open && (
-        <div className="absolute z-50 mt-1.5 w-full min-w-[210px] rounded-xl border border-[#243B61] bg-[#13233F] shadow-2xl overflow-hidden">
+      {open && !disabled && (
+        <div className="absolute z-50 mt-1.5 w-full min-w-[210px] rounded-xl border border-[#243B61] bg-[#13233F] shadow-2xl overflow-hidden flex flex-col">
           {/* Search box */}
-          <div className="p-2 border-b border-[#243B61] bg-[#0A1628]/80">
+          <div className="p-2 border-b border-[#243B61] bg-[#0A1628]/80 shrink-0">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
@@ -164,7 +251,11 @@ export const SearchableAttributeDropdown: React.FC<SearchableAttributeDropdownPr
                     if (filtered.length > 0) {
                       handleSelect(filtered[0]);
                     } else if (queryTrimmed) {
-                      commitAdd(queryTrimmed);
+                      if (addNewMode === 'modal') {
+                        handleOpenAdd();
+                      } else {
+                        commitAdd(queryTrimmed);
+                      }
                     }
                   }
                 }}
@@ -175,7 +266,7 @@ export const SearchableAttributeDropdown: React.FC<SearchableAttributeDropdownPr
           </div>
 
           {/* Options list */}
-          <ul role="listbox" className="max-h-52 overflow-y-auto py-1 text-xs">
+          <ul role="listbox" className="max-h-52 overflow-y-auto py-1 text-xs flex-1">
             <li>
               <button
                 type="button"
@@ -195,7 +286,7 @@ export const SearchableAttributeDropdown: React.FC<SearchableAttributeDropdownPr
               <li className="px-3 py-2.5 text-slate-400">{emptyLabel}</li>
             ) : (
               filtered.map((opt) => {
-                const selected = value.toLowerCase() === opt.toLowerCase();
+                const selected = value.trim().toLowerCase() === opt.trim().toLowerCase();
                 return (
                   <li key={opt}>
                     <button
@@ -216,9 +307,13 @@ export const SearchableAttributeDropdown: React.FC<SearchableAttributeDropdownPr
             )}
           </ul>
 
-          {/* Add New footer */}
-          <div className="border-t border-[#243B61] bg-[#0A1628]/90 p-2">
-            {queryTrimmed && !exactQueryMatch && !showAddInput ? (
+          {/* Add New fixed footer */}
+          <div className="border-t border-[#243B61] bg-[#0A1628]/90 p-2 shrink-0">
+            {!alwaysShowGoldAddNew &&
+            addNewMode === 'inline' &&
+            queryTrimmed &&
+            !exactQueryMatch &&
+            !showAddInput ? (
               <button
                 type="button"
                 onClick={() => commitAdd(queryTrimmed)}
@@ -226,10 +321,10 @@ export const SearchableAttributeDropdown: React.FC<SearchableAttributeDropdownPr
               >
                 <Plus className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">
-                  {addNewLabel} &ldquo;{queryTrimmed}&rdquo;
+                  {displayAddLabel} &ldquo;{queryTrimmed}&rdquo;
                 </span>
               </button>
-            ) : showAddInput ? (
+            ) : addNewMode === 'inline' && showAddInput ? (
               <div className="flex items-center gap-1.5">
                 <input
                   ref={addInputRef}
@@ -242,7 +337,7 @@ export const SearchableAttributeDropdown: React.FC<SearchableAttributeDropdownPr
                       commitAdd(newValue);
                     }
                   }}
-                  placeholder={`New ${label.replace(/\s*\(.*?\)\s*/g, '')}...`}
+                  placeholder={`New ${cleanFieldLabel}...`}
                   className="flex-1 min-w-0 rounded-lg border border-[#243B61] bg-[#13233F] px-2.5 py-1.5 text-xs text-white focus:border-[#D4AF37] focus:outline-none min-h-[34px]"
                 />
                 <button
@@ -256,16 +351,113 @@ export const SearchableAttributeDropdown: React.FC<SearchableAttributeDropdownPr
             ) : (
               <button
                 type="button"
-                onClick={() => {
-                  setNewValue(queryTrimmed);
-                  setShowAddInput(true);
-                }}
-                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#D4AF37]/60 px-3 py-1.5 text-xs font-semibold text-[#D4AF37] hover:bg-[#D4AF37]/15 min-h-[34px]"
+                onClick={handleOpenAdd}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#D4AF37]/60 px-3 py-1.5 text-xs font-semibold text-[#D4AF37] hover:bg-[#D4AF37]/15 min-h-[34px] cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5 shrink-0" />
-                {addNewLabel}
+                {displayAddLabel}
               </button>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal popup when addNewMode === 'modal' (does NOT close parent Purchase Form) */}
+      {showAddModal && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-4"
+          onClick={(e) => {
+            e.stopPropagation();
+            setShowAddModal(false);
+            setModalError('');
+            setNewValue('');
+          }}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-[#D4AF37]/60 bg-[#13233F] p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-[#D4AF37]">
+                {modalTitle || `Add New ${cleanFieldLabel}`}
+              </h3>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => {
+                  setShowAddModal(false);
+                  setModalError('');
+                  setNewValue('');
+                }}
+                className="rounded-lg p-1 text-slate-400 hover:bg-[#0A1628] hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {modalParentValue && (
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">
+                  {modalParentLabel || 'Parent Category'}
+                </label>
+                <input
+                  type="text"
+                  value={modalParentValue}
+                  readOnly
+                  disabled
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628]/70 px-3 py-2 text-sm text-[#D4AF37] font-semibold min-h-[42px] cursor-not-allowed"
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">{cleanFieldLabel} Name</label>
+              <input
+                ref={modalInputRef}
+                type="text"
+                value={newValue}
+                onChange={(e) => {
+                  setNewValue(e.target.value);
+                  if (modalError) setModalError('');
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    commitModalAdd();
+                  }
+                }}
+                placeholder={modalInputPlaceholder || `Enter ${cleanFieldLabel.toLowerCase()}...`}
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-[#D4AF37] focus:outline-none min-h-[42px]"
+              />
+            </div>
+
+            {modalError && (
+              <div className="rounded-lg border border-rose-500/60 bg-rose-950/50 px-3 py-2 text-xs font-medium text-rose-200">
+                {modalError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddModal(false);
+                  setModalError('');
+                  setNewValue('');
+                }}
+                className="rounded-lg border border-[#243B61] bg-[#0A1628] px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-[#1a2e52] min-h-[38px] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={commitModalAdd}
+                className="rounded-lg bg-[#D4AF37] px-4 py-2 text-xs font-bold text-[#0A1628] hover:bg-[#c5a02e] min-h-[38px] cursor-pointer"
+              >
+                Save &amp; Select
+              </button>
+            </div>
           </div>
         </div>
       )}

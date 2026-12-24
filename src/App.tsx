@@ -1514,6 +1514,49 @@ function ABMSAppContent() {
     syncItemAttributeToFirestore(field, clean).catch(() => {});
   };
 
+  const handleAddCategory = (rawName: string) => {
+    const clean = rawName.trim();
+    if (!clean) return;
+    updateDatabase((prev) => {
+      const existing = prev.masterData.categories || [];
+      if (existing.some((c) => c.trim().toLowerCase() === clean.toLowerCase())) {
+        return prev;
+      }
+      return {
+        ...prev,
+        masterData: {
+          ...prev.masterData,
+          categories: [...existing, clean],
+        },
+      };
+    }, `Added new category: ${clean}`);
+  };
+
+  const handleAddSubCategory = (parentCategory: string, rawName: string) => {
+    const parent = parentCategory.trim();
+    const clean = rawName.trim();
+    if (!parent || !clean) return;
+    updateDatabase((prev) => {
+      const existing = prev.masterData.subCategories || [];
+      const dup = existing.some(
+        (sc) =>
+          sc.category.trim().toLowerCase() === parent.toLowerCase() &&
+          sc.name.trim().toLowerCase() === clean.toLowerCase(),
+      );
+      if (dup) return prev;
+      return {
+        ...prev,
+        masterData: {
+          ...prev.masterData,
+          subCategories: [
+            ...existing,
+            { id: `sub_${Date.now()}`, name: clean, category: parent },
+          ],
+        },
+      };
+    }, `Added new sub-category: ${clean} (${parent})`);
+  };
+
   const handleEmergencyResetAll = async () => {
     await clearWorkspaceDataInFirestore().catch(() => {});
     const today = formatDateDDMMYYYY();
@@ -1864,6 +1907,8 @@ function ABMSAppContent() {
             }}
             onOpenSticker={(item) => setStickerItem(item)}
             onAddMasterAttribute={handleAddMasterAttribute}
+            onAddCategory={handleAddCategory}
+            onAddSubCategory={handleAddSubCategory}
           />
         )}
 

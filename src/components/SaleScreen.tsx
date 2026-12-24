@@ -1,5 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { Check, FileText, Lock, Plus, RotateCcw, Search, ShoppingCart, Trash2, Truck } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  Lock,
+  Plus,
+  RotateCcw,
+  Search,
+  ShoppingCart,
+  Trash2,
+  Truck,
+} from 'lucide-react';
 import type {
   ABMSDatabase,
   InventoryItem,
@@ -21,6 +35,23 @@ import {
   resolveCheckoutShippingAddress,
 } from '../utils/calculations';
 import { formatDateDDMMYYYY, fromInputDateValue } from '../utils/dateUtils';
+import { useUI } from '../utils/i18n';
+import {
+  ITEM_SORT_OPTIONS,
+  groupItemsByCategory,
+  sortItemList,
+  sortPartiesAZ,
+  sortRecordsByNumber,
+  type ColumnSortKey,
+  type ItemSortMode,
+  type SortDirection,
+} from '../utils/itemSort';
+import {
+  computeOrderSuggestions,
+  type OrderSuggestionRow,
+  type StockOrderStatus,
+} from '../utils/ledgerAssistant';
+import { ItemDetailModal } from './ItemDetailModal';
 
 interface SaleScreenProps {
   db: ABMSDatabase;
@@ -64,42 +95,116 @@ export const SaleScreen: React.FC<SaleScreenProps> = ({
   const [successMsg, setSuccessMsg] = useState('');
   const [ownerOverrideDup, setOwnerOverrideDup] = useState(false);
 
+  const { language } = useUI();
+  const isUr = language === 'ur';
+  const [sortMode, setSortMode] = useState<ItemSortMode>('category');
+  const [columnSort, setColumnSort] = useState<{ key: ColumnSortKey; dir: SortDirection } | null>(null);
+  const [collapsedCats, setCollapsedCats] = useState<Record<string, boolean>>({});
+  const [detailItem, setDetailItem] = useState<InventoryItem | null>(null);
+
   const isOwner = currentUser.role === 'Owner';
   const canDispatch = canUserDispatch(currentUser);
   const canViewReturn = canUserViewSaleReturn(currentUser);
   const reservedByItem = useMemo(() => computeReservedStockByItem(db.sales), [db.sales]);
   const saleReturns = db.saleReturns || [];
 
+  const orderSuggestionByItemId = useMemo(() => {
+    const map = new Map<string, OrderSuggestionRow>();
+    computeOrderSuggestions(db).forEach((row) => map.set(row.itemId, row));
+    return map;
+  }, [db]);
+
   const filteredPastSales = useMemo(() => {
-    if (dispatchFilter === 'dispatched') return db.sales.filter((s) => s.dispatched);
-    if (dispatchFilter === 'not_dispatched') return db.sales.filter((s) => !s.dispatched);
-    return db.sales;
+    const base =
+      dispatchFilter === 'dispatched'
+        ? db.sales.filter((s) => s.dispatched)
+        : dispatchFilter === 'not_dispatched'
+        ? db.sales.filter((s) => !s.dispatched)
+        : db.sales;
+    return sortRecordsByNumber(base, (s) => s.invoiceNo);
   }, [db.sales, dispatchFilter]);
 
   const filteredInventory = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return db.inventory;
-    return db.inventory.filter((it) =>
-      [
-        it.sku,
-        it.name,
-        it.size,
-        it.category,
-        it.subCategory,
-        it.colour,
-        it.shape,
-        it.oneTp,
-        it.unit,
-        it.batch,
-      ]
-        .join(' ')
-        .toLowerCase()
-        .includes(q),
+    const matched = !q
+      ? db.inventory
+      : db.inventory.filter((it) =>
+          [
+            it.sku,
+            it.name,
+            it.size,
+            it.category,
+            it.subCategory,
+            it.colour,
+            it.shape,
+            it.oneTp,
+            it.unit,
+            it.batch,
+          ]
+            .join(' ')
+            .toLowerCase()
+            .includes(q),
+        );
+    return sortItemList(
+      matched,
+      (it) => ({
+        sku: it.sku,
+        name: it.name,
+        category: it.category,
+        subCategory: it.subCategory,
+        shape: it.shape,
+        size: it.size,
+        colour: it.colour,
+        stockQty: it.inHand,
+        last30DaysSaleQty: orderSuggestionByItemId.get(it.id)?.last30DaysSaleQty ?? 0,
+      }),
+      sortMode,
+      columnSort,
     );
-  }, [db.inventory, search]);
+  }, [db.inventory, search, sortMode, columnSort, orderSuggestionByItemId]);
+
+  const showCategoryGroups = sortMode === 'category' && !columnSort;
+  const groupedInventory = useMemo(
+    () => groupItemsByCategory(filteredInventory, (it) => it.category),
+    [filteredInventory],
+  );
+
+  const toggleColumnSort = (key: ColumnSortKey) => {
+    setColumnSort((prev) => {
+      if (prev && prev.key === key) {
+        return { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' };
+      }
+      return { key, dir: key === 'stock' || key === 'sale' ? 'desc' : 'asc' };
+    });
+  };
+
+  const renderSortArrow = (key: ColumnSortKey) => {
+    if (!columnSort || columnSort.key !== key) return null;
+    return columnSort.dir === 'asc' ? (
+      <ArrowUp className="w-3 h-3 inline ms-0.5 text-[#D4AF37]" />
+    ) : (
+      <ArrowDown className="w-3 h-3 inline ms-0.5 text-[#D4AF37]" />
+    );
+  };
+
+  const getStatusBadge = (status: StockOrderStatus) => {
+    if (status === 'urgent') {
+      return { label: 'Urgent', cls: 'border-red-500/50 bg-red-950/60 text-red-300' };
+    }
+    if (status === 'soon') {
+      return { label: 'Order Soon', cls: 'border-amber-500/50 bg-amber-950/60 text-amber-300' };
+    }
+    if (status === 'high') {
+      return { label: 'Stock High', cls: 'border-emerald-500/50 bg-emerald-950/60 text-emerald-300' };
+    }
+    if (status === 'normal') {
+      return { label: 'Normal', cls: 'border-sky-500/50 bg-sky-950/60 text-sky-300' };
+    }
+    return { label: 'No Sale', cls: 'border-slate-500/40 bg-slate-800/70 text-slate-300' };
+  };
 
   const customersList = useMemo(
-    () => db.parties.filter((p) => p.type === 'customer'),
+    () => sortPartiesAZ(db.parties.filter((p) => p.type === 'customer')),
     [db.parties],
   );
 
@@ -309,49 +414,106 @@ export const SaleScreen: React.FC<SaleScreenProps> = ({
   return (
     <div className="space-y-6">
       {/* Search & Stock Selection */}
-      <div className="rounded-xl border border-[#243B61] bg-[#13233F] p-5">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+      <div className="rounded-xl border border-[#243B61] bg-[#13233F] p-4 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold text-white">New Sale &amp; Stock Search</h2>
             <p className="text-xs text-slate-400">
-              In Hand stock is locked — over-selling is strictly blocked.
+              In Hand stock is locked — over-selling is strictly blocked. Click item Code/Name for full detail &amp; photo.
             </p>
           </div>
-          <div className="relative w-full sm:w-80">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              aria-label="Search sale inventory"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search SKU, Name, Size, Colour, Batch..."
-              className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] pl-9 pr-3 py-2 text-sm text-white placeholder-slate-500 focus:border-[#D4AF37] focus:outline-none min-h-[42px]"
-            />
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <div className="relative w-full sm:w-72">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                aria-label="Search sale inventory"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search SKU, Name, Size, Colour, Batch..."
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] pl-9 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-[#D4AF37] focus:outline-none min-h-[38px]"
+              />
+            </div>
+            <select
+              aria-label="Sort sale inventory"
+              value={sortMode}
+              onChange={(e) => {
+                setSortMode(e.target.value as ItemSortMode);
+                setColumnSort(null);
+              }}
+              className="rounded-lg border border-[#243B61] bg-[#0A1628] px-2.5 py-1.5 text-xs text-white focus:border-[#D4AF37] focus:outline-none min-h-[38px]"
+            >
+              {ITEM_SORT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {isUr ? opt.labelUr : opt.labelEn}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-[11px] text-left border-collapse min-w-[980px]">
+          <table className="w-full text-[11px] text-left border-collapse min-w-[1080px]">
             <thead>
               <tr className="border-b border-[#243B61] text-[#D4AF37] bg-[#0A1628]">
-                <th className="py-2 px-1.5 whitespace-nowrap">SKU</th>
-                <th className="py-2 px-1.5 min-w-[120px]">Name</th>
-                <th className="py-2 px-1.5 text-right whitespace-nowrap">In Hand</th>
-                <th className="py-2 px-1.5 text-right whitespace-nowrap">Reserved</th>
-                <th className="py-2 px-1.5 text-right whitespace-nowrap">Available</th>
-                <th className="py-2 px-1.5 whitespace-nowrap">Size</th>
-                <th className="py-2 px-1.5 whitespace-nowrap">Category</th>
-                <th className="py-2 px-1.5 whitespace-nowrap">Sub Cat</th>
-                <th className="py-2 px-1.5 whitespace-nowrap">Colour</th>
-                <th className="py-2 px-1.5 whitespace-nowrap">Shape</th>
-                <th className="py-2 px-1.5 whitespace-nowrap">1TP</th>
-                <th className="py-2 px-1.5 whitespace-nowrap">Unit</th>
-                <th className="py-2 px-1.5 whitespace-nowrap">Batch #</th>
-                <th className="py-2 px-1.5 text-right whitespace-nowrap">Cent</th>
-                <th className="py-2 px-1.5 text-right whitespace-nowrap">Freight</th>
-                <th className="py-2 px-1.5 text-right whitespace-nowrap">Price</th>
-                <th className="py-2 px-1.5 whitespace-nowrap">Qty &amp; Pricing</th>
-                <th className="py-2 px-1.5 sticky right-0 bg-[#0A1628] text-center whitespace-nowrap shadow-[-4px_0_8px_rgba(0,0,0,0.25)]">
+                <th
+                  onClick={() => toggleColumnSort('sku')}
+                  className="py-1.5 px-2 whitespace-nowrap cursor-pointer select-none hover:text-white"
+                >
+                  Code/SKU {renderSortArrow('sku')}
+                </th>
+                <th
+                  onClick={() => toggleColumnSort('category')}
+                  className="py-1.5 px-2 whitespace-nowrap cursor-pointer select-none hover:text-white"
+                >
+                  Category {renderSortArrow('category')}
+                </th>
+                <th
+                  onClick={() => toggleColumnSort('subCategory')}
+                  className="py-1.5 px-2 whitespace-nowrap cursor-pointer select-none hover:text-white"
+                >
+                  Sub-Category {renderSortArrow('subCategory')}
+                </th>
+                <th
+                  onClick={() => toggleColumnSort('shape')}
+                  className="py-1.5 px-2 whitespace-nowrap cursor-pointer select-none hover:text-white"
+                >
+                  Shape {renderSortArrow('shape')}
+                </th>
+                <th
+                  onClick={() => toggleColumnSort('size')}
+                  className="py-1.5 px-2 whitespace-nowrap cursor-pointer select-none hover:text-white"
+                >
+                  Size {renderSortArrow('size')}
+                </th>
+                <th
+                  onClick={() => toggleColumnSort('colour')}
+                  className="py-1.5 px-2 whitespace-nowrap cursor-pointer select-none hover:text-white"
+                >
+                  Colour {renderSortArrow('colour')}
+                </th>
+                <th
+                  onClick={() => toggleColumnSort('name')}
+                  className="py-1.5 px-2 whitespace-nowrap cursor-pointer select-none hover:text-white max-w-[200px]"
+                >
+                  Item Name {renderSortArrow('name')}
+                </th>
+                <th
+                  onClick={() => toggleColumnSort('stock')}
+                  className="py-1.5 px-2 text-right whitespace-nowrap cursor-pointer select-none hover:text-white"
+                >
+                  Stock {renderSortArrow('stock')}
+                </th>
+                <th
+                  onClick={() => toggleColumnSort('sale')}
+                  className="py-1.5 px-2 text-right whitespace-nowrap cursor-pointer select-none hover:text-white"
+                >
+                  Last 30d Sale {renderSortArrow('sale')}
+                </th>
+                <th className="py-1.5 px-2 whitespace-nowrap">Status</th>
+                <th className="py-1.5 px-2 text-right whitespace-nowrap">Price</th>
+                <th className="py-1.5 px-2 whitespace-nowrap">Qty &amp; Pricing</th>
+                <th className="py-1.5 px-2 sticky right-0 bg-[#0A1628] text-center whitespace-nowrap shadow-[-4px_0_8px_rgba(0,0,0,0.25)]">
                   Add
                 </th>
               </tr>
@@ -359,105 +521,163 @@ export const SaleScreen: React.FC<SaleScreenProps> = ({
             <tbody>
               {filteredInventory.length === 0 ? (
                 <tr>
-                  <td colSpan={18} className="py-6 text-center text-slate-400">
+                  <td colSpan={13} className="py-6 text-center text-slate-400">
                     No matching items found in inventory.
                   </td>
                 </tr>
               ) : (
-                filteredInventory.map((item) => {
-                  const mode = priceMode[item.id] || 'manual';
-                  const reserved = reservedByItem[item.id] || 0;
-                  const available = Math.max(0, Number((item.inHand - reserved).toFixed(3)));
+                (showCategoryGroups
+                  ? groupedInventory
+                  : [{ key: '__ALL__', label: '', items: filteredInventory }]
+                ).map((grp) => {
+                  const isCollapsed = showCategoryGroups && Boolean(collapsedCats[grp.key]);
                   return (
-                    <tr
-                      key={item.id}
-                      className="border-b border-[#243B61]/70 hover:bg-[#0A1628]/60"
-                    >
-                      <td className="py-2 px-1.5 font-mono-num font-semibold text-[#D4AF37] whitespace-nowrap">
-                        {item.sku}
-                      </td>
-                      <td className="py-2 px-1.5 font-medium text-white min-w-[120px]">
-                        {item.name}
-                      </td>
-                      <td className="py-2 px-1.5 text-right font-mono-num font-bold text-emerald-300 whitespace-nowrap">
-                        {item.inHand}
-                      </td>
-                      <td className="py-2 px-1.5 text-right font-mono-num text-amber-300 whitespace-nowrap">
-                        {reserved > 0 ? reserved : '—'}
-                      </td>
-                      <td className="py-2 px-1.5 text-right font-mono-num font-bold text-sky-300 whitespace-nowrap">
-                        {available}
-                      </td>
-                      <td className="py-2 px-1.5">{item.size}</td>
-                      <td className="py-2 px-1.5">{item.category}</td>
-                      <td className="py-2 px-1.5">{item.subCategory}</td>
-                      <td className="py-2 px-1.5">{item.colour}</td>
-                      <td className="py-2 px-1.5">{item.shape}</td>
-                      <td className="py-2 px-1.5">{item.oneTp}</td>
-                      <td className="py-2 px-1.5">{item.unit}</td>
-                      <td className="py-2 px-1.5 font-mono-num whitespace-nowrap">{item.batch}</td>
-                      <td className="py-2 px-1.5 text-right font-mono-num">{item.centRmb}</td>
-                      <td className="py-2 px-1.5 text-right font-mono-num">{item.freight}</td>
-                      <td className="py-2 px-1.5 text-right font-mono-num text-white whitespace-nowrap">
-                        {formatPKR(item.salePricePkr)}
-                      </td>
-                      <td className="py-2 px-1.5">
-                        <div className="flex items-center gap-1">
-                          <input
-                            type="number"
-                            step="any"
-                            min="0.01"
-                            max={available}
-                            aria-label={`Quantity for ${item.sku}`}
-                            value={qtyInputs[item.id] ?? '1'}
-                            onChange={(e) =>
-                              setQtyInputs((p) => ({ ...p, [item.id]: e.target.value }))
-                            }
-                            className="w-14 rounded border border-[#243B61] bg-[#0A1628] px-1.5 py-1 text-[11px] font-mono-num text-white"
-                          />
-                          <select
-                            aria-label={`Pricing mode for ${item.sku}`}
-                            value={mode}
-                            onChange={(e) =>
-                              setPriceMode((p) => ({
-                                ...p,
-                                [item.id]: e.target.value as PricingMode,
-                              }))
-                            }
-                            className="rounded border border-[#243B61] bg-[#0A1628] px-1 py-1 text-[11px] text-white"
-                          >
-                            <option value="manual">Base / Manual</option>
-                            <option value="+10%">+10%</option>
-                            <option value="+15%">+15%</option>
-                            <option value="+20%">+20%</option>
-                            <option value="custom%">Custom %</option>
-                          </select>
-                          {(mode === 'custom%' || mode === 'manual') && (
-                            <input
-                              type="number"
-                              aria-label={`Custom rate or percent for ${item.sku}`}
-                              placeholder={mode === 'custom%' ? '%' : String(item.salePricePkr)}
-                              value={customVal[item.id] ?? ''}
-                              onChange={(e) =>
-                                setCustomVal((p) => ({ ...p, [item.id]: e.target.value }))
-                              }
-                              className="w-16 rounded border border-[#243B61] bg-[#0A1628] px-1.5 py-1 text-[11px] font-mono-num text-white"
-                            />
-                          )}
-                        </div>
-                      </td>
-                      <td className="py-2 px-1.5 sticky right-0 bg-[#13233F] shadow-[-4px_0_8px_rgba(0,0,0,0.25)]">
-                        <button
-                          type="button"
-                          disabled={available <= 0}
-                          onClick={() => handleAddToCart(item)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[#D4AF37] px-2.5 py-1.5 text-[11px] font-bold text-[#0A1628] hover:bg-[#c5a02e] disabled:opacity-40 min-h-[34px] whitespace-nowrap"
+                    <React.Fragment key={grp.key}>
+                      {showCategoryGroups && (
+                        <tr
+                          onClick={() =>
+                            setCollapsedCats((prev) => ({ ...prev, [grp.key]: !prev[grp.key] }))
+                          }
+                          className="bg-[#0D1E38] border-y border-[#D4AF37]/30 cursor-pointer hover:bg-[#162C4E]"
                         >
-                          <Plus className="w-3.5 h-3.5" />
-                          Add
-                        </button>
-                      </td>
-                    </tr>
+                          <td colSpan={13} className="py-1 px-2 text-[11px] font-bold text-[#D4AF37] whitespace-nowrap">
+                            <span className="inline-flex items-center gap-1.5">
+                              {isCollapsed ? (
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              )}
+                              --- {grp.label} ({grp.items.length}) ---
+                            </span>
+                          </td>
+                        </tr>
+                      )}
+                      {!isCollapsed &&
+                        grp.items.map((item) => {
+                          const mode = priceMode[item.id] || 'manual';
+                          const reserved = reservedByItem[item.id] || 0;
+                          const available = Math.max(0, Number((item.inHand - reserved).toFixed(3)));
+                          const sug = orderSuggestionByItemId.get(item.id);
+                          const last30 = sug?.last30DaysSaleQty ?? 0;
+                          const badge = getStatusBadge(sug?.status ?? 'no_sale');
+                          return (
+                            <tr
+                              key={item.id}
+                              className="border-b border-[#243B61]/60 hover:bg-[#0A1628]/70"
+                            >
+                              <td
+                                onClick={() => setDetailItem(item)}
+                                className="py-1.5 px-2 font-mono-num font-semibold text-[#D4AF37] whitespace-nowrap cursor-pointer hover:underline"
+                                title="Click for item details & photo"
+                              >
+                                {item.sku}
+                              </td>
+                              <td className="py-1.5 px-2 whitespace-nowrap text-slate-200">
+                                {item.category || '—'}
+                              </td>
+                              <td className="py-1.5 px-2 whitespace-nowrap text-slate-300">
+                                {item.subCategory || '—'}
+                              </td>
+                              <td className="py-1.5 px-2 whitespace-nowrap text-slate-300">
+                                {item.shape || '—'}
+                              </td>
+                              <td className="py-1.5 px-2 whitespace-nowrap font-mono-num text-slate-200">
+                                {item.size || '—'}
+                              </td>
+                              <td className="py-1.5 px-2 whitespace-nowrap text-slate-300">
+                                {item.colour || '—'}
+                              </td>
+                              <td
+                                onClick={() => setDetailItem(item)}
+                                className="py-1.5 px-2 font-medium text-white whitespace-nowrap max-w-[200px] truncate cursor-pointer hover:text-[#D4AF37]"
+                                title={item.name}
+                              >
+                                {item.name}
+                              </td>
+                              <td
+                                className="py-1.5 px-2 text-right font-mono-num font-bold whitespace-nowrap"
+                                title={`In Hand: ${item.inHand} | Reserved: ${reserved} | Available: ${available}`}
+                              >
+                                <span className={available > 0 ? 'text-emerald-300' : 'text-red-300'}>
+                                  {item.inHand} {item.unit}
+                                </span>
+                                {reserved > 0 && (
+                                  <span className="ms-1 text-[10px] font-semibold text-amber-300">
+                                    (Av:{available})
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap text-slate-200">
+                                {last30 > 0 ? `${last30}` : 'No Sale'}
+                              </td>
+                              <td className="py-1.5 px-2 whitespace-nowrap">
+                                <span className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
+                                  {badge.label}
+                                </span>
+                              </td>
+                              <td className="py-1.5 px-2 text-right font-mono-num text-white whitespace-nowrap">
+                                {formatPKR(item.salePricePkr)}
+                              </td>
+                              <td className="py-1.5 px-2 whitespace-nowrap">
+                                <div className="flex items-center gap-1">
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    min="0.01"
+                                    max={available}
+                                    aria-label={`Quantity for ${item.sku}`}
+                                    value={qtyInputs[item.id] ?? '1'}
+                                    onChange={(e) =>
+                                      setQtyInputs((p) => ({ ...p, [item.id]: e.target.value }))
+                                    }
+                                    className="w-12 rounded border border-[#243B61] bg-[#0A1628] px-1 py-0.5 text-[11px] font-mono-num text-white"
+                                  />
+                                  <select
+                                    aria-label={`Pricing mode for ${item.sku}`}
+                                    value={mode}
+                                    onChange={(e) =>
+                                      setPriceMode((p) => ({
+                                        ...p,
+                                        [item.id]: e.target.value as PricingMode,
+                                      }))
+                                    }
+                                    className="rounded border border-[#243B61] bg-[#0A1628] px-1 py-0.5 text-[11px] text-white"
+                                  >
+                                    <option value="manual">Manual</option>
+                                    <option value="+10%">+10%</option>
+                                    <option value="+15%">+15%</option>
+                                    <option value="+20%">+20%</option>
+                                    <option value="custom%">Custom %</option>
+                                  </select>
+                                  {(mode === 'custom%' || mode === 'manual') && (
+                                    <input
+                                      type="number"
+                                      aria-label={`Custom rate or percent for ${item.sku}`}
+                                      placeholder={mode === 'custom%' ? '%' : String(item.salePricePkr)}
+                                      value={customVal[item.id] ?? ''}
+                                      onChange={(e) =>
+                                        setCustomVal((p) => ({ ...p, [item.id]: e.target.value }))
+                                      }
+                                      className="w-14 rounded border border-[#243B61] bg-[#0A1628] px-1 py-0.5 text-[11px] font-mono-num text-white"
+                                    />
+                                  )}
+                                </div>
+                              </td>
+                              <td className="py-1.5 px-2 sticky right-0 bg-[#13233F] shadow-[-4px_0_8px_rgba(0,0,0,0.25)] whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  disabled={available <= 0}
+                                  onClick={() => handleAddToCart(item)}
+                                  className="inline-flex items-center gap-0.5 rounded bg-[#D4AF37] px-2 py-1 text-[11px] font-bold text-[#0A1628] hover:bg-[#c5a02e] disabled:opacity-40 whitespace-nowrap"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                  Add
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </React.Fragment>
                   );
                 })
               )}
@@ -794,18 +1014,18 @@ export const SaleScreen: React.FC<SaleScreenProps> = ({
           </div>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-xs text-left border-collapse min-w-[920px]">
+          <table className="w-full text-[11px] text-left border-collapse min-w-[920px]">
             <thead>
               <tr className="border-b border-[#243B61] bg-[#0A1628] text-[#D4AF37]">
-                <th className="py-2.5 px-3">Invoice No</th>
-                <th className="py-2.5 px-3">Date</th>
-                <th className="py-2.5 px-3">Delivery Date</th>
-                <th className="py-2.5 px-3">Customer</th>
-                <th className="py-2.5 px-3">City</th>
-                <th className="py-2.5 px-3 text-right">Grand Total</th>
-                <th className="py-2.5 px-3 text-right">Paid</th>
-                <th className="py-2.5 px-3">Dispatch Status</th>
-                <th className="py-2.5 px-3">Actions</th>
+                <th className="py-1.5 px-2 whitespace-nowrap">Invoice No</th>
+                <th className="py-1.5 px-2 whitespace-nowrap">Date</th>
+                <th className="py-1.5 px-2 whitespace-nowrap">Delivery Date</th>
+                <th className="py-1.5 px-2 whitespace-nowrap">Customer</th>
+                <th className="py-1.5 px-2 whitespace-nowrap">City</th>
+                <th className="py-1.5 px-2 text-right whitespace-nowrap">Grand Total</th>
+                <th className="py-1.5 px-2 text-right whitespace-nowrap">Paid</th>
+                <th className="py-1.5 px-2 whitespace-nowrap">Dispatch &amp; Due</th>
+                <th className="py-1.5 px-2 whitespace-nowrap">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -821,31 +1041,36 @@ export const SaleScreen: React.FC<SaleScreenProps> = ({
                   const netTotal = Math.max(0, sale.grandTotal - retSummary.totalReturnedAmount);
                   const due = Math.max(0, netTotal - sale.paidAmount);
                   return (
-                    <tr key={sale.id} className="border-b border-[#243B61]/70">
-                      <td className="py-2.5 px-3 font-mono-num font-bold text-[#D4AF37]">
+                    <tr key={sale.id} className="border-b border-[#243B61]/60 hover:bg-[#0A1628]/60">
+                      <td className="py-1.5 px-2 font-mono-num font-bold text-[#D4AF37] whitespace-nowrap">
                         {sale.invoiceNo}
                       </td>
-                      <td className="py-2.5 px-3 font-mono-num">{sale.date}</td>
-                      <td className="py-2.5 px-3 font-mono-num text-slate-200">
+                      <td className="py-1.5 px-2 font-mono-num whitespace-nowrap">{sale.date}</td>
+                      <td className="py-1.5 px-2 font-mono-num text-slate-200 whitespace-nowrap">
                         {sale.expectedDelivery || '—'}
                       </td>
-                      <td className="py-2.5 px-3 text-white font-medium">{sale.customerName}</td>
-                      <td className="py-2.5 px-3">{sale.city || '—'}</td>
-                      <td className="py-2.5 px-3 text-right font-mono-num font-semibold text-white">
+                      <td
+                        className="py-1.5 px-2 text-white font-medium whitespace-nowrap max-w-[180px] truncate"
+                        title={sale.customerName}
+                      >
+                        {sale.customerName}
+                      </td>
+                      <td className="py-1.5 px-2 whitespace-nowrap">{sale.city || '—'}</td>
+                      <td className="py-1.5 px-2 text-right font-mono-num font-semibold text-white whitespace-nowrap">
                         {formatPKR(sale.grandTotal)}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono-num">
+                      <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap">
                         {formatPKR(sale.paidAmount)}
                       </td>
-                      <td className="py-2.5 px-3">
-                        <div className="flex flex-col items-start gap-1">
+                      <td className="py-1.5 px-2 whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
                           {sale.dispatched ? (
-                            <span className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-950/60 px-2 py-0.5 text-[11px] font-bold text-emerald-200">
-                              <Lock className="w-3 h-3" /> Dispatched
+                            <span className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-950/60 px-1.5 py-0.5 text-[10px] font-bold text-emerald-200">
+                              <Lock className="w-2.5 h-2.5" /> Dispatched
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-950/60 px-2 py-0.5 text-[11px] font-bold text-amber-200">
-                              <Truck className="w-3 h-3" /> Not Dispatched
+                            <span className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-950/60 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                              <Truck className="w-2.5 h-2.5" /> Not Dispatched
                             </span>
                           )}
                           <span className={`text-[10px] ${due > 0 ? 'text-red-300' : 'text-emerald-300'}`}>
@@ -853,27 +1078,25 @@ export const SaleScreen: React.FC<SaleScreenProps> = ({
                           </span>
                           {retSummary.isFullyReturned && (
                             <span className="text-[10px] font-semibold text-sky-300">
-                              Fully Returned
+                              Full Ret.
                             </span>
                           )}
                           {retSummary.isPartiallyReturned && (
                             <span className="text-[10px] font-semibold text-sky-300">
-                              Partially Returned (-{formatPKR(retSummary.totalReturnedAmount)})
+                              Part Ret. (-{formatPKR(retSummary.totalReturnedAmount)})
                             </span>
                           )}
                         </div>
                       </td>
-                      <td className="py-2.5 px-3">
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => onOpenInvoice(sale)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-[#D4AF37] px-3 py-1.5 text-xs font-bold text-[#0A1628] hover:bg-[#c5a02e]"
-                          >
-                            <FileText className="w-3.5 h-3.5" />
-                            Open
-                          </button>
-                        </div>
+                      <td className="py-1.5 px-2 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => onOpenInvoice(sale)}
+                          className="inline-flex items-center gap-1 rounded bg-[#D4AF37] px-2.5 py-1 text-[11px] font-bold text-[#0A1628] hover:bg-[#c5a02e]"
+                        >
+                          <FileText className="w-3 h-3" />
+                          Open
+                        </button>
                       </td>
                     </tr>
                   );
@@ -883,6 +1106,14 @@ export const SaleScreen: React.FC<SaleScreenProps> = ({
           </table>
         </div>
       </div>
+
+      <ItemDetailModal
+        item={detailItem}
+        reservedQty={detailItem ? reservedByItem[detailItem.id] || 0 : 0}
+        suggestion={detailItem ? orderSuggestionByItemId.get(detailItem.id) || null : null}
+        isUr={isUr}
+        onClose={() => setDetailItem(null)}
+      />
     </div>
   );
 };

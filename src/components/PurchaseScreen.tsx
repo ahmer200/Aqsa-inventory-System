@@ -22,6 +22,7 @@ import {
 } from '../utils/calculations';
 import { formatDateDDMMYYYY, formatPKTDateTime } from '../utils/dateUtils';
 import { useUI } from '../utils/i18n';
+import { sortRecordsByNumber } from '../utils/itemSort';
 import { SearchableAttributeDropdown } from './SearchableAttributeDropdown';
 
 interface PurchaseScreenProps {
@@ -34,6 +35,8 @@ interface PurchaseScreenProps {
   ) => void;
   onOpenSticker: (item: InventoryItem) => void;
   onAddMasterAttribute: (field: 'sizes' | 'colours' | 'shapes', value: string) => void;
+  onAddCategory: (name: string) => void;
+  onAddSubCategory: (category: string, name: string) => void;
 }
 
 export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
@@ -42,6 +45,8 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
   onAddPurchase,
   onOpenSticker,
   onAddMasterAttribute,
+  onAddCategory,
+  onAddSubCategory,
 }) => {
   const { language } = useUI();
   const isUr = language === 'ur';
@@ -100,7 +105,7 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
   }, [db.masterData.subCategories, db.purchases, historyCatFilter]);
 
   const filteredPurchases = useMemo(() => {
-    return db.purchases.filter((p) => {
+    const matched = db.purchases.filter((p) => {
       if (
         historyCatFilter !== 'All' &&
         p.category.trim().toLowerCase() !== historyCatFilter.trim().toLowerCase()
@@ -118,6 +123,7 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
       }
       return true;
     });
+    return sortRecordsByNumber(matched, (p) => p.sku);
   }, [db.purchases, historyCatFilter, historySubFilter]);
 
   const centNum = Math.max(0, Number(centRmb) || 0);
@@ -313,45 +319,53 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
             />
           </div>
 
-          <div>
-            <label htmlFor="purchase-category" className="block text-xs text-slate-300 mb-1">
-              Category
-            </label>
-            <select
-              id="purchase-category"
-              value={category}
-              onChange={(e) => {
-                setCategory(e.target.value);
-                setSubCategory('');
-              }}
-              className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
-            >
-              {db.masterData.categories.map((c) => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
-          </div>
+          <SearchableAttributeDropdown
+            id="purchase-category"
+            label={isUr ? 'کیٹیگری' : 'Category'}
+            value={category}
+            options={db.masterData.categories}
+            placeholder={isUr ? 'اختیاری / خالی' : 'Optional / None'}
+            searchPlaceholder={isUr ? 'کیٹیگری تلاش کریں...' : 'Search category (e.g. CZ)...'}
+            emptyLabel={isUr ? 'کوئی کیٹیگری نہیں ملی' : 'No matching category.'}
+            addNewLabel={isUr ? '+ نیا شامل کریں' : '+ Add New'}
+            addNewMode="modal"
+            alwaysShowGoldAddNew
+            modalTitle={isUr ? 'نئی کیٹیگری شامل کریں' : 'Add New Category'}
+            modalInputPlaceholder={isUr ? 'مثلاً CZ, Zircon...' : 'e.g. CZ, Zircon...'}
+            duplicateErrorText="Ye Category pehle se mojood hai!"
+            onChange={(val) => {
+              setCategory(val);
+              setSubCategory('');
+            }}
+            onAddNew={(val) => onAddCategory(val)}
+          />
 
-          <div>
-            <label htmlFor="purchase-sub-category" className="block text-xs text-slate-300 mb-1">
-              Sub Category (Optional)
-            </label>
-            <select
-              id="purchase-sub-category"
-              value={subCategory}
-              onChange={(e) => setSubCategory(e.target.value)}
-              className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
-            >
-              <option value="">
-                {formSubCategories.length === 0 ? '-- No Sub-Categories --' : '-- Optional / None --'}
-              </option>
-              {formSubCategories.map((sc) => (
-                <option key={sc.id} value={sc.name}>
-                  {sc.name}
-                </option>
-              ))}
-            </select>
-          </div>
+          <SearchableAttributeDropdown
+            id="purchase-sub-category"
+            label={isUr ? 'سب کیٹیگری (اختیاری)' : 'Sub Category (Optional)'}
+            value={subCategory}
+            options={formSubCategories.map((sc) => sc.name)}
+            disabled={!category.trim()}
+            placeholder={
+              !category.trim()
+                ? 'Pehle Category Select Karo'
+                : isUr
+                ? 'اختیاری / خالی'
+                : 'Optional / None'
+            }
+            searchPlaceholder={isUr ? 'سب کیٹیگری تلاش کریں...' : 'Search sub-category...'}
+            emptyLabel={isUr ? 'کوئی سب کیٹیگری نہیں ملی' : 'No matching sub-category.'}
+            addNewLabel={isUr ? '+ نیا شامل کریں' : '+ Add New'}
+            addNewMode="modal"
+            alwaysShowGoldAddNew
+            modalTitle={isUr ? 'نئی سب کیٹیگری شامل کریں' : 'Add New Sub-Category'}
+            modalParentLabel={isUr ? 'کیٹیگری' : 'Category'}
+            modalParentValue={category}
+            modalInputPlaceholder={isUr ? 'سب کیٹیگری کا نام لکھیں...' : 'Enter sub-category name...'}
+            duplicateErrorText="Ye Sub-Category is Category me pehle se mojood hai!"
+            onChange={setSubCategory}
+            onAddNew={(val) => onAddSubCategory(category, val)}
+          />
 
           <SearchableAttributeDropdown
             id="purchase-size"
@@ -679,17 +693,17 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
           </div>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-xs text-left border-collapse min-w-[880px]">
+          <table className="w-full text-[11px] text-left border-collapse min-w-[880px]">
             <thead>
               <tr className="border-b border-[#243B61] bg-[#0A1628] text-[#D4AF37]">
-                <th className="py-2.5 px-3">Date</th>
-                <th className="py-2.5 px-3">SKU</th>
-                <th className="py-2.5 px-3">Item</th>
-                <th className="py-2.5 px-3">Category / Sub-Category</th>
-                <th className="py-2.5 px-3">Supplier</th>
-                <th className="py-2.5 px-3 text-right">Qty</th>
-                <th className="py-2.5 px-3 text-right">{isUr ? 'کل لاٹ لاگت' : 'Total Lot Cost'}</th>
-                <th className="py-2.5 px-3 text-right">Paid</th>
+                <th className="py-1.5 px-2 whitespace-nowrap">Date</th>
+                <th className="py-1.5 px-2 whitespace-nowrap">SKU</th>
+                <th className="py-1.5 px-2 whitespace-nowrap">Item</th>
+                <th className="py-1.5 px-2 whitespace-nowrap">Category / Sub-Category</th>
+                <th className="py-1.5 px-2 whitespace-nowrap">Supplier</th>
+                <th className="py-1.5 px-2 text-right whitespace-nowrap">Qty</th>
+                <th className="py-1.5 px-2 text-right whitespace-nowrap">{isUr ? 'کل لاٹ لاگت' : 'Total Lot Cost'}</th>
+                <th className="py-1.5 px-2 text-right whitespace-nowrap">Paid</th>
               </tr>
             </thead>
             <tbody>
@@ -701,19 +715,21 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
                 </tr>
               ) : (
                 filteredPurchases.map((p) => (
-                  <tr key={p.id} className="border-b border-[#243B61]/70">
-                    <td className="py-2.5 px-3 font-mono-num">{p.date}</td>
-                    <td className="py-2.5 px-3 font-mono-num text-[#D4AF37] font-semibold">{p.sku}</td>
-                    <td className="py-2.5 px-3 text-white">{p.name}</td>
-                    <td className="py-2.5 px-3 text-slate-200">
+                  <tr key={p.id} className="border-b border-[#243B61]/60 hover:bg-[#0A1628]/60">
+                    <td className="py-1.5 px-2 font-mono-num whitespace-nowrap">{p.date}</td>
+                    <td className="py-1.5 px-2 font-mono-num text-[#D4AF37] font-semibold whitespace-nowrap">{p.sku}</td>
+                    <td className="py-1.5 px-2 text-white whitespace-nowrap max-w-[220px] truncate" title={p.name}>
+                      {p.name}
+                    </td>
+                    <td className="py-1.5 px-2 text-slate-200 whitespace-nowrap">
                       {formatCategoryWithSub(p.category, p.subCategory)}
                     </td>
-                    <td className="py-2.5 px-3">{p.supplier}</td>
-                    <td className="py-2.5 px-3 text-right font-mono-num">{p.qty} {p.unit}</td>
-                    <td className="py-2.5 px-3 text-right font-mono-num text-white">
+                    <td className="py-1.5 px-2 whitespace-nowrap">{p.supplier}</td>
+                    <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap">{p.qty} {p.unit}</td>
+                    <td className="py-1.5 px-2 text-right font-mono-num text-white whitespace-nowrap">
                       {p.costPerGramPkr ? formatPKR(p.totalCostPkr) : '—'}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono-num">{formatPKR(p.paidAmount)}</td>
+                    <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap">{formatPKR(p.paidAmount)}</td>
                   </tr>
                 ))
               )}

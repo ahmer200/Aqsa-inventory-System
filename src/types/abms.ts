@@ -111,6 +111,8 @@ export interface InventoryItem {
   supplier: string;
   remarks: string;
   updatedAt: string;
+  /** Optional image shown ONLY inside Item Detail popup (never in list rows) */
+  photoUrl?: string;
   /** Gram-based Cost Audit fields ONLY (never auto-sets salePricePkr or invoice rate) */
   pieces?: number;
   totalWeightGrams?: number;

@@ -1,5 +1,20 @@
 import React, { useMemo, useState } from 'react';
-import { Download, Edit3, Lock, Plus, QrCode, Search, Trash2, X } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  Edit3,
+  LayoutGrid,
+  List,
+  Lock,
+  Plus,
+  QrCode,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   downloadSampleInventoryExcel,
   exportInventoryExcel,
@@ -16,15 +31,27 @@ import {
   COST_AUDIT_MULTIPLIER,
   calcCostPerGramPkr,
   calcLotTotalCostAuditPkr,
-  calcRmbTotal,
   computeReservedStockByItem,
   formatAuditPKR,
-  formatCategoryWithSub,
   formatCostPerGram,
   getSubCategoriesForCategory,
 } from '../utils/calculations';
 import { formatDateDDMMYYYY, formatPKTDateTime } from '../utils/dateUtils';
 import { useUI } from '../utils/i18n';
+import {
+  ITEM_SORT_OPTIONS,
+  groupItemsByCategory,
+  sortItemList,
+  type ColumnSortKey,
+  type ItemSortMode,
+  type SortDirection,
+} from '../utils/itemSort';
+import {
+  computeOrderSuggestions,
+  type OrderSuggestionRow,
+  type StockOrderStatus,
+} from '../utils/ledgerAssistant';
+import { ItemDetailModal } from './ItemDetailModal';
 import { SearchableAttributeDropdown } from './SearchableAttributeDropdown';
 
 interface InventoryScreenProps {
@@ -54,6 +81,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [subCategoryFilter, setSubCategoryFilter] = useState('All');
+  const [statusFilter, setStatusFilter] = useState<'all' | StockOrderStatus>('all');
+  const [viewMode, setViewMode] = useState<'list' | 'card'>('list');
+  const [sortMode, setSortMode] = useState<ItemSortMode>('category');
+  const [columnSort, setColumnSort] = useState<{ key: ColumnSortKey; dir: SortDirection } | null>(null);
+  const [collapsedCats, setCollapsedCats] = useState<Record<string, boolean>>({});
+  const [detailItem, setDetailItem] = useState<InventoryItem | null>(null);
   const [rmbInput, setRmbInput] = useState(String(db.settings.rmbRate));
   const [excelError, setExcelError] = useState('');
   const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
@@ -222,9 +255,20 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     return Array.from(names).sort((a, b) => a.localeCompare(b));
   }, [db.masterData.subCategories, db.inventory, categoryFilter]);
 
+  const orderSuggestionByItemId = useMemo(() => {
+    const map = new Map<string, OrderSuggestionRow>();
+    computeOrderSuggestions(db).forEach((row) => map.set(row.itemId, row));
+    return map;
+  }, [db]);
+
+  const sortedInventoryForSelect = useMemo(
+    () => sortItemList(db.inventory, (it) => it, 'category'),
+    [db.inventory],
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return db.inventory.filter((it) => {
+    const matched = db.inventory.filter((it) => {
       if (
         categoryFilter !== 'All' &&
         it.category.trim().toLowerCase() !== categoryFilter.trim().toLowerCase()
@@ -239,12 +283,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       ) {
         return false;
       }
+      if (statusFilter !== 'all') {
+        const st = orderSuggestionByItemId.get(it.id)?.status || 'no_sale';
+        if (st !== statusFilter) return false;
+      }
       if (!q) return true;
       return [
         it.sku,
         it.name,
         it.category,
         it.subCategory,
+        it.shape,
         it.colour,
         it.size,
         it.batch,
@@ -254,7 +303,76 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         .toLowerCase()
         .includes(q);
     });
-  }, [db.inventory, search, categoryFilter, subCategoryFilter]);
+    return sortItemList(
+      matched,
+      (it) => ({
+        sku: it.sku,
+        name: it.name,
+        category: it.category,
+        subCategory: it.subCategory,
+        shape: it.shape,
+        size: it.size,
+        colour: it.colour,
+        stockQty: it.inHand,
+        last30DaysSaleQty: orderSuggestionByItemId.get(it.id)?.last30DaysSaleQty ?? 0,
+      }),
+      sortMode,
+      columnSort,
+    );
+  }, [
+    db.inventory,
+    search,
+    categoryFilter,
+    subCategoryFilter,
+    statusFilter,
+    sortMode,
+    columnSort,
+    orderSuggestionByItemId,
+  ]);
+
+  const showCategoryGroups = sortMode === 'category' && !columnSort;
+  const groupedInventory = useMemo(
+    () => groupItemsByCategory(filtered, (it) => it.category),
+    [filtered],
+  );
+
+  const toggleColumnSort = (key: ColumnSortKey) => {
+    setColumnSort((prev) => {
+      if (prev && prev.key === key) {
+        return { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' };
+      }
+      return { key, dir: key === 'stock' || key === 'sale' ? 'desc' : 'asc' };
+    });
+  };
+
+  const toggleCategoryCollapse = (catKey: string) => {
+    setCollapsedCats((prev) => ({ ...prev, [catKey]: !prev[catKey] }));
+  };
+
+  const renderSortArrow = (key: ColumnSortKey) => {
+    if (!columnSort || columnSort.key !== key) return null;
+    return columnSort.dir === 'asc' ? (
+      <ArrowUp className="w-3 h-3 inline ms-0.5 text-[#D4AF37]" />
+    ) : (
+      <ArrowDown className="w-3 h-3 inline ms-0.5 text-[#D4AF37]" />
+    );
+  };
+
+  const getStatusBadge = (status: StockOrderStatus) => {
+    if (status === 'urgent') {
+      return { label: 'Urgent', cls: 'border-red-500/50 bg-red-950/60 text-red-300' };
+    }
+    if (status === 'soon') {
+      return { label: 'Order Soon', cls: 'border-amber-500/50 bg-amber-950/60 text-amber-300' };
+    }
+    if (status === 'high') {
+      return { label: 'Stock High', cls: 'border-emerald-500/50 bg-emerald-950/60 text-emerald-300' };
+    }
+    if (status === 'normal') {
+      return { label: 'Normal', cls: 'border-sky-500/50 bg-sky-950/60 text-sky-300' };
+    }
+    return { label: 'No Sale', cls: 'border-slate-500/40 bg-slate-800/70 text-slate-300' };
+  };
 
   const editFormSubCategories = useMemo(() => {
     if (!editingItem) return [];
@@ -364,9 +482,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   <option value="">
                     {isUr ? '-- نیا یا دستی آئٹم / لاٹ --' : '-- Manual Item / Lot Entry --'}
                   </option>
-                  {db.inventory.map((it) => (
+                  {sortedInventoryForSelect.map((it) => (
                     <option key={it.id} value={it.id}>
-                      {it.sku} — {it.name} {it.batch ? `(${it.batch})` : ''}
+                      {it.sku} | {it.category || '—'} | {it.shape || '—'} | {it.size || '—'} | {it.colour || '—'} | {it.name}
                     </option>
                   ))}
                 </select>
@@ -749,6 +867,77 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          {/* Status Filters preserving Category > Sub-Cat > Shape > Size > Colour sequence */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: isUr ? 'سب' : 'All' },
+                { id: 'urgent', label: isUr ? 'فوری' : 'Urgent' },
+                { id: 'soon', label: isUr ? 'جلد آرڈر' : 'Order Soon' },
+                { id: 'high', label: isUr ? 'اسٹاک زیادہ' : 'Stock High' },
+                { id: 'no_sale', label: isUr ? 'فروخت نہیں' : 'No Sale' },
+              ] as const
+            ).map((btn) => (
+              <button
+                key={btn.id}
+                type="button"
+                onClick={() => setStatusFilter(btn.id)}
+                className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold min-h-[34px] transition-colors cursor-pointer ${
+                  statusFilter === btn.id
+                    ? 'bg-[#D4AF37] text-[#0A1628]'
+                    : 'border border-[#243B61] bg-[#0A1628] text-slate-300 hover:border-[#D4AF37]'
+                }`}
+              >
+                {btn.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* 7-option Sort Dropdown */}
+            <select
+              aria-label="Sort inventory"
+              value={sortMode}
+              onChange={(e) => {
+                setSortMode(e.target.value as ItemSortMode);
+                setColumnSort(null);
+              }}
+              className="rounded-lg border border-[#243B61] bg-[#0A1628] px-2.5 py-1.5 text-xs text-white min-h-[34px]"
+            >
+              {ITEM_SORT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {isUr ? opt.labelUr : opt.labelEn}
+                </option>
+              ))}
+            </select>
+
+            {/* List View / Card View Toggle (Default: List View) */}
+            <div className="inline-flex rounded-lg border border-[#243B61] bg-[#0A1628] p-0.5">
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold min-h-[30px] cursor-pointer ${
+                  viewMode === 'list' ? 'bg-[#D4AF37] text-[#0A1628]' : 'text-slate-300'
+                }`}
+              >
+                <List className="w-3.5 h-3.5" />
+                List View
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('card')}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold min-h-[30px] cursor-pointer ${
+                  viewMode === 'card' ? 'bg-[#D4AF37] text-[#0A1628]' : 'text-slate-300'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                Card View
+              </button>
+            </div>
+          </div>
+        </div>
+
         {excelError && (
           <p role="alert" className="rounded-lg border border-red-500/40 bg-red-950/60 px-3 py-2 text-xs text-red-200">
             {excelError}
@@ -756,113 +945,330 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         )}
       </div>
 
-      <div className="rounded-xl border border-[#243B61] bg-[#13233F] p-5 overflow-x-auto">
-        <table className="w-full text-xs text-left border-collapse min-w-[980px]">
-          <thead>
-            <tr className="border-b border-[#243B61] bg-[#0A1628] text-[#D4AF37]">
-              <th className="py-2.5 px-3">SKU</th>
-              <th className="py-2.5 px-3">Name</th>
-              <th className="py-2.5 px-3">Category / Sub-Category</th>
-              <th className="py-2.5 px-3 text-right">In Hand</th>
-              <th className="py-2.5 px-3 text-right">Reserved</th>
-              <th className="py-2.5 px-3 text-right">Available</th>
-              <th className="py-2.5 px-3 text-right">Cent</th>
-              <th className="py-2.5 px-3 text-right">RMB Total</th>
-              <th className="py-2.5 px-3">{isUr ? 'کل کرایہ' : 'Total Freight'}</th>
-              <th className="py-2.5 px-3">Batch</th>
-              <th className="py-2.5 px-3">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.length === 0 ? (
-              <tr>
-                <td colSpan={11} className="py-6 text-center text-slate-400">
-                  No inventory records match your search or category filters.
-                </td>
-              </tr>
-            ) : (
-              filtered.map((item) => {
-                const reserved = reservedByItem[item.id] || 0;
-                const available = Math.max(0, Number((item.inHand - reserved).toFixed(3)));
-                const isLow = item.inHand <= db.settings.lowStockLimit;
-                const rmbTotal = calcRmbTotal(item.inHand, item.centRmb);
-                return (
-                  <tr key={item.id} className="border-b border-[#243B61]/70">
-                    <td className="py-2.5 px-3 font-mono-num font-bold text-[#D4AF37]">
-                      {item.sku}
-                    </td>
-                    <td className="py-2.5 px-3 text-white font-medium">{item.name}</td>
-                    <td className="py-2.5 px-3 text-slate-200">
-                      {formatCategoryWithSub(item.category, item.subCategory)}
-                    </td>
-                    <td
-                      className={`py-2.5 px-3 text-right font-mono-num font-bold ${
-                        isLow ? 'text-red-400' : 'text-emerald-300'
-                      }`}
-                    >
+      {viewMode === 'card' ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+          {filtered.length === 0 ? (
+            <div className="col-span-full rounded-xl border border-[#243B61] bg-[#13233F] p-6 text-center text-xs text-slate-400">
+              No inventory records match your search or category filters.
+            </div>
+          ) : (
+            filtered.map((item) => {
+              const sug = orderSuggestionByItemId.get(item.id);
+              const badge = getStatusBadge(sug?.status || 'no_sale');
+              const isLow = item.inHand <= db.settings.lowStockLimit;
+              return (
+                <div
+                  key={item.id}
+                  onClick={() => setDetailItem(item)}
+                  className="rounded-xl border border-[#243B61] bg-[#13233F] p-3.5 space-y-2 hover:border-[#D4AF37]/70 cursor-pointer"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-mono-num font-bold text-[#D4AF37]">{item.sku}</p>
+                      <h4 className="text-sm font-bold text-white truncate">{item.name}</h4>
+                    </div>
+                    <span className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-bold ${badge.cls}`}>
+                      {badge.label}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-300 truncate">
+                    {[item.category, item.subCategory, item.shape, item.size, item.colour]
+                      .filter(Boolean)
+                      .join(' • ') || '—'}
+                  </p>
+                  <div className="flex items-center justify-between text-xs pt-1 border-t border-[#243B61]/60">
+                    <span className={`font-mono-num font-bold ${isLow ? 'text-red-400' : 'text-emerald-300'}`}>
                       {item.inHand} {item.unit}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono-num text-amber-300">
-                      {reserved > 0 ? `${reserved} ${item.unit}` : '—'}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono-num font-semibold text-sky-300">
-                      {available} {item.unit}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono-num">{item.centRmb}</td>
-                    <td className="py-2.5 px-3 text-right font-mono-num">
-                      {rmbTotal.toLocaleString('en-PK')}
-                    </td>
-                    <td className="py-2.5 px-3">
-                      Freight {item.freight} {item.freightMode}
-                    </td>
-                    <td className="py-2.5 px-3 font-mono-num">{item.batch || '—'}</td>
-                    <td className="py-2.5 px-3">
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          aria-label={`QR Sticker for ${item.sku}`}
-                          onClick={() => onOpenSticker(item)}
-                          className="p-1.5 rounded border border-[#243B61] text-[#D4AF37] hover:border-[#D4AF37]"
-                        >
-                          <QrCode className="w-3.5 h-3.5" />
-                        </button>
-                        {canEdit && (
-                          <button
-                            type="button"
-                            aria-label={`Edit ${item.sku}`}
-                            onClick={() => setEditingItem({ ...item })}
-                            className="p-1.5 rounded border border-[#243B61] text-slate-200 hover:border-[#D4AF37]"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        {canDelete && (
-                          <button
-                            type="button"
-                            aria-label={`Delete ${item.sku}`}
-                            onClick={() => {
-                              if (
-                                window.confirm(
-                                  `Delete inventory item ${item.sku} (${item.name})?`,
-                                )
-                              ) {
-                                onDeleteItem(item.id);
-                              }
-                            }}
-                            className="p-1.5 rounded border border-red-500/40 text-red-300 hover:bg-red-950/60"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
+                    </span>
+                    <span className="text-slate-300 font-mono-num">
+                      {sug && sug.last30DaysSaleQty > 0 ? `${sug.last30DaysSaleQty} ${item.unit}` : 'No Sale'}
+                    </span>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      ) : (
+        <div className="rounded-xl border border-[#243B61] bg-[#13233F] overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-[11px] text-left border-collapse min-w-[980px]">
+              <thead className="sticky top-0 z-10">
+                <tr className="border-b border-[#243B61] bg-[#0A1628] text-[#D4AF37]">
+                  <th className="py-2 px-2 whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('sku')}>
+                    Code/SKU{renderSortArrow('sku')}
+                  </th>
+                  <th className="py-2 px-2 whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('category')}>
+                    Category{renderSortArrow('category')}
+                  </th>
+                  <th className="py-2 px-2 whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('subCategory')}>
+                    Sub-Category{renderSortArrow('subCategory')}
+                  </th>
+                  <th className="py-2 px-2 whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('shape')}>
+                    Shape{renderSortArrow('shape')}
+                  </th>
+                  <th className="py-2 px-2 whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('size')}>
+                    Size{renderSortArrow('size')}
+                  </th>
+                  <th className="py-2 px-2 whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('colour')}>
+                    Colour{renderSortArrow('colour')}
+                  </th>
+                  <th className="py-2 px-2 whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('name')}>
+                    Item Name{renderSortArrow('name')}
+                  </th>
+                  <th className="py-2 px-2 text-right whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('stock')}>
+                    Stock{renderSortArrow('stock')}
+                  </th>
+                  <th className="py-2 px-2 text-right whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('sale')}>
+                    Last 30d Sale{renderSortArrow('sale')}
+                  </th>
+                  <th className="py-2 px-2 whitespace-nowrap text-center">Status</th>
+                  <th className="py-2 px-2 whitespace-nowrap text-center">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.length === 0 ? (
+                  <tr>
+                    <td colSpan={11} className="py-6 text-center text-slate-400">
+                      No inventory records match your search or category filters.
                     </td>
                   </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
-      </div>
+                ) : showCategoryGroups ? (
+                  groupedInventory.map((grp) => {
+                    const isCollapsed = Boolean(collapsedCats[grp.key]);
+                    return (
+                      <React.Fragment key={grp.key}>
+                        <tr
+                          onClick={() => toggleCategoryCollapse(grp.key)}
+                          className="bg-[#0A1628]/90 border-y border-[#D4AF37]/30 cursor-pointer hover:bg-[#0A1628]"
+                        >
+                          <td colSpan={11} className="py-1.5 px-2.5 text-xs font-bold text-[#D4AF37]">
+                            <span className="inline-flex items-center gap-1.5">
+                              {isCollapsed ? (
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              )}
+                              --- {grp.label} ---
+                              <span className="text-[10px] font-normal text-slate-400">
+                                ({grp.items.length})
+                              </span>
+                            </span>
+                          </td>
+                        </tr>
+                        {!isCollapsed &&
+                          grp.items.map((item) => {
+                            const sug = orderSuggestionByItemId.get(item.id);
+                            const badge = getStatusBadge(sug?.status || 'no_sale');
+                            const isLow = item.inHand <= db.settings.lowStockLimit;
+                            return (
+                              <tr
+                                key={item.id}
+                                onClick={() => setDetailItem(item)}
+                                className="border-b border-[#243B61]/60 hover:bg-[#0A1628]/60 cursor-pointer"
+                              >
+                                <td className="py-1.5 px-2 font-mono-num font-bold text-[#D4AF37] whitespace-nowrap">
+                                  {item.sku}
+                                </td>
+                                <td className="py-1.5 px-2 text-slate-200 whitespace-nowrap">
+                                  {item.category || '—'}
+                                </td>
+                                <td className="py-1.5 px-2 text-slate-300 whitespace-nowrap">
+                                  {item.subCategory || '—'}
+                                </td>
+                                <td className="py-1.5 px-2 text-slate-300 whitespace-nowrap">
+                                  {item.shape || '—'}
+                                </td>
+                                <td className="py-1.5 px-2 text-slate-200 whitespace-nowrap">
+                                  {item.size || '—'}
+                                </td>
+                                <td className="py-1.5 px-2 text-slate-200 whitespace-nowrap">
+                                  {item.colour || '—'}
+                                </td>
+                                <td
+                                  className="py-1.5 px-2 text-white font-medium max-w-[240px] truncate whitespace-nowrap"
+                                  title={item.name}
+                                >
+                                  {item.name}
+                                </td>
+                                <td
+                                  className={`py-1.5 px-2 text-right font-mono-num font-bold whitespace-nowrap ${
+                                    isLow ? 'text-red-400' : 'text-emerald-300'
+                                  }`}
+                                >
+                                  {item.inHand} {item.unit}
+                                </td>
+                                <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap text-slate-300">
+                                  {sug && sug.last30DaysSaleQty > 0
+                                    ? `${sug.last30DaysSaleQty} ${item.unit}`
+                                    : 'No Sale'}
+                                </td>
+                                <td className="py-1.5 px-2 text-center whitespace-nowrap">
+                                  <span className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-bold ${badge.cls}`}>
+                                    {badge.label}
+                                  </span>
+                                </td>
+                                <td
+                                  className="py-1 px-2 whitespace-nowrap"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <div className="flex items-center justify-center gap-1">
+                                    <button
+                                      type="button"
+                                      aria-label={`QR Sticker for ${item.sku}`}
+                                      onClick={() => onOpenSticker(item)}
+                                      className="p-1 rounded border border-[#243B61] text-[#D4AF37] hover:border-[#D4AF37] cursor-pointer"
+                                    >
+                                      <QrCode className="w-3.5 h-3.5" />
+                                    </button>
+                                    {canEdit && (
+                                      <button
+                                        type="button"
+                                        aria-label={`Edit ${item.sku}`}
+                                        onClick={() => setEditingItem({ ...item })}
+                                        className="p-1 rounded border border-[#243B61] text-slate-200 hover:border-[#D4AF37] cursor-pointer"
+                                      >
+                                        <Edit3 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    {canDelete && (
+                                      <button
+                                        type="button"
+                                        aria-label={`Delete ${item.sku}`}
+                                        onClick={() => {
+                                          if (
+                                            window.confirm(
+                                              `Delete inventory item ${item.sku} (${item.name})?`,
+                                            )
+                                          ) {
+                                            onDeleteItem(item.id);
+                                          }
+                                        }}
+                                        className="p-1 rounded border border-red-500/40 text-red-300 hover:bg-red-950/60 cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                      </React.Fragment>
+                    );
+                  })
+                ) : (
+                  filtered.map((item) => {
+                    const sug = orderSuggestionByItemId.get(item.id);
+                    const badge = getStatusBadge(sug?.status || 'no_sale');
+                    const isLow = item.inHand <= db.settings.lowStockLimit;
+                    return (
+                      <tr
+                        key={item.id}
+                        onClick={() => setDetailItem(item)}
+                        className="border-b border-[#243B61]/60 hover:bg-[#0A1628]/60 cursor-pointer"
+                      >
+                        <td className="py-1.5 px-2 font-mono-num font-bold text-[#D4AF37] whitespace-nowrap">
+                          {item.sku}
+                        </td>
+                        <td className="py-1.5 px-2 text-slate-200 whitespace-nowrap">
+                          {item.category || '—'}
+                        </td>
+                        <td className="py-1.5 px-2 text-slate-300 whitespace-nowrap">
+                          {item.subCategory || '—'}
+                        </td>
+                        <td className="py-1.5 px-2 text-slate-300 whitespace-nowrap">
+                          {item.shape || '—'}
+                        </td>
+                        <td className="py-1.5 px-2 text-slate-200 whitespace-nowrap">
+                          {item.size || '—'}
+                        </td>
+                        <td className="py-1.5 px-2 text-slate-200 whitespace-nowrap">
+                          {item.colour || '—'}
+                        </td>
+                        <td
+                          className="py-1.5 px-2 text-white font-medium max-w-[240px] truncate whitespace-nowrap"
+                          title={item.name}
+                        >
+                          {item.name}
+                        </td>
+                        <td
+                          className={`py-1.5 px-2 text-right font-mono-num font-bold whitespace-nowrap ${
+                            isLow ? 'text-red-400' : 'text-emerald-300'
+                          }`}
+                        >
+                          {item.inHand} {item.unit}
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap text-slate-300">
+                          {sug && sug.last30DaysSaleQty > 0
+                            ? `${sug.last30DaysSaleQty} ${item.unit}`
+                            : 'No Sale'}
+                        </td>
+                        <td className="py-1.5 px-2 text-center whitespace-nowrap">
+                          <span className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-bold ${badge.cls}`}>
+                            {badge.label}
+                          </span>
+                        </td>
+                        <td
+                          className="py-1 px-2 whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              type="button"
+                              aria-label={`QR Sticker for ${item.sku}`}
+                              onClick={() => onOpenSticker(item)}
+                              className="p-1 rounded border border-[#243B61] text-[#D4AF37] hover:border-[#D4AF37] cursor-pointer"
+                            >
+                              <QrCode className="w-3.5 h-3.5" />
+                            </button>
+                            {canEdit && (
+                              <button
+                                type="button"
+                                aria-label={`Edit ${item.sku}`}
+                                onClick={() => setEditingItem({ ...item })}
+                                className="p-1 rounded border border-[#243B61] text-slate-200 hover:border-[#D4AF37] cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {canDelete && (
+                              <button
+                                type="button"
+                                aria-label={`Delete ${item.sku}`}
+                                onClick={() => {
+                                  if (
+                                    window.confirm(
+                                      `Delete inventory item ${item.sku} (${item.name})?`,
+                                    )
+                                  ) {
+                                    onDeleteItem(item.id);
+                                  }
+                                }}
+                                className="p-1 rounded border border-red-500/40 text-red-300 hover:bg-red-950/60 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      <ItemDetailModal
+        item={detailItem}
+        reservedQty={detailItem ? reservedByItem[detailItem.id] || 0 : 0}
+        suggestion={detailItem ? orderSuggestionByItemId.get(detailItem.id) || null : null}
+        isUr={isUr}
+        onClose={() => setDetailItem(null)}
+      />
         </>
       )}
 
