@@ -26,6 +26,14 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email == 'ahmer.iqbal.khan@gmail.com';
     }
 
+    function isTenantOwner(workspaceId) {
+      return isSignedIn() && workspaceId == ('ws_' + request.auth.uid);
+    }
+
+    function isWorkspaceOwner(workspaceId) {
+      return (workspaceId == 'na_gems' && isOwner()) || isTenantOwner(workspaceId);
+    }
+
     function isStaffMember(workspaceId) {
       return isSignedIn() &&
         exists(/databases/$(database)/documents/workspaces/$(workspaceId)/staffMembers/$(request.auth.uid)) &&
@@ -33,7 +41,7 @@ service cloud.firestore {
     }
 
     function isWorkspaceMember(workspaceId) {
-      return isOwner() || isStaffMember(workspaceId);
+      return isWorkspaceOwner(workspaceId) || isStaffMember(workspaceId);
     }
 
     function isValidWorkspace(data) {
@@ -83,12 +91,12 @@ service cloud.firestore {
     }
 
     function canDispatch(workspaceId) {
-      return isOwner() || (isStaffMember(workspaceId) &&
+      return isWorkspaceOwner(workspaceId) || (isStaffMember(workspaceId) &&
         get(/databases/$(database)/documents/workspaces/$(workspaceId)/staffMembers/$(request.auth.uid)).data.permissions.canDispatch == true);
     }
 
     function canCreateSaleReturn(workspaceId) {
-      return isOwner() || (isStaffMember(workspaceId) &&
+      return isWorkspaceOwner(workspaceId) || (isStaffMember(workspaceId) &&
         get(/databases/$(database)/documents/workspaces/$(workspaceId)/staffMembers/$(request.auth.uid)).data.permissions.canCreateSaleReturn == true);
     }
 
@@ -118,14 +126,14 @@ service cloud.firestore {
 
     match /workspaces/{workspaceId} {
       allow get: if isValidId(workspaceId) && isWorkspaceMember(workspaceId);
-      allow list: if isOwner() && existing().ownerEmail == 'ahmer.iqbal.khan@gmail.com';
-      allow create, update: if isValidId(workspaceId) && isOwner() && isValidWorkspace(incoming());
+      allow list: if isSignedIn() && (existing().ownerUid == request.auth.uid || (isOwner() && existing().ownerEmail == 'ahmer.iqbal.khan@gmail.com'));
+      allow create, update: if isValidId(workspaceId) && isWorkspaceOwner(workspaceId) && isValidWorkspace(incoming()) && incoming().ownerUid == request.auth.uid;
       allow delete: if false;
 
       match /staffMembers/{staffId} {
-        allow get: if isValidId(staffId) && (isOwner() || (isSignedIn() && request.auth.uid == staffId));
-        allow list: if isOwner() && existing().workspaceId == workspaceId;
-        allow create, update, delete: if isValidId(staffId) && isOwner();
+        allow get: if isValidId(staffId) && (isWorkspaceOwner(workspaceId) || (isSignedIn() && request.auth.uid == staffId));
+        allow list: if isWorkspaceOwner(workspaceId) && existing().workspaceId == workspaceId;
+        allow create, update, delete: if isValidId(staffId) && isWorkspaceOwner(workspaceId);
       }
 
       match /inventory/{itemId} {
@@ -133,8 +141,8 @@ service cloud.firestore {
         allow list: if isWorkspaceMember(workspaceId) && existing().ownerUid is string;
         allow create: if isValidId(itemId) && isWorkspaceMember(workspaceId) && isValidInventoryItem(incoming());
         allow update: if isValidId(itemId) && isWorkspaceMember(workspaceId) && isValidInventoryItem(incoming()) &&
-          (isOwner() || incoming().diff(existing()).affectedKeys().hasOnly(['inHand', 'updatedAt']));
-        allow delete: if isValidId(itemId) && isOwner();
+          (isWorkspaceOwner(workspaceId) || incoming().diff(existing()).affectedKeys().hasOnly(['inHand', 'updatedAt']));
+        allow delete: if isValidId(itemId) && isWorkspaceOwner(workspaceId);
       }
 
       match /sales/{saleId} {
@@ -145,8 +153,8 @@ service cloud.firestore {
         allow update: if isValidId(saleId) && isWorkspaceMember(workspaceId) && isValidSale(incoming()) &&
           !(existing().dispatched == true && incoming().dispatched == false) &&
           (!(existing().dispatched != true && incoming().dispatched == true) || canDispatch(workspaceId)) &&
-          (isOwner() || incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'expectedDelivery', 'dispatched', 'stockDeducted', 'dispatchedBy', 'dispatchedByEmail', 'dispatchedAt', 'returned', 'updatedAt']));
-        allow delete: if isValidId(saleId) && isOwner();
+          (isWorkspaceOwner(workspaceId) || incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'expectedDelivery', 'dispatched', 'stockDeducted', 'dispatchedBy', 'dispatchedByEmail', 'dispatchedAt', 'returned', 'updatedAt']));
+        allow delete: if isValidId(saleId) && isWorkspaceOwner(workspaceId);
       }
 
       match /saleReturns/{returnId} {
@@ -160,28 +168,28 @@ service cloud.firestore {
         allow get: if isValidId(purchaseId) && isWorkspaceMember(workspaceId);
         allow list: if isWorkspaceMember(workspaceId) && existing().ownerUid is string;
         allow create, update: if isValidId(purchaseId) && isWorkspaceMember(workspaceId) && isValidGenericRecord(incoming());
-        allow delete: if isValidId(purchaseId) && isOwner();
+        allow delete: if isValidId(purchaseId) && isWorkspaceOwner(workspaceId);
       }
 
       match /shipments/{shipmentId} {
         allow get: if isValidId(shipmentId) && isWorkspaceMember(workspaceId);
         allow list: if isWorkspaceMember(workspaceId) && existing().ownerUid is string;
         allow create, update: if isValidId(shipmentId) && isWorkspaceMember(workspaceId) && isValidGenericRecord(incoming());
-        allow delete: if isValidId(shipmentId) && isOwner();
+        allow delete: if isValidId(shipmentId) && isWorkspaceOwner(workspaceId);
       }
 
       match /parties/{partyId} {
         allow get: if isValidId(partyId) && isWorkspaceMember(workspaceId);
         allow list: if isWorkspaceMember(workspaceId) && existing().ownerUid is string;
         allow create, update: if isValidId(partyId) && isWorkspaceMember(workspaceId) && isValidGenericRecord(incoming());
-        allow delete: if isValidId(partyId) && isOwner();
+        allow delete: if isValidId(partyId) && isWorkspaceOwner(workspaceId);
       }
 
       match /ledgerEntries/{entryId} {
         allow get: if isValidId(entryId) && isWorkspaceMember(workspaceId);
         allow list: if isWorkspaceMember(workspaceId) && existing().ownerUid is string;
         allow create, update: if isValidId(entryId) && isWorkspaceMember(workspaceId) && isValidGenericRecord(incoming());
-        allow delete: if isValidId(entryId) && isOwner();
+        allow delete: if isValidId(entryId) && isWorkspaceOwner(workspaceId);
       }
 
       match /tasks/{taskId} {
@@ -195,12 +203,12 @@ service cloud.firestore {
         allow get: if isValidId(messageId) && isWorkspaceMember(workspaceId);
         allow list: if isWorkspaceMember(workspaceId) && existing().ownerUid is string;
         allow create: if isValidId(messageId) && isWorkspaceMember(workspaceId) && isValidGenericRecord(incoming());
-        allow update, delete: if isValidId(messageId) && isOwner();
+        allow update, delete: if isValidId(messageId) && isWorkspaceOwner(workspaceId);
       }
 
       match /auditLogs/{logId} {
-        allow get: if isValidId(logId) && isOwner();
-        allow list: if isOwner() && existing().ownerUid is string;
+        allow get: if isValidId(logId) && isWorkspaceOwner(workspaceId);
+        allow list: if isWorkspaceOwner(workspaceId) && existing().ownerUid is string;
         allow create: if isValidId(logId) && isWorkspaceMember(workspaceId) && isValidGenericRecord(incoming());
         allow update, delete: if false;
       }
@@ -209,7 +217,7 @@ service cloud.firestore {
         allow get: if isValidId(orderId) && isWorkspaceMember(workspaceId);
         allow list: if isWorkspaceMember(workspaceId) && existing().ownerUid is string;
         allow create, update: if isValidId(orderId) && isWorkspaceMember(workspaceId) && isValidGenericRecord(incoming());
-        allow delete: if isValidId(orderId) && isOwner();
+        allow delete: if isValidId(orderId) && isWorkspaceOwner(workspaceId);
       }
     }
   }

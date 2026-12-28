@@ -16,8 +16,10 @@ import { DailyClosingScreen } from './components/DailyClosingScreen';
 import { DashboardScreen } from './components/DashboardScreen';
 import { InventoryScreen } from './components/InventoryScreen';
 import { InvoiceModal } from './components/InvoiceModal';
+import { InvoicePanelScreen } from './components/InvoicePanelScreen';
 import { LedgerAssistantScreen } from './components/LedgerAssistantScreen';
 import { LoginScreen } from './components/LoginScreen';
+import { NewUpdateGate } from './components/NewUpdateGate';
 import { NewsRatesScreen } from './components/NewsRatesScreen';
 import { OnlineOrdersScreen } from './components/OnlineOrdersScreen';
 import { PartyLedgerScreen } from './components/PartyLedgerScreen';
@@ -45,9 +47,12 @@ import {
   clearWorkspaceDataInFirestore,
   deletePaymentAccountFromFirestore,
   deleteRozanaEntryFromFirestore,
+  findLocalOwnerUserMatch,
+  loadDatabaseForAccount,
   loadLocalDatabase,
   pushWorkspaceSnapshotToFirestore,
   saveLocalDatabase,
+  setActiveWorkspaceContext,
   syncCashOpeningToFirestore,
   syncConsignmentServiceToFirestore,
   syncCostAuditToFirestore,
@@ -84,8 +89,11 @@ import type {
 } from './types/abms';
 import {
   APP_VERSION,
+  fetchRemoteAppVersion,
   getUnauthorizedExcelMessage,
-  isAuthorizedExcelUser,
+  isAppUpdateRequired,
+  UPDATE_JUST_INSTALLED_KEY,
+  UPDATE_RELOAD_GUARD_KEY,
 } from './utils/appVersion';
 import { hashPassword, verifyPassword } from './utils/authCrypto';
 import {
@@ -95,11 +103,18 @@ import {
   applyUpdateInvoiceDeliveryDate,
   canUserDispatch,
   canUserViewSaleReturn,
+  deductInventoryForCarryInvoice,
   generateNextInvoiceNo,
+  restoreInventoryForCarryInvoice,
 } from './utils/calculations';
 import { formatDateDDMMYYYY, formatPKTDateTime } from './utils/dateUtils';
 import { getTranslations, UIPreferencesProvider } from './utils/i18n';
-import { getExpenseCategories, OWNER_EMAIL } from './utils/seedData';
+import {
+  createEmptyWorkspaceDatabase,
+  getExpenseCategories,
+  isOwnerEmail,
+  OWNER_EMAIL,
+} from './utils/seedData';
 
 const SESSION_KEY = 'abms_active_user_email_v1';
 const PREF_FONT_KEY = 'abms_font_size_v1';
@@ -250,6 +265,7 @@ function ABMSAppContent() {
     return saved === 'dark' ? 'dark' : 'light';
   });
   const [openInvoiceId, setOpenInvoiceId] = useState<string | null>(null);
+  const [pendingCarryInvoiceNo, setPendingCarryInvoiceNo] = useState<string | null>(null);
   const [openReturnInvoice, setOpenReturnInvoice] = useState<SaleReturnInvoice | null>(null);
   const [saleReturnPrefillInv, setSaleReturnPrefillInv] = useState<string>('');
   const [stickerItem, setStickerItem] = useState<InventoryItem | null>(null);
@@ -258,8 +274,20 @@ function ABMSAppContent() {
   const [qrBanner, setQrBanner] = useState<string>('');
   const [excelErrorBanner, setExcelErrorBanner] = useState<string>('');
   const [updateAvailableVersion, setUpdateAvailableVersion] = useState<string | null>(null);
-  const [showUpdateConfirmModal, setShowUpdateConfirmModal] = useState(false);
   const [updateInProgress, setUpdateInProgress] = useState(false);
+  const updateRequiredRef = useRef<boolean>(false);
+  const [updatedVersionNotice, setUpdatedVersionNotice] = useState<string | null>(() => {
+    try {
+      const saved = localStorage.getItem(UPDATE_JUST_INSTALLED_KEY);
+      if (saved && saved === APP_VERSION) {
+        localStorage.removeItem(UPDATE_JUST_INSTALLED_KEY);
+        return saved;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  });
   const [handledUrlQr, setHandledUrlQr] = useState(false);
   const [showPostLoginSplash, setShowPostLoginSplash] = useState(false);
   const handleSplashComplete = useCallback(() => {
@@ -316,14 +344,17 @@ function ABMSAppContent() {
     if (!isFirebaseConfigured || !auth) return;
     testFirebaseConnection();
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      if (!fbUser || !fbUser.email) return;
+      if (!fbUser || !fbUser.email || updateRequiredRef.current) return;
+      const cleanEmail = fbUser.email.trim().toLowerCase();
+      setActiveWorkspaceContext(cleanEmail, fbUser.uid);
+      const localWs = loadDatabaseForAccount(cleanEmail, fbUser.displayName || '', fbUser.uid);
       const cloudDb = await syncDatabaseFromFirestore();
-      if (cloudDb) {
-        setDb(cloudDb);
-        saveLocalDatabase(cloudDb);
-      }
-      const matched = db.users.find(
-        (u) => u.active && u.email.toLowerCase() === fbUser.email!.toLowerCase(),
+      const effectiveDb = cloudDb || localWs;
+      setDb(effectiveDb);
+      saveLocalDatabase(effectiveDb);
+      if (updateRequiredRef.current) return;
+      const matched = effectiveDb.users.find(
+        (u) => u.active && u.email.toLowerCase() === cleanEmail,
       );
       if (matched) {
         localStorage.setItem(SESSION_KEY, matched.email);
@@ -334,7 +365,37 @@ function ABMSAppContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Auto-update check across all deployed copies (never forces re-login or deletes data)
+  // Clean temporary ?_u= cache-bust query param after an update reload
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('_u')) {
+        url.searchParams.delete('_u');
+        window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  // Multi-tab logout sync: if another tab removes SESSION_KEY (e.g. update auto-logout), log out here immediately
+  useEffect(() => {
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === SESSION_KEY && !ev.newValue) {
+        setActiveUserEmail(null);
+        setShowPostLoginSplash(false);
+        setShowIdleWarning(false);
+      }
+      if (ev.key === UPDATE_JUST_INSTALLED_KEY && ev.newValue && isAppUpdateRequired(ev.newValue)) {
+        updateRequiredRef.current = true;
+        setUpdateAvailableVersion(ev.newValue);
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  // Continuous update check across all open devices/tabs — forces immediate auto-logout & update gate when a new version is live
   useEffect(() => {
     let cancelled = false;
     const checkForAppUpdate = async () => {
@@ -345,14 +406,14 @@ function ABMSAppContent() {
             await reg.update().catch(() => {});
           }
         }
-        const res = await fetch(`/version.json?t=${Date.now()}`, {
-          cache: 'no-store',
-          headers: { 'Cache-Control': 'no-cache' },
-        });
-        if (!res.ok) return;
-        const data = (await res.json()) as { version?: string };
-        const remoteVersion = typeof data?.version === 'string' ? data.version.trim() : '';
-        if (!cancelled && remoteVersion && remoteVersion !== APP_VERSION) {
+        const remoteVersion = await fetchRemoteAppVersion();
+        if (!cancelled && isAppUpdateRequired(remoteVersion)) {
+          updateRequiredRef.current = true;
+          try {
+            localStorage.setItem(UPDATE_JUST_INSTALLED_KEY, remoteVersion!);
+          } catch {
+            // Ignore storage errors
+          }
           setUpdateAvailableVersion(remoteVersion);
         }
       } catch {
@@ -361,7 +422,7 @@ function ABMSAppContent() {
     };
 
     checkForAppUpdate();
-    const intervalId = window.setInterval(checkForAppUpdate, 5 * 60 * 1000);
+    const intervalId = window.setInterval(checkForAppUpdate, 60 * 1000);
     const onFocus = () => {
       checkForAppUpdate();
     };
@@ -370,19 +431,33 @@ function ABMSAppContent() {
         checkForAppUpdate();
       }
     };
+    const onOnline = () => {
+      checkForAppUpdate();
+    };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
 
     return () => {
       cancelled = true;
       window.clearInterval(intervalId);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
     };
   }, []);
 
   const executeSafeAppUpdate = useCallback(async () => {
     setUpdateInProgress(true);
+    const targetVersion = updateAvailableVersion || '';
+    try {
+      sessionStorage.setItem(
+        UPDATE_RELOAD_GUARD_KEY,
+        JSON.stringify({ version: targetVersion, ts: Date.now() }),
+      );
+    } catch {
+      // Ignore sessionStorage errors
+    }
     try {
       if ('caches' in window) {
         const cacheNames = await caches.keys();
@@ -400,28 +475,54 @@ function ABMSAppContent() {
     } catch {
       // Proceed to reload even if cache clearing fails
     }
-    window.location.reload();
-  }, []);
-
-  const handleRequestAppUpdate = useCallback(() => {
-    let isDirty = false;
-    for (const val of dirtyFormsRef.current.values()) {
-      if (val) {
-        isDirty = true;
-        break;
+    try {
+      const nextUrl = new URL(window.location.href);
+      if (targetVersion) {
+        nextUrl.searchParams.set('_u', targetVersion);
       }
+      window.location.replace(nextUrl.toString());
+    } catch {
+      window.location.reload();
     }
-    if (isDirty) {
-      setShowUpdateConfirmModal(true);
-      return;
-    }
-    executeSafeAppUpdate();
-  }, [executeSafeAppUpdate]);
+  }, [updateAvailableVersion]);
 
-  // Handle QR deep link ?inv=NA-1215&cust=...&amt=... AFTER login
+  // Handle QR deep links ?inv=NA-1215 or ?carry=CI-1001 AFTER login
   useEffect(() => {
     if (!currentUser || handledUrlQr) return;
     const params = new URLSearchParams(window.location.search);
+    const carryParam = params.get('carry') || params.get('ci');
+    if (carryParam) {
+      const foundCarry = (db.carryInvoices || []).find(
+        (ci) => ci.invoiceNo.toLowerCase() === carryParam.trim().toLowerCase(),
+      );
+      setActiveScreen('invoice_panel');
+      setPendingCarryInvoiceNo(foundCarry ? foundCarry.invoiceNo : carryParam.trim());
+      if (foundCarry) {
+        setQrBanner(
+          `Carry Invoice Found! Invoice No: ${foundCarry.invoiceNo}, Party: ${foundCarry.linkedShipmentPartyName || foundCarry.customerName}, Amount: Rs ${foundCarry.amount.toLocaleString('en-PK')}`,
+        );
+      } else {
+        setQrBanner(`QR Scanned (${carryParam}), but Carry Invoice is not in local records.`);
+      }
+      setHandledUrlQr(true);
+      return;
+    }
+    const srParam = params.get('sr') || params.get('return');
+    if (srParam) {
+      const foundReturn = (db.saleReturns || []).find(
+        (sr) => sr.returnNo.toLowerCase() === srParam.trim().toLowerCase(),
+      );
+      if (foundReturn) {
+        setQrBanner(
+          `Sale Return Found! Return No: ${foundReturn.returnNo}, Customer: ${foundReturn.customerName}, Amount: Rs ${foundReturn.totalReturnAmount.toLocaleString('en-PK')}`,
+        );
+        setOpenReturnInvoice(foundReturn);
+      } else {
+        setQrBanner(`QR Scanned (${srParam}), but Sale Return Invoice is not in local records.`);
+      }
+      setHandledUrlQr(true);
+      return;
+    }
     const invParam = params.get('inv');
     if (invParam) {
       const found = db.sales.find(
@@ -441,7 +542,7 @@ function ABMSAppContent() {
       }
       setHandledUrlQr(true);
     }
-  }, [currentUser, handledUrlQr, db.sales]);
+  }, [currentUser, handledUrlQr, db.sales, db.carryInvoices]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -665,14 +766,68 @@ function ABMSAppContent() {
     email: string,
     password: string,
   ): Promise<{ ok: boolean; error?: string }> => {
+    const remoteVersion = await fetchRemoteAppVersion();
+    if (isAppUpdateRequired(remoteVersion) || updateRequiredRef.current) {
+      const target = remoteVersion || updateAvailableVersion;
+      if (target) {
+        updateRequiredRef.current = true;
+        try {
+          localStorage.setItem(UPDATE_JUST_INSTALLED_KEY, target);
+        } catch {
+          // Ignore
+        }
+        setUpdateAvailableVersion(target);
+      }
+      return {
+        ok: false,
+        error:
+          language === 'ur'
+            ? 'نیا اپڈیٹ آ گیا ہے۔ پہلے ایپ اپڈیٹ کریں، پھر لاگ ان کریں۔'
+            : 'New Update available. Please update the app before logging in.',
+      };
+    }
+
     const cleanEmail = email.trim().toLowerCase();
-    const user = db.users.find(
+    const targetDb = loadDatabaseForAccount(cleanEmail);
+    const user = targetDb.users.find(
       (u) => u.active && u.email.toLowerCase() === cleanEmail,
     );
 
     if (!user) {
-      return { ok: false, error: 'Account not found. Ask the Owner to add your Staff user.' };
+      return {
+        ok: false,
+        error:
+          'Account not found. New users should sign in with Google to create their own blank company profile.',
+      };
     }
+
+    const finalizeEmailLogin = (nextDb: ABMSDatabase, logMsg: string) => {
+      const withAudit: ABMSDatabase = {
+        ...nextDb,
+        auditLogs: [
+          {
+            id: `audit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            time: formatPKTDateTime(),
+            user: user.name,
+            action: logMsg,
+          },
+          ...nextDb.auditLogs,
+        ].slice(0, 300),
+      };
+      localStorage.setItem(SESSION_KEY, user.email);
+      setActiveWorkspaceContext(user.email);
+      setDb(withAudit);
+      saveLocalDatabase(withAudit);
+      pushWorkspaceSnapshotToFirestore(withAudit).catch(() => {});
+      setIdleLogoutNotice(false);
+      setShowIdleWarning(false);
+      lastActivityRef.current = Date.now();
+      setActiveUserEmail(user.email);
+      setActiveScreen('dashboard');
+      setNavStack([{ screen: 'dashboard' }]);
+      navStackRef.current = [{ screen: 'dashboard' }];
+      setShowPostLoginSplash(true);
+    };
 
     // First-run Owner password claim if Owner has not set a password yet
     if (user.role === 'Owner' && !user.passwordHash) {
@@ -683,24 +838,13 @@ function ABMSAppContent() {
         };
       }
       const { hash, salt } = await hashPassword(password);
-      updateDatabase(
-        (prev) => ({
-          ...prev,
-          users: prev.users.map((u) =>
-            u.id === user.id ? { ...u, passwordHash: hash, passwordSalt: salt } : u,
-          ),
-        }),
-        `Owner ${user.name} activated password & logged in`,
-      );
-      localStorage.setItem(SESSION_KEY, user.email);
-      setIdleLogoutNotice(false);
-      setShowIdleWarning(false);
-      lastActivityRef.current = Date.now();
-      setActiveUserEmail(user.email);
-      setActiveScreen('dashboard');
-      setNavStack([{ screen: 'dashboard' }]);
-      navStackRef.current = [{ screen: 'dashboard' }];
-      setShowPostLoginSplash(true);
+      const updatedDb: ABMSDatabase = {
+        ...targetDb,
+        users: targetDb.users.map((u) =>
+          u.id === user.id ? { ...u, passwordHash: hash, passwordSalt: salt } : u,
+        ),
+      };
+      finalizeEmailLogin(updatedDb, `Owner ${user.name} activated password & logged in`);
       return { ok: true };
     }
 
@@ -708,16 +852,7 @@ function ABMSAppContent() {
     if (user.passwordHash && user.passwordSalt) {
       const valid = await verifyPassword(password, user.passwordHash, user.passwordSalt);
       if (valid) {
-        updateDatabase((prev) => prev, `User logged in: ${user.name} (${user.role})`);
-        localStorage.setItem(SESSION_KEY, user.email);
-        setIdleLogoutNotice(false);
-        setShowIdleWarning(false);
-        lastActivityRef.current = Date.now();
-        setActiveUserEmail(user.email);
-        setActiveScreen('dashboard');
-        setNavStack([{ screen: 'dashboard' }]);
-        navStackRef.current = [{ screen: 'dashboard' }];
-        setShowPostLoginSplash(true);
+        finalizeEmailLogin(targetDb, `User logged in: ${user.name} (${user.role})`);
         return { ok: true };
       }
     }
@@ -726,16 +861,7 @@ function ABMSAppContent() {
     if (isFirebaseConfigured && auth) {
       try {
         await signInWithEmailAndPassword(auth, cleanEmail, password);
-        updateDatabase((prev) => prev, `User logged in via Firebase: ${user.name}`);
-        localStorage.setItem(SESSION_KEY, user.email);
-        setIdleLogoutNotice(false);
-        setShowIdleWarning(false);
-        lastActivityRef.current = Date.now();
-        setActiveUserEmail(user.email);
-        setActiveScreen('dashboard');
-        setNavStack([{ screen: 'dashboard' }]);
-        navStackRef.current = [{ screen: 'dashboard' }];
-        setShowPostLoginSplash(true);
+        finalizeEmailLogin(targetDb, `User logged in via Firebase: ${user.name}`);
         return { ok: true };
       } catch {
         return { ok: false, error: 'Incorrect email or password.' };
@@ -746,6 +872,27 @@ function ABMSAppContent() {
   };
 
   const handleGoogleLogin = async (): Promise<{ ok: boolean; error?: string }> => {
+    const remoteVersion = await fetchRemoteAppVersion();
+    if (isAppUpdateRequired(remoteVersion) || updateRequiredRef.current) {
+      const target = remoteVersion || updateAvailableVersion;
+      if (target) {
+        updateRequiredRef.current = true;
+        try {
+          localStorage.setItem(UPDATE_JUST_INSTALLED_KEY, target);
+        } catch {
+          // Ignore
+        }
+        setUpdateAvailableVersion(target);
+      }
+      return {
+        ok: false,
+        error:
+          language === 'ur'
+            ? 'نیا اپڈیٹ آ گیا ہے۔ پہلے ایپ اپڈیٹ کریں، پھر لاگ ان کریں۔'
+            : 'New Update available. Please update the app before logging in.',
+      };
+    }
+
     if (!isFirebaseConfigured || !auth || !googleProvider) {
       return {
         ok: false,
@@ -762,27 +909,57 @@ function ABMSAppContent() {
       if (!email) {
         return { ok: false, error: 'Google account has no email address.' };
       }
-      const matched = db.users.find(
+      const displayName = cred.user.displayName || email.split('@')[0];
+      const isMainOwner = isOwnerEmail(email);
+      const isOwnerStaff = Boolean(findLocalOwnerUserMatch(email));
+
+      setActiveWorkspaceContext(email, cred.user.uid);
+      localStorage.setItem(SESSION_KEY, email);
+
+      // Load Owner workspace (`na_gems`) ONLY for Owner or Owner's invited staff;
+      // every other user gets their own completely BLANK isolated workspace (`ws_<uid>`).
+      const localWs = loadDatabaseForAccount(email, displayName, cred.user.uid);
+      const cloudDb = await syncDatabaseFromFirestore();
+      let effectiveDb = cloudDb || localWs;
+
+      const matched = effectiveDb.users.find(
         (u) => u.active && u.email.toLowerCase() === email,
       );
-      if (!matched) {
+      if (!matched && !isMainOwner && !isOwnerStaff) {
+        effectiveDb = createEmptyWorkspaceDatabase(email, displayName);
+      }
+      const resolvedUser = effectiveDb.users.find(
+        (u) => u.active && u.email.toLowerCase() === email,
+      );
+      if (!resolvedUser) {
         await signOut(auth);
+        localStorage.removeItem(SESSION_KEY);
+        setActiveWorkspaceContext(null, null);
         return {
           ok: false,
-          error: `Email ${email} is not registered in Aqsa Inventory System. Owner must add Staff first.`,
+          error: `Could not initialize workspace for ${email}. Please try again.`,
         };
       }
-      const cloudDb = await syncDatabaseFromFirestore();
-      if (cloudDb) {
-        setDb(cloudDb);
-        saveLocalDatabase(cloudDb);
-      }
-      updateDatabase((prev) => prev, `Google Sign-In: ${matched.name} (${matched.role})`);
-      localStorage.setItem(SESSION_KEY, matched.email);
+
+      const withAudit: ABMSDatabase = {
+        ...effectiveDb,
+        auditLogs: [
+          {
+            id: `audit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            time: formatPKTDateTime(),
+            user: resolvedUser.name,
+            action: `Google Sign-In: ${resolvedUser.name} (${resolvedUser.role})`,
+          },
+          ...effectiveDb.auditLogs,
+        ].slice(0, 300),
+      };
+      setDb(withAudit);
+      saveLocalDatabase(withAudit);
+      pushWorkspaceSnapshotToFirestore(withAudit).catch(() => {});
       setIdleLogoutNotice(false);
       setShowIdleWarning(false);
       lastActivityRef.current = Date.now();
-      setActiveUserEmail(matched.email);
+      setActiveUserEmail(resolvedUser.email);
       setActiveScreen('dashboard');
       setNavStack([{ screen: 'dashboard' }]);
       navStackRef.current = [{ screen: 'dashboard' }];
@@ -827,9 +1004,11 @@ function ABMSAppContent() {
     };
   };
 
-  const performLogout = useCallback(async (reason: 'manual' | 'idle' = 'manual') => {
+  const performLogout = useCallback(async (reason: 'manual' | 'idle' | 'update' = 'manual') => {
     localStorage.removeItem(SESSION_KEY);
+    setActiveWorkspaceContext(null, null);
     setActiveUserEmail(null);
+    setDb(createEmptyWorkspaceDatabase());
     setOpenInvoiceId(null);
     setOpenReturnInvoice(null);
     setStickerItem(null);
@@ -857,6 +1036,13 @@ function ABMSAppContent() {
       await signOut(auth).catch(() => {});
     }
   }, []);
+
+  // Immediately auto-logout all active sessions whenever a new app update is detected
+  useEffect(() => {
+    if (!updateAvailableVersion) return;
+    updateRequiredRef.current = true;
+    performLogout('update');
+  }, [updateAvailableVersion, performLogout]);
 
   const handleLogout = useCallback(() => {
     performLogout('manual');
@@ -925,6 +1111,7 @@ function ABMSAppContent() {
       screen !== 'news_rates' &&
       screen !== 'rozana_entry' &&
       screen !== 'carry_invoice' &&
+      screen !== 'invoice_panel' &&
       screen !== 'ledger_assistant' &&
       screen !== 'birthstone_zaicha' &&
       screen !== 'sale_return' &&
@@ -945,14 +1132,34 @@ function ABMSAppContent() {
   };
 
   const handleOpenInvoiceByNumber = (invoiceNo: string) => {
-    const found = db.sales.find(
-      (s) => s.invoiceNo.toLowerCase() === invoiceNo.trim().toLowerCase(),
-    );
-    if (found) {
+    const cleaned = invoiceNo.trim().toLowerCase();
+    const foundSale = db.sales.find((s) => s.invoiceNo.toLowerCase() === cleaned);
+    if (foundSale) {
       setQrBanner(
-        `Invoice Found! Invoice No: ${found.invoiceNo}, Customer: ${found.customerName}, Amount: Rs ${found.grandTotal.toLocaleString('en-PK')}`,
+        `Invoice Found! Invoice No: ${foundSale.invoiceNo}, Customer: ${foundSale.customerName}, Amount: Rs ${foundSale.grandTotal.toLocaleString('en-PK')}`,
       );
-      setOpenInvoiceId(found.id);
+      setOpenInvoiceId(foundSale.id);
+      return;
+    }
+    const foundCarry = (db.carryInvoices || []).find(
+      (ci) => ci.invoiceNo.toLowerCase() === cleaned,
+    );
+    if (foundCarry) {
+      setQrBanner(
+        `Carry Invoice Found! Invoice No: ${foundCarry.invoiceNo}, Party: ${foundCarry.linkedShipmentPartyName || foundCarry.customerName}, Amount: Rs ${foundCarry.amount.toLocaleString('en-PK')}`,
+      );
+      setActiveScreen('invoice_panel');
+      setPendingCarryInvoiceNo(foundCarry.invoiceNo);
+      return;
+    }
+    const foundReturn = (db.saleReturns || []).find(
+      (sr) => sr.returnNo.toLowerCase() === cleaned,
+    );
+    if (foundReturn) {
+      setQrBanner(
+        `Sale Return Found! Return No: ${foundReturn.returnNo}, Customer: ${foundReturn.customerName}, Amount: Rs ${foundReturn.totalReturnAmount.toLocaleString('en-PK')}`,
+      );
+      setOpenReturnInvoice(foundReturn);
     }
   };
 
@@ -1056,6 +1263,7 @@ function ABMSAppContent() {
   const handleCreateSaleReturn = (params: {
     invoiceId: string;
     items: { itemId: string; sku: string; qty: number }[];
+    courierCharges?: number;
     reason?: string;
   }): { ok: boolean; error?: string; returnInvoice?: SaleReturnInvoice } => {
     if (!currentUser) {
@@ -1345,30 +1553,52 @@ function ABMSAppContent() {
     deleteRozanaEntryFromFirestore(id).catch(() => {});
   };
 
-  // ---------------- Carry Invoice Handlers ----------------
+  // ---------------- Carry Invoice Handlers (Linked to Inventory + Ledger + Shipment) ----------------
   const handleAddCarryInvoice = (invoice: CarryInvoice) => {
-    updateDatabase(
-      (prev) => ({
+    let syncedInvoice: CarryInvoice = invoice;
+    updateDatabase((prev) => {
+      const { inventory, deductedItems } = deductInventoryForCarryInvoice(prev.inventory, invoice);
+      syncedInvoice =
+        deductedItems.length > 0
+          ? { ...invoice, stockDeducted: true, deductedItems }
+          : invoice;
+      return {
         ...prev,
-        carryInvoices: [invoice, ...(prev.carryInvoices || [])],
-      }),
-      `Carry Invoice created: ${invoice.invoiceNo} (${invoice.customerName}, ${invoice.via}, Rs ${invoice.amount})`,
-    );
-    syncRozanaEntryToFirestore({ ...invoice, kind: 'carry_invoice' }).catch(() => {});
+        inventory,
+        carryInvoices: [syncedInvoice, ...(prev.carryInvoices || [])],
+      };
+    }, `Carry Invoice created: ${invoice.invoiceNo} (${invoice.customerName}, ${invoice.via}, Rs ${invoice.amount})`);
+    syncRozanaEntryToFirestore({ ...syncedInvoice, kind: 'carry_invoice' }).catch(() => {});
   };
 
   const handleUpdateCarryInvoice = (invoice: CarryInvoice) => {
     if (!currentUser || currentUser.role !== 'Owner') return;
-    updateDatabase(
-      (prev) => ({
+    let syncedInvoice: CarryInvoice = invoice;
+    updateDatabase((prev) => {
+      const oldInv = (prev.carryInvoices || []).find((ci) => ci.id === invoice.id);
+      const restoredInv = restoreInventoryForCarryInvoice(prev.inventory, oldInv);
+      const freshForDeduct: CarryInvoice = {
+        ...invoice,
+        stockDeducted: false,
+        deductedItems: undefined,
+      };
+      const { inventory, deductedItems } = deductInventoryForCarryInvoice(
+        restoredInv,
+        freshForDeduct,
+      );
+      syncedInvoice =
+        deductedItems.length > 0
+          ? { ...invoice, stockDeducted: true, deductedItems }
+          : { ...invoice, stockDeducted: false, deductedItems: undefined };
+      return {
         ...prev,
+        inventory,
         carryInvoices: (prev.carryInvoices || []).map((ci) =>
-          ci.id === invoice.id ? invoice : ci,
+          ci.id === invoice.id ? syncedInvoice : ci,
         ),
-      }),
-      `Carry Invoice updated: ${invoice.invoiceNo} (${invoice.customerName}, Rs ${invoice.amount})`,
-    );
-    syncRozanaEntryToFirestore({ ...invoice, kind: 'carry_invoice' }).catch(() => {});
+      };
+    }, `Carry Invoice updated: ${invoice.invoiceNo} (${invoice.customerName}, Rs ${invoice.amount})`);
+    syncRozanaEntryToFirestore({ ...syncedInvoice, kind: 'carry_invoice' }).catch(() => {});
   };
 
   const handleAddCostAuditRecord = (record: CostAuditRecord) => {
@@ -1386,10 +1616,14 @@ function ABMSAppContent() {
     if (!currentUser || currentUser.role !== 'Owner') return;
     const target = (db.carryInvoices || []).find((ci) => ci.id === id);
     updateDatabase(
-      (prev) => ({
-        ...prev,
-        carryInvoices: (prev.carryInvoices || []).filter((ci) => ci.id !== id),
-      }),
+      (prev) => {
+        const oldInv = (prev.carryInvoices || []).find((ci) => ci.id === id);
+        return {
+          ...prev,
+          inventory: restoreInventoryForCarryInvoice(prev.inventory, oldInv),
+          carryInvoices: (prev.carryInvoices || []).filter((ci) => ci.id !== id),
+        };
+      },
       `Carry Invoice deleted: ${target?.invoiceNo || id} (${target?.customerName || ''})`,
     );
     deleteRozanaEntryFromFirestore(id).catch(() => {});
@@ -1599,17 +1833,17 @@ function ABMSAppContent() {
   };
 
   const handleDownloadFullExcel = async () => {
-    if (!isAuthorizedExcelUser(currentUser?.email)) {
+    if (!currentUser?.email) {
       setExcelErrorBanner(getUnauthorizedExcelMessage(language));
       return;
     }
-    const res = await downloadFullSoftwareExcel(db, language, currentUser?.email);
+    const res = await downloadFullSoftwareExcel(db, language, currentUser.email);
     if (!res.ok) {
       setExcelErrorBanner(res.error || getUnauthorizedExcelMessage(language));
       return;
     }
     setExcelErrorBanner('');
-    updateDatabase((prev) => prev, 'Downloaded Full Software Excel (ABMS_Full_Software.xlsx)');
+    updateDatabase((prev) => prev, 'Downloaded Excel Workbook');
   };
 
   const handleCreateInvoiceFromOnlineOrder = (order: OnlineOrder) => {
@@ -1668,6 +1902,20 @@ function ABMSAppContent() {
     setOpenInvoiceId(newSale.id);
   };
 
+  // Hard gate: block both the old app AND login form until the latest update finishes loading
+  if (updateAvailableVersion) {
+    return (
+      <UIPreferencesProvider value={uiContextValue}>
+        <NewUpdateGate
+          remoteVersion={updateAvailableVersion}
+          language={language}
+          updating={updateInProgress}
+          onUpdateNow={executeSafeAppUpdate}
+        />
+      </UIPreferencesProvider>
+    );
+  }
+
   if (!currentUser) {
     return (
       <UIPreferencesProvider value={uiContextValue}>
@@ -1686,6 +1934,8 @@ function ABMSAppContent() {
           firebaseReady={isFirebaseConfigured}
           idleLogoutNotice={idleLogoutNotice}
           onDismissIdleNotice={() => setIdleLogoutNotice(false)}
+          updatedVersionNotice={updatedVersionNotice}
+          onDismissUpdatedNotice={() => setUpdatedVersionNotice(null)}
         />
         <OfflineIndicator />
       </UIPreferencesProvider>
@@ -1711,31 +1961,6 @@ function ABMSAppContent() {
         onOpenManual={() => setShowManual(true)}
         onLogout={handleLogout}
       >
-        {updateAvailableVersion && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="no-print mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#D4AF37] bg-[#13233F] px-4 py-3 text-xs sm:text-sm text-[#F5E6B3] shadow-lg"
-          >
-            <div className="flex items-center gap-2 font-semibold">
-              <span>
-                {language === 'ur' ? 'نیا اپڈیٹ آ گیا ہے' : 'New update aa gaya hai'}
-              </span>
-              <span className="font-mono-num text-[11px] opacity-80">
-                (v{updateAvailableVersion})
-              </span>
-            </div>
-            <button
-              type="button"
-              disabled={updateInProgress}
-              onClick={handleRequestAppUpdate}
-              className="rounded-lg bg-[#D4AF37] px-4 py-1.5 text-xs font-bold text-[#0A1628] hover:bg-[#c29f30] disabled:opacity-60 min-h-[36px]"
-            >
-              {language === 'ur' ? 'اپڈیٹ کریں' : 'Update Karen'}
-            </button>
-          </div>
-        )}
-
         {excelErrorBanner && (
           <div
             role="alert"
@@ -1761,6 +1986,23 @@ function ABMSAppContent() {
               className="rounded border border-[#243B61] px-2.5 py-1 text-xs text-slate-200"
             >
               Dismiss
+            </button>
+          </div>
+        )}
+
+        {activeScreen === 'dashboard' && !db.settings.companyName.trim() && (
+          <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#D4AF37]/60 bg-[#13233F] px-4 py-3 text-xs sm:text-sm text-[#F5E6B3]">
+            <span className="font-semibold">
+              {language === 'ur'
+                ? 'اپنی کمپنی پروفائل مکمل کریں — Settings میں جا کر اپنا نام، لوگو، پتہ، فون، ای میل اور NTN شامل کریں۔'
+                : 'Welcome! Complete your Company Profile — add your Company Name, Logo, Address, Phone, Email & NTN in Settings.'}
+            </span>
+            <button
+              type="button"
+              onClick={() => handleNavigate('settings')}
+              className="rounded-lg bg-[#D4AF37] px-3.5 py-1.5 text-xs font-bold text-[#0A1628] hover:bg-[#c5a02e]"
+            >
+              {language === 'ur' ? 'سیٹنگز کھولیں' : 'Open Settings'}
             </button>
           </div>
         )}
@@ -1842,6 +2084,16 @@ function ABMSAppContent() {
             onDeleteCarryInvoice={handleDeleteCarryInvoice}
             onAddCustomer={handleAddCustomer}
             onAddConsignmentService={handleAddConsignmentService}
+          />
+        )}
+
+        {activeScreen === 'invoice_panel' && (
+          <InvoicePanelScreen
+            db={db}
+            onOpenSaleInvoice={(inv) => setOpenInvoiceId(inv.id)}
+            onOpenSaleReturnInvoice={(sr) => setOpenReturnInvoice(sr)}
+            initialOpenCarryInvoiceNo={pendingCarryInvoiceNo}
+            onClearInitialCarryInvoice={() => setPendingCarryInvoiceNo(null)}
           />
         )}
 
@@ -1957,7 +2209,7 @@ function ABMSAppContent() {
             onAddShipment={(sh) =>
               updateDatabase(
                 (prev) => ({ ...prev, shipments: [sh, ...prev.shipments] }),
-                `Added shipment: ${sh.mode} (${sh.detail})`,
+                `Added shipment: ${sh.shipmentNumber || sh.mode} (${sh.detail})`,
               )
             }
             onUpdateShipment={(updated) =>
@@ -1966,7 +2218,7 @@ function ABMSAppContent() {
                   ...prev,
                   shipments: prev.shipments.map((s) => (s.id === updated.id ? updated : s)),
                 }),
-                `Updated shipment: ${updated.mode} (${updated.detail})`,
+                `Updated shipment: ${updated.shipmentNumber || updated.mode} (${updated.detail})`,
               )
             }
             onUpdateShipmentPaid={(id, paid) =>
@@ -1975,6 +2227,10 @@ function ABMSAppContent() {
                 shipments: prev.shipments.map((s) => (s.id === id ? { ...s, paid } : s)),
               }))
             }
+            onOpenCarryInvoice={(invoiceNo) => {
+              setActiveScreen('invoice_panel');
+              setPendingCarryInvoiceNo(invoiceNo);
+            }}
             onDeleteShipment={(id) =>
               updateDatabase(
                 (prev) => ({
@@ -2301,45 +2557,6 @@ function ABMSAppContent() {
                 className="rounded-lg bg-[#D4AF37] px-4 py-2 text-xs font-bold text-[#0A1628] min-h-[40px]"
               >
                 {uiContextValue.t.discardAndGoBack}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Confirm Update With Unsaved Form Changes */}
-      {showUpdateConfirmModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="no-print fixed inset-0 z-[96] flex items-center justify-center bg-black/75 p-4"
-        >
-          <div className="w-full max-w-md rounded-xl border border-[#D4AF37] bg-[#13233F] p-5 space-y-4">
-            <h3 className="text-base font-bold text-[#D4AF37]">
-              {language === 'ur' ? 'نیا اپڈیٹ آ گیا ہے' : 'New update aa gaya hai'}
-            </h3>
-            <p className="text-xs sm:text-sm text-slate-200">
-              {language === 'ur'
-                ? 'آپ کے فارم میں غیر محفوظ تبدیلیاں ہیں۔ اپڈیٹ کرنے سے یہ صفحہ ریفریش ہو جائے گا۔ آپ کا محفوظ ڈیٹا اور لاگ ان برقرار رہے گا۔'
-                : 'You have unsaved changes in your form. Updating will refresh the page. Your saved data and login session will remain safe.'}
-            </p>
-            <div className="flex flex-wrap justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowUpdateConfirmModal(false)}
-                className="rounded-lg border border-[#243B61] px-4 py-2 text-xs font-semibold text-slate-200 min-h-[40px]"
-              >
-                {language === 'ur' ? 'پہلے محفوظ کریں' : 'Stay & Save'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowUpdateConfirmModal(false);
-                  executeSafeAppUpdate();
-                }}
-                className="rounded-lg bg-[#D4AF37] px-4 py-2 text-xs font-bold text-[#0A1628] min-h-[40px]"
-              >
-                {language === 'ur' ? 'اپڈیٹ کریں' : 'Update Karen'}
               </button>
             </div>
           </div>

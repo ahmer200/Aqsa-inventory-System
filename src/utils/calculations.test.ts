@@ -10,6 +10,7 @@ import {
   buildInvoiceQrUrl,
   calcCostPerGramPkr,
   calcLotTotalCostAuditPkr,
+  calcOneTpWeightGrams,
   calcRmbTotal,
   calculatePricedRate,
   canAddQuantityToCart,
@@ -21,22 +22,38 @@ import {
   computeDashboardMetrics,
   computePartyBalance,
   computeReservedStockByItem,
+  computeShipmentGrandTotal,
+  computeShipmentPartyTotal,
+  deductInventoryForCarryInvoice,
   formatCategoryWithSub,
   formatCostPerGram,
+  formatOneTpWeight,
   generateNextInvoiceNo,
   generateNextReturnNo,
+  generateNextShipmentNumber,
   generateNextSku,
   getAvailableStockForItem,
+  getCarryInvoiceForShipmentParty,
   getInvoiceReturnSummary,
+  getSaleReturnBreakdown,
   getShipmentCode,
   getShipmentEffectiveRate,
   getShipmentStatus,
   getSubCategoriesForCategory,
+  buildCarryInvoiceQrUrl,
+  migrateLegacyCarryInvoices,
+  migrateLegacyShipmentNumbers,
+  migrateLegacyShipmentPartyDetails,
+  parseBoxAndWeightFromText,
+  parseScannedInvoiceCode,
   resolveCarryInvoiceCustomer,
   resolveCarryInvoiceShipment,
   resolveCheckoutShippingAddress,
   resolveInvoiceAddresses,
+  restoreInventoryForCarryInvoice,
 } from './calculations';
+import type { ShipmentRecord } from '../types/abms';
+import { isAppUpdateRequired } from './appVersion';
 import { createInitialDatabase } from './seedData';
 
 test('seed invoice NA-1215 math and dashboard metrics match specification', () => {
@@ -108,6 +125,24 @@ test('inventory RMB total and gram-based Cost Audit formula (constant 1.01) matc
     0,
   );
   assert.equal(formatCostPerGram(0), '—');
+});
+
+test('auto 1TP calculates weight of 1000 pieces using Total Weight / Total Pcs x 1000', () => {
+  assert.equal(calcOneTpWeightGrams(500, 100000), 5);
+  assert.equal(formatOneTpWeight(calcOneTpWeightGrams(500, 100000)), '5.00 g');
+
+  // Updates automatically when Total Weight changes
+  assert.equal(calcOneTpWeightGrams(650, 100000), 6.5);
+  assert.equal(formatOneTpWeight(calcOneTpWeightGrams(650, 100000)), '6.50 g');
+
+  // Preserves small precision up to 3 decimals in display
+  assert.equal(calcOneTpWeightGrams(123.4, 100000), 1.234);
+  assert.equal(formatOneTpWeight(calcOneTpWeightGrams(123.4, 100000)), '1.234 g');
+
+  // Zero / missing input safety
+  assert.equal(calcOneTpWeightGrams(0, 100000), 0);
+  assert.equal(calcOneTpWeightGrams(500, 0), 0);
+  assert.equal(formatOneTpWeight(0), '—');
 });
 
 test('shipment status calculates Paid, Partial, and Unpaid automatically', () => {
@@ -694,7 +729,404 @@ test('resolveCarryInvoiceShipment links live Shipment fields, auto-updates on ed
   assert.equal(codeMatched.linked, true);
   assert.equal(codeMatched.detail, editedShipment.detail);
 });
+test('auto-generated BS/BA shipment numbers follow independent per-day per-mode sequences', () => {
+  const existing: ShipmentRecord[] = [];
+  const bs1 = generateNextShipmentNumber(existing, 'By Sea', '25.12.2026');
+  assert.equal(bs1, 'BS-25-12-2026-001');
 
+  existing.push({
+    id: 's1',
+    shipmentNumber: bs1,
+    date: '25.12.2026',
+    mode: 'By Sea' as const,
+    box: 1,
+    weight: 10,
+    days: 30,
+    detail: 'First sea',
+    supplier: 'Sup A',
+    rate: 0,
+    amount: 0,
+    paid: 0,
+  });
 
+  const bs2 = generateNextShipmentNumber(existing, 'By Sea', '25.12.2026');
+  assert.equal(bs2, 'BS-25-12-2026-002');
 
+  const ba1 = generateNextShipmentNumber(existing, 'By Air', '25.12.2026');
+  assert.equal(ba1, 'BA-25-12-2026-001');
+
+  const nextDayBs1 = generateNextShipmentNumber(existing, 'By Sea', '26.12.2026');
+  assert.equal(nextDayBs1, 'BS-26-12-2026-001');
+});
+
+test('migrateLegacyShipmentNumbers assigns BS/BA numbers without losing data or creating duplicates', () => {
+  const legacy = [
+    {
+      id: 'old_1',
+      date: '25.12.2026',
+      mode: 'By Sea' as const,
+      box: 2,
+      weight: 100,
+      days: 35,
+      detail: 'Legacy Sea 1',
+      supplier: 'S1',
+      rate: 100,
+      amount: 10000,
+      paid: 0,
+    },
+    {
+      id: 'old_2',
+      date: '25.12.2026',
+      mode: 'By Sea' as const,
+      box: 3,
+      weight: 150,
+      days: 30,
+      detail: 'Legacy Sea 2',
+      supplier: 'S2',
+      rate: 100,
+      amount: 15000,
+      paid: 5000,
+    },
+    {
+      id: 'old_3',
+      date: '25.12.2026',
+      mode: 'By Air' as const,
+      box: 1,
+      weight: 20,
+      days: 5,
+      detail: 'Legacy Air 1',
+      supplier: 'S3',
+      rate: 500,
+      amount: 10000,
+      paid: 10000,
+    },
+  ];
+
+  const migrated = migrateLegacyShipmentNumbers(legacy);
+  assert.equal(migrated.changed, true);
+  assert.equal(migrated.shipments.length, 3);
+  assert.equal(migrated.shipments[0].shipmentNumber, 'BS-25-12-2026-001');
+  assert.equal(migrated.shipments[1].shipmentNumber, 'BS-25-12-2026-002');
+  assert.equal(migrated.shipments[2].shipmentNumber, 'BA-25-12-2026-001');
+  assert.equal(migrated.shipments[0].detail, 'Legacy Sea 1');
+  assert.equal(migrated.shipments[1].paid, 5000);
+  assert.equal(getShipmentCode(migrated.shipments[0]), 'BS-25-12-2026-001');
+
+  // Re-running migration is idempotent
+  const second = migrateLegacyShipmentNumbers(migrated.shipments);
+  assert.equal(second.changed, false);
+});
+
+test('multi-party consignment totals and party lock/unlock work cleanly', () => {
+  const parties = [
+    {
+      id: 'sp_1',
+      partyName: 'Ahmed Traders',
+      items: [
+        { id: 'i1', detail: 'CZ White', qty: 10, rate: 500, amount: 5000 },
+        { id: 'i2', detail: 'CZ Black', qty: 4, rate: 750, amount: 3000 },
+      ],
+      totalAmount: 0,
+    },
+    {
+      id: 'sp_2',
+      partyName: 'Bilal Gems',
+      items: [{ id: 'i3', detail: 'Ruby', qty: 5, rate: 1000, amount: 5000 }],
+      totalAmount: 0,
+    },
+  ];
+  assert.equal(computeShipmentPartyTotal(parties[0]), 8000);
+  assert.equal(computeShipmentPartyTotal(parties[1]), 5000);
+  assert.equal(computeShipmentGrandTotal(parties), 13000);
+
+  const shipment = { id: 'sh_mp_1', shipmentNumber: 'BS-25-12-2026-001' };
+  const invForAhmed = {
+    id: 'ci_1',
+    invoiceNo: 'INV-001',
+    shipmentNumber: 'BS-25-12-2026-001',
+    linkedShipmentId: 'sh_mp_1',
+    linkedShipmentPartyId: 'sp_1',
+    linkedShipmentPartyName: 'Ahmed Traders',
+    date: '25.12.2026',
+    customerName: 'Ahmed Traders',
+    boxCount: 1,
+    via: 'By Sea' as const,
+    totalWeightKg: 14,
+    ratePerKg: 571,
+    amount: 8000,
+    paidAmount: 2000,
+    createdAt: '25.12.2026 10:00 PKT',
+    createdAtMs: 1,
+    createdBy: 'Owner',
+    createdByEmail: 'owner@test.com',
+  };
+
+  // Party 1 locked with INV-001, Party 2 still available
+  const locked1 = getCarryInvoiceForShipmentParty([invForAhmed], shipment, parties[0]);
+  assert.ok(locked1);
+  assert.equal(locked1.invoiceNo, 'INV-001');
+  assert.equal(getCarryInvoiceForShipmentParty([invForAhmed], shipment, parties[1]), null);
+
+  // Deleting invoice unlocks Party 1 immediately
+  assert.equal(getCarryInvoiceForShipmentParty([], shipment, parties[0]), null);
+});
+
+test('Carry Invoice deducts/restores linked inventory and updates customer ledger balance', () => {
+  const db = createInitialDatabase();
+  const targetItem = db.inventory[0];
+  const initialStock = targetItem.inHand;
+  const cust = db.parties.find((p) => p.type === 'customer')!;
+  const beforeBal = computePartyBalance(cust, db.sales, db.purchases, [], [], [], []);
+
+  const ci = {
+    id: 'ci_link_1',
+    invoiceNo: 'CI-9001',
+    shipmentNumber: 'BS-25-12-2026-001',
+    date: '25.12.2026',
+    customerId: cust.id,
+    customerName: cust.name,
+    boxCount: 1,
+    via: 'By Sea' as const,
+    totalWeightKg: 5,
+    ratePerKg: 1000,
+    amount: 5000,
+    paidAmount: 1500,
+    lineItems: [
+      {
+        id: 'li_1',
+        source: 'shipment' as const,
+        invoiceNumber: '',
+        description: targetItem.name,
+        boxCount: 1,
+        totalWeightKg: 5,
+        qty: 5,
+        ratePerKg: 1000,
+        amount: 5000,
+        received: true,
+        itemId: targetItem.id,
+        sku: targetItem.sku,
+      },
+    ],
+    createdAt: '25.12.2026 10:00 PKT',
+    createdAtMs: 1,
+    createdBy: 'Owner',
+    createdByEmail: 'owner@test.com',
+  };
+
+  // Stock deducts once (idempotent)
+  const deducted = deductInventoryForCarryInvoice(db.inventory, ci);
+  assert.equal(deducted.deductedItems.length, 1);
+  assert.equal(deducted.inventory[0].inHand, initialStock - 5);
+
+  const syncedCi = { ...ci, stockDeducted: true, deductedItems: deducted.deductedItems };
+  const twice = deductInventoryForCarryInvoice(deducted.inventory, syncedCi);
+  assert.equal(twice.inventory[0].inHand, initialStock - 5);
+
+  // Deleting invoice restores exact stock
+  const restored = restoreInventoryForCarryInvoice(deducted.inventory, syncedCi);
+  assert.equal(restored[0].inHand, initialStock);
+
+  // Customer ledger udhaar increases by (amount - paidAmount) = 3500
+  const afterBal = computePartyBalance(cust, db.sales, db.purchases, [], [], [], [syncedCi]);
+  assert.equal(afterBal.balance - beforeBal.balance, 3500);
+});
+
+test('parseBoxAndWeightFromText extracts Box and KG from legacy text details', () => {
+  assert.deepEqual(parseBoxAndWeightFromText('01 box 30 kg'), { box: 1, weightKg: 30 });
+  assert.deepEqual(parseBoxAndWeightFromText('2 Box, 40 kg'), { box: 2, weightKg: 40 });
+  assert.deepEqual(parseBoxAndWeightFromText('7 box 30kg'), { box: 7, weightKg: 30 });
+  assert.deepEqual(parseBoxAndWeightFromText('Km 01 box 30 kg, Aazam 2 box 40 kg'), {
+    box: 3,
+    weightKg: 70,
+  });
+});
+
+test('migrateLegacyShipmentPartyDetails fixes 2+1+7=10 Box, 40+30+30=100 KG and Carrier payable', () => {
+  const legacyShipment: ShipmentRecord = {
+    id: 'ship_ba_24',
+    shipmentNumber: 'BA-24-12-2026-001',
+    date: '24.12.2026',
+    mode: 'By Air',
+    box: 5, // Old buggy header count
+    weight: 100,
+    days: 5,
+    detail: 'Aazam bhai 2 box 40 kg, Km 01 box 30 kg, Im 7 box 30 kg',
+    supplier: 'Imran Bhai S.I Gems',
+    rate: 800, // Carrier Rate per KG
+    amount: 0,
+    paid: 20000,
+    parties: [
+      {
+        id: 'p_aazam',
+        partyName: 'Aazam bhai',
+        items: [{ id: 'i_1', detail: '2 Box, 40 kg', qty: 0, rate: 0, amount: 0 }],
+        totalAmount: 0,
+      },
+      {
+        id: 'p_km',
+        partyName: 'Km',
+        items: [{ id: 'i_2', detail: '01 box 30 kg', qty: 0, rate: 0, amount: 0 }],
+        totalAmount: 0,
+      },
+      {
+        id: 'p_im',
+        partyName: 'Im',
+        items: [{ id: 'i_3', detail: '7 box 30 kg', qty: 0, rate: 0, amount: 0 }],
+        totalAmount: 0,
+      },
+    ],
+  };
+
+  const res = migrateLegacyShipmentPartyDetails([legacyShipment]);
+  assert.equal(res.changed, true);
+  const fixed = res.shipments[0];
+  assert.equal(fixed.box, 10);
+  assert.equal(fixed.weight, 100);
+  // Carrier Payable = Total KG (100) × Carrier Rate (800) = 80,000
+  assert.equal(fixed.amount, 80000);
+  assert.equal(fixed.parties![1].totalBox, 1);
+  assert.equal(fixed.parties![1].totalWeightKg, 30);
+});
+
+test('migrateLegacyCarryInvoices repairs CI-1001 Box/KG from linked Shipment Party without pulling Carrier Rate', () => {
+  const fixedShipment = migrateLegacyShipmentPartyDetails([
+    {
+      id: 'ship_ba_24',
+      shipmentNumber: 'BA-24-12-2026-001',
+      date: '24.12.2026',
+      mode: 'By Air',
+      box: 5,
+      weight: 100,
+      days: 5,
+      detail: 'Km 01 box 30 kg',
+      supplier: 'Imran Bhai S.I Gems',
+      rate: 800, // Carrier Rate MUST NOT leak into Carry Invoice
+      amount: 80000,
+      paid: 0,
+      parties: [
+        {
+          id: 'p_km',
+          partyName: 'Km',
+          items: [{ id: 'i_2', detail: '01 box 30 kg', qty: 0, rate: 0, amount: 0 }],
+          totalAmount: 0,
+        },
+      ],
+    },
+  ]).shipments[0];
+
+  const oldCi = {
+    id: 'ci_1001',
+    invoiceNo: 'CI-1001',
+    shipmentNumber: 'BA-24-12-2026-001',
+    linkedShipmentId: 'ship_ba_24',
+    linkedShipmentPartyId: 'p_km',
+    linkedShipmentPartyName: 'Km',
+    date: '24.12.2026',
+    customerName: 'Km',
+    boxCount: 1,
+    via: 'By Air' as const,
+    totalWeightKg: 0,
+    ratePerKg: 1000, // Party Rate per KG
+    amount: 0,
+    lineItems: [
+      {
+        id: 'li_km',
+        source: 'shipment' as const,
+        invoiceNumber: '',
+        description: '01 box 30 kg',
+        boxCount: 1,
+        totalWeightKg: 0,
+        qty: 0,
+        ratePerKg: 1000,
+        amount: 0,
+        received: true,
+      },
+    ],
+    createdAt: '24.12.2026 10:00 PKT',
+    createdAtMs: 1,
+    createdBy: 'Owner',
+    createdByEmail: 'owner@test.com',
+  };
+
+  const res = migrateLegacyCarryInvoices([oldCi], [fixedShipment]);
+  assert.equal(res.changed, true);
+  assert.equal(res.carryInvoices[0].boxCount, 1);
+  assert.equal(res.carryInvoices[0].totalWeightKg, 30);
+  // 30 KG × Party Rate 1000 = 30,000 (NOT Carrier Rate 800!)
+  assert.equal(res.carryInvoices[0].ratePerKg, 1000);
+  assert.equal(res.carryInvoices[0].amount, 30000);
+});
+
+test('buildCarryInvoiceQrUrl and parseScannedInvoiceCode round-trip Sale, Carry, and Sale Return codes', () => {
+  const carryUrl = buildCarryInvoiceQrUrl('https://aqsa.example', {
+    invoiceNo: 'CI-1001',
+    customerName: 'Km',
+    amount: 30000,
+    shipmentNumber: 'BA-24-12-2026-001',
+  });
+  assert.deepEqual(parseScannedInvoiceCode(carryUrl), { kind: 'carry', invoiceNo: 'CI-1001' });
+  assert.deepEqual(parseScannedInvoiceCode('https://aqsa.example/?inv=NA-1215&amt=5000'), {
+    kind: 'sale',
+    invoiceNo: 'NA-1215',
+  });
+  assert.deepEqual(parseScannedInvoiceCode('https://aqsa.example/?sr=SR-1001'), {
+    kind: 'sale_return',
+    invoiceNo: 'SR-1001',
+  });
+  assert.deepEqual(parseScannedInvoiceCode('https://aqsa.example/?return=SR-1002'), {
+    kind: 'sale_return',
+    invoiceNo: 'SR-1002',
+  });
+  assert.deepEqual(parseScannedInvoiceCode('CI-1001'), { kind: 'carry', invoiceNo: 'CI-1001' });
+  assert.deepEqual(parseScannedInvoiceCode('NA-1215'), { kind: 'sale', invoiceNo: 'NA-1215' });
+  assert.deepEqual(parseScannedInvoiceCode('SR-1001'), { kind: 'sale_return', invoiceNo: 'SR-1001' });
+});
+
+test('sale return courier charges add to totalReturnAmount when provided and keep items subtotal when omitted', () => {
+  const base = createInitialDatabase();
+  const owner = base.users[0];
+  const dispatched = applyDispatchInvoice(base, 'sale_na_1215', owner).db;
+
+  // With courierCharges = 500: 1 * 16000 = 16000 + 500 = 16500
+  const withCourier = applyCreateSaleReturn(dispatched, {
+    invoiceId: 'sale_na_1215',
+    items: [{ itemId: dispatched.inventory[0].id, sku: 'ABMS-001', qty: 1 }],
+    courierCharges: 500,
+    actor: owner,
+  });
+  assert.equal(withCourier.ok, true);
+  assert.equal(withCourier.returnInvoice?.subtotalReturnAmount, 16000);
+  assert.equal(withCourier.returnInvoice?.courierCharges, 500);
+  assert.equal(withCourier.returnInvoice?.totalReturnAmount, 16500);
+  assert.deepEqual(getSaleReturnBreakdown(withCourier.returnInvoice!), {
+    subtotal: 16000,
+    courierCharges: 500,
+    total: 16500,
+  });
+
+  // Without courierCharges: 1 * 16000 = 16000
+  const noCourier = applyCreateSaleReturn(dispatched, {
+    invoiceId: 'sale_na_1215',
+    items: [{ itemId: dispatched.inventory[0].id, sku: 'ABMS-001', qty: 1 }],
+    actor: owner,
+  });
+  assert.equal(noCourier.ok, true);
+  assert.equal(noCourier.returnInvoice?.courierCharges, 0);
+  assert.equal(noCourier.returnInvoice?.totalReturnAmount, 16000);
+
+  // Legacy record without subtotalReturnAmount or courierCharges
+  assert.deepEqual(getSaleReturnBreakdown({ totalReturnAmount: 10000 }), {
+    subtotal: 10000,
+    courierCharges: 0,
+    total: 10000,
+  });
+});
+
+test('isAppUpdateRequired triggers only when remote version differs from current version', () => {
+  assert.equal(isAppUpdateRequired('1.0.18', '1.0.17'), true);
+  assert.equal(isAppUpdateRequired('1.0.18', '1.0.18'), false);
+  assert.equal(isAppUpdateRequired(' 1.0.18 ', '1.0.18'), false);
+  assert.equal(isAppUpdateRequired('', '1.0.18'), false);
+  assert.equal(isAppUpdateRequired(null, '1.0.18'), false);
+});
 

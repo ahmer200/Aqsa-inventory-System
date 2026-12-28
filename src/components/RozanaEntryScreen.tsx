@@ -310,6 +310,7 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
       db.saleReturns || [],
       db.vendorPayments || [],
       db.customerReceivings || [],
+      db.carryInvoices || [],
     );
   }, [selectedCustomer, db]);
 
@@ -403,6 +404,7 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
       db.saleReturns || [],
       db.vendorPayments || [],
       db.customerReceivings || [],
+      db.carryInvoices || [],
     );
   }, [selectedVendor, db]);
 

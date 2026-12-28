@@ -40,12 +40,12 @@ export const UserManualModal: React.FC<UserManualModalProps> = ({
         keywords: 'owner login email password google مالک لاگ ان پاس ورڈ گوگل',
         contentEn: (
           <p>
-            Owner email <span className="font-mono-num text-[#D4AF37]">{OWNER_EMAIL}</span> has full locked access. Sign in with Google Sign-In or set your Owner password on first login.
+            Sign in with your Google account to open your private company workspace. Your Owner email has full locked access to configure your company profile, logo, and staff roles.
           </p>
         ),
         contentUr: (
           <p>
-            مالک کا ای میل <span className="font-mono-num text-[#D4AF37]">{OWNER_EMAIL}</span> مکمل اختیارات رکھتا ہے۔ گوگل یا پاس ورڈ سے لاگ ان کریں۔
+            اپنے گوگل اکاؤنٹ سے لاگ ان کر کے اپنی ذاتی کمپنی کا ورک اسپیس کھولیں۔ مالک کے ای میل کو کمپنی پروفائل، لوگو اور عملے کے کردار ترتیب دینے کے مکمل اختیارات حاصل ہیں۔
           </p>
         ),
       },

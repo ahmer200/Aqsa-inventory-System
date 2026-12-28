@@ -13,9 +13,11 @@ import {
   COST_AUDIT_MULTIPLIER,
   calcCostPerGramPkr,
   calcLotTotalCostAuditPkr,
+  calcOneTpWeightGrams,
   formatAuditPKR,
   formatCategoryWithSub,
   formatCostPerGram,
+  formatOneTpWeight,
   formatPKR,
   generateNextSku,
   getSubCategoriesForCategory,
@@ -133,6 +135,8 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
   const rateNum = Math.max(0.01, Number(rmbRate) || db.settings.rmbRate);
   const qtyNum = Math.max(0, Number(qty) || 0);
   const hasGramAudit = weightGramsNum > 0 && rateNum > 0;
+  const oneTpWeightGrams = calcOneTpWeightGrams(weightGramsNum, piecesNum);
+  const hasOneTpWeight = oneTpWeightGrams > 0;
   const costPerGramPkr = hasGramAudit
     ? calcCostPerGramPkr({
         cent: centNum,
@@ -417,6 +421,20 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
                 <option key={o} value={o}>{o}</option>
               ))}
             </select>
+            <div className="mt-1 flex items-center justify-between gap-2 text-[11px] font-mono-num">
+              <span className="text-slate-400">
+                {isUr ? '1TP وزن (1000 پیس):' : '1TP Auto (1000 pcs):'}
+              </span>
+              {hasOneTpWeight ? (
+                <strong className="text-[#D4AF37]">{formatOneTpWeight(oneTpWeightGrams)}</strong>
+              ) : weightGramsNum > 0 && piecesNum <= 0 ? (
+                <span className="text-amber-300">
+                  {isUr ? 'ٹوٹل پیس لکھیں' : 'Enter Total Pcs'}
+                </span>
+              ) : (
+                <span className="text-slate-500">—</span>
+              )}
+            </div>
           </div>
 
           <div>
@@ -604,6 +622,12 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
         <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-3.5 space-y-1.5">
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-mono-num">
             <span>
+              {isUr ? '1TP خودکار (1000 پیس):' : '1TP Auto (1000 pcs):'}{' '}
+              <strong className={hasOneTpWeight ? 'text-[#D4AF37]' : 'text-slate-400'}>
+                {hasOneTpWeight ? formatOneTpWeight(oneTpWeightGrams) : '—'}
+              </strong>
+            </span>
+            <span>
               {isUr ? 'آڈٹ لاگت / گرام (خودکار):' : 'Audit Cost / Gram (Auto Calculated):'}{' '}
               <strong className="text-[#D4AF37]">
                 {hasGramAudit ? formatCostPerGram(costPerGramPkr) : '—'}
@@ -621,8 +645,8 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
           </div>
           <p className="text-[11px] text-slate-400">
             {isUr
-              ? 'صرف لاگت آڈٹ کے لیے (گرام میں) — فروخت کی قیمت یا انوائس ریٹ خودکار تبدیل نہیں ہوگا۔ فارمولا: ((سینٹ × پیس + کل کرایہ) × ریٹ / وزن گرام) × 1.01'
-              : 'Audit only (Grams) — does NOT set Selling Price or appear on Invoices. Formula: ((Cent × Pieces + Total Freight) × Rate / Total Weight in Grams) × 1.01'}
+              ? '1TP فارمولا: کل وزن / کل پیس × 1000۔ صرف لاگت آڈٹ کے لیے (گرام میں) — فروخت کی قیمت یا انوائس ریٹ خودکار تبدیل نہیں ہوگا۔ فارمولا: ((سینٹ × پیس + کل کرایہ) × ریٹ / وزن گرام) × 1.01'
+              : '1TP Formula: Total Weight / Total Pcs × 1000. Audit only (Grams) — does NOT set Selling Price or appear on Invoices. Formula: ((Cent × Pieces + Total Freight) × Rate / Total Weight in Grams) × 1.01'}
           </p>
         </div>
 

@@ -21,6 +21,8 @@ const PREF_LANG_KEY = 'abms_language_v1';
 const PREF_THEME_KEY = 'abms_theme_v1';
 const ERROR_RETRY_KEY = 'abms_error_auto_retried';
 
+const ONETIME_NA1215_RESET_KEY = 'abms_onetime_reset_na1215_20261228_v1';
+
 const SAFE_PERSISTENT_KEYS = new Set<string>([
   DB_STORAGE_KEY,
   AUTO_BACKUP_KEY,
@@ -28,6 +30,7 @@ const SAFE_PERSISTENT_KEYS = new Set<string>([
   PREF_FONT_KEY,
   PREF_LANG_KEY,
   PREF_THEME_KEY,
+  ONETIME_NA1215_RESET_KEY,
 ]);
 
 type StepStatus = 'pending' | 'running' | 'ok' | 'fail';
@@ -427,7 +430,7 @@ export const AutoResolveModal: React.FC<AutoResolveModalProps> = ({
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
         if (!key) continue;
-        if (SAFE_PERSISTENT_KEYS.has(key)) continue;
+        if (SAFE_PERSISTENT_KEYS.has(key) || key.startsWith('abms_ws_')) continue;
         if (
           key.startsWith('abms_rates_cache') ||
           key.startsWith('abms_news_cache') ||

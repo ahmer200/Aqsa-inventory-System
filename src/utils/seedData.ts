@@ -3,6 +3,8 @@ import { formatPKTDateTime } from './dateUtils';
 
 export const OWNER_EMAIL = 'ahmer.iqbal.khan@gmail.com';
 export const OWNER_NAME = 'Ahmer Iqbal';
+export const OWNER_WORKSPACE_ID = 'na_gems';
+export const OWNER_STORAGE_KEY = 'abms_na_gems_db_v1';
 
 export const DEFAULT_COMPANY_LOGO =
   '/assets/aistudio/Screenshot_20261219_142233_WhatsAppBusiness_1__1d0bc683.jpg';
@@ -13,6 +15,43 @@ export const DEFAULT_COMPANY_ADDRESS =
   'Shop # 6, Back Side Of New Rainbow Hotel, Cristian Colony, Nagina Pull Station Road, Hyderabad.';
 export const DEFAULT_COMPANY_PHONE = '03320001602, 03115005554, 03275470059';
 export const DEFAULT_COMPANY_CITY = 'Hyderabad';
+
+export function isOwnerEmail(email?: string | null): boolean {
+  return Boolean(email && email.trim().toLowerCase() === OWNER_EMAIL.toLowerCase());
+}
+
+export function isOwnerWorkspaceSettings(settings?: { companyName?: string; ownerEmail?: string; email?: string; phone?: string } | null): boolean {
+  if (!settings) return false;
+  if (isOwnerEmail(settings.ownerEmail) || isOwnerEmail(settings.email)) return true;
+  const name = (settings.companyName || '').trim().toLowerCase();
+  if (name === DEFAULT_COMPANY_NAME.toLowerCase() || name === "n.a gem's" || name === 'n.a. gems') return true;
+  if ((settings.phone || '').includes('03320001602')) return true;
+  return false;
+}
+
+export function sanitizeTenantKey(raw: string): string {
+  return (raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '');
+}
+
+export function getWorkspaceIdForUser(uid?: string | null, email?: string | null): string {
+  if (isOwnerEmail(email)) return OWNER_WORKSPACE_ID;
+  const cleanUid = sanitizeTenantKey(uid || '');
+  if (cleanUid) return `ws_${cleanUid}`;
+  const cleanEmail = sanitizeTenantKey(email || '');
+  return cleanEmail ? `ws_${cleanEmail}` : 'ws_blank';
+}
+
+export function getStorageKeyForEmail(email?: string | null): string {
+  if (!email) return 'abms_ws_blank_v1';
+  if (isOwnerEmail(email)) return OWNER_STORAGE_KEY;
+  const clean = sanitizeTenantKey(email);
+  return clean ? `abms_ws_${clean}_v1` : 'abms_ws_blank_v1';
+}
 
 export const ALL_SCREENS: ScreenId[] = [
   'dashboard',
@@ -192,6 +231,98 @@ function createEmptyPlatform(platform: OnlinePlatformId) {
     storeName: '',
     fields: {},
     maskedPreview: {},
+  };
+}
+
+/**
+ * Completely blank isolated workspace for any non-owner user / fresh download.
+ * Contains ZERO company name, logo, address, phone, email, NTN, customers,
+ * invoices, stock, ledger, or owner data.
+ * Keeps ONLY standard Size, Colour, and Shape master lists and app rules.
+ */
+export function createEmptyWorkspaceDatabase(
+  ownerEmail = '',
+  ownerName = '',
+): ABMSDatabase {
+  const cleanEmail = ownerEmail.trim().toLowerCase();
+  const cleanName = ownerName.trim() || (cleanEmail ? cleanEmail.split('@')[0] : '');
+  return {
+    settings: {
+      companyName: '',
+      subtitle: '',
+      ownerName: cleanName,
+      ownerEmail: cleanEmail,
+      address: '',
+      phone: '',
+      email: cleanEmail,
+      city: '',
+      ntnGst: '',
+      logoUrl: '',
+      lowStockLimit: 5,
+      rmbRate: 39.5,
+      defaultCourierCharges: 0,
+    },
+    masterData: {
+      categories: [],
+      subCategories: [],
+      colours: [...DEFAULT_ITEM_COLOURS],
+      sizes: [...DEFAULT_ITEM_SIZES],
+      shapes: [...DEFAULT_ITEM_SHAPES],
+      oneTps: ['1TP', '2TP', 'Lot', 'AAA'],
+      units: ['KG', 'Gram', 'Carat', 'Piece', 'Packet'],
+      suppliers: [],
+      expenseCategories: [...DEFAULT_EXPENSE_CATEGORIES],
+    },
+    consignmentServices: getConsignmentServices(),
+    users: cleanEmail
+      ? [
+          {
+            id: `owner_${sanitizeTenantKey(cleanEmail) || 'user'}`,
+            name: cleanName || 'Owner',
+            email: cleanEmail,
+            role: 'Owner',
+            allowedScreens: [...ALL_SCREENS],
+            allowedReports: [...ALL_REPORTS],
+            permissions: {
+              canEdit: true,
+              canDelete: true,
+              canChat: true,
+              canDispatch: true,
+              canCreateSaleReturn: true,
+            },
+            locked: true,
+            active: true,
+          },
+        ]
+      : [],
+    inventory: [],
+    sales: [],
+    saleReturns: [],
+    purchases: [],
+    shipments: [],
+    parties: [],
+    expenses: [],
+    carries: [],
+    carryInvoices: [],
+    vendorPayments: [],
+    customerReceivings: [],
+    cashSales: [],
+    paymentAccounts: [],
+    costAuditHistory: [],
+    tasks: [],
+    chatMessages: [],
+    auditLogs: [],
+    onlineState: {
+      active: false,
+      platforms: {
+        daraz: createEmptyPlatform('daraz'),
+        ebay: createEmptyPlatform('ebay'),
+        shopify: createEmptyPlatform('shopify'),
+        yuplify: createEmptyPlatform('yuplify'),
+        alibaba: createEmptyPlatform('alibaba'),
+      },
+      orders: [],
+    },
   };
 }
 

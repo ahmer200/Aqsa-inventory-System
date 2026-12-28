@@ -30,8 +30,7 @@ import {
   ALL_REPORTS,
   ALL_SCREENS,
   DEFAULT_COMPANY_LOGO,
-  DEFAULT_COMPANY_NAME,
-  DEFAULT_COMPANY_OWNER,
+  isOwnerEmail,
   REPORT_TITLES,
 } from '../utils/seedData';
 import { useUI } from '../utils/i18n';
@@ -302,8 +301,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [staffError, setStaffError] = useState('');
 
   // Company Profile state
-  const [compName, setCompName] = useState(db.settings.companyName);
-  const [compOwnerName, setCompOwnerName] = useState(db.settings.ownerName || DEFAULT_COMPANY_OWNER);
+  const [compName, setCompName] = useState(db.settings.companyName || '');
+  const [compOwnerName, setCompOwnerName] = useState(db.settings.ownerName || '');
   const [compAddress, setCompAddress] = useState(db.settings.address || '');
   const [compPhone, setCompPhone] = useState(db.settings.phone || '');
   const [compOwnerMobile, setCompOwnerMobile] = useState(db.settings.ownerMobile || '');
@@ -312,9 +311,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [compEmail, setCompEmail] = useState(db.settings.email || '');
   const [compCity, setCompCity] = useState(db.settings.city || '');
   const [compNtnGst, setCompNtnGst] = useState(db.settings.ntnGst || '');
-  const [compLogoUrl, setCompLogoUrl] = useState(
-    db.settings.logoUrl !== undefined ? db.settings.logoUrl : DEFAULT_COMPANY_LOGO,
-  );
+  const [compLogoUrl, setCompLogoUrl] = useState(db.settings.logoUrl || '');
   const [compMsg, setCompMsg] = useState('');
   const [compError, setCompError] = useState('');
   const logoInputRef = useRef<HTMLInputElement | null>(null);
@@ -465,8 +462,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     }
     onUpdateCompanySettings({
       ...db.settings,
-      companyName: compName.trim() || DEFAULT_COMPANY_NAME,
-      ownerName: compOwnerName.trim() || DEFAULT_COMPANY_OWNER,
+      companyName: compName.trim(),
+      ownerName: compOwnerName.trim(),
       address: compAddress.trim(),
       phone: compPhone.trim(),
       ownerMobile: compOwnerMobile.trim(),
@@ -1034,18 +1031,20 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   <Upload className="w-3.5 h-3.5" />
                   Change Logo
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCompLogoUrl(DEFAULT_COMPANY_LOGO);
-                    setCompMsg('Default company logo restored. Click Save to keep.');
-                    setCompError('');
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B61] bg-[#13233F] px-3 py-2 text-xs font-semibold text-slate-200 hover:border-[#D4AF37] min-h-[38px]"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  Use Default Logo
-                </button>
+                {isOwnerEmail(currentUser.email) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCompLogoUrl(DEFAULT_COMPANY_LOGO);
+                      setCompMsg('Default company logo restored. Click Save to keep.');
+                      setCompError('');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B61] bg-[#13233F] px-3 py-2 text-xs font-semibold text-slate-200 hover:border-[#D4AF37] min-h-[38px]"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Use Default Logo
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -1114,7 +1113,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 type="text"
                 value={compPhone}
                 onChange={(e) => setCompPhone(e.target.value)}
-                placeholder="03320001602, 03115005554"
+                placeholder="0300-0000000, 0300-0000001"
                 className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
               />
             </div>
@@ -1166,7 +1165,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 type="text"
                 value={compOwnerMobile}
                 onChange={(e) => setCompOwnerMobile(e.target.value)}
-                placeholder="03320001602"
+                placeholder="0300-0000000"
                 className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
               />
             </div>

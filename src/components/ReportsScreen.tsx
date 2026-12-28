@@ -455,8 +455,8 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
         break;
       }
       case 5: // Shipment
-        headers = ['Date', 'Mode', 'Box', 'Weight', 'Detail', 'Supplier', 'Amount', 'Paid', 'Status'];
-        rows = shipments.map((sh) => [sh.date, sh.mode, sh.box, sh.weight, sh.detail, sh.supplier, sh.amount, sh.paid, getShipmentStatus(sh.amount, sh.paid)]);
+        headers = ['Shipment No', 'Date', 'Mode', 'Box', 'Weight', 'Detail', 'Supplier', 'Amount', 'Paid', 'Status'];
+        rows = shipments.map((sh) => [sh.shipmentNumber || sh.id, sh.date, sh.mode, sh.box, sh.weight, sh.detail, sh.supplier, sh.amount, sh.paid, getShipmentStatus(sh.amount, sh.paid)]);
         break;
       case 6: { // Payment Due
         const returns = db.saleReturns || [];
@@ -484,6 +484,7 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
             db.saleReturns || [],
             db.vendorPayments || [],
             db.customerReceivings || [],
+            db.carryInvoices || [],
           );
           return [v.name, v.phone, v.city, v.openingBalance, b.totalBilled, b.totalPaid, b.balance];
         });
@@ -498,6 +499,7 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
             db.saleReturns || [],
             db.vendorPayments || [],
             db.customerReceivings || [],
+            db.carryInvoices || [],
           );
           return [c.name, c.phone, c.city, c.openingBalance, b.totalBilled, b.totalReturned, b.totalPaid, b.balance];
         });

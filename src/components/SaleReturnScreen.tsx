@@ -10,6 +10,7 @@ import {
   canUserCreateSaleReturn,
   formatPKR,
   getInvoiceReturnSummary,
+  getSaleReturnBreakdown,
 } from '../utils/calculations';
 
 interface SaleReturnScreenProps {
@@ -19,6 +20,7 @@ interface SaleReturnScreenProps {
   onCreateSaleReturn: (params: {
     invoiceId: string;
     items: { itemId: string; sku: string; qty: number }[];
+    courierCharges?: number;
     reason?: string;
   }) => { ok: boolean; error?: string; returnInvoice?: SaleReturnInvoice };
   onOpenReturnInvoice: (saleReturn: SaleReturnInvoice) => void;
@@ -45,6 +47,7 @@ export const SaleReturnScreen: React.FC<SaleReturnScreenProps> = ({
   });
   const [selectedKeys, setSelectedKeys] = useState<Record<string, boolean>>({});
   const [returnQtyInputs, setReturnQtyInputs] = useState<Record<string, string>>({});
+  const [courierChargesInput, setCourierChargesInput] = useState('');
   const [reason, setReason] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
@@ -97,7 +100,7 @@ export const SaleReturnScreen: React.FC<SaleReturnScreenProps> = ({
     setReturnQtyInputs({});
   };
 
-  const liveReturnTotal = useMemo(() => {
+  const liveItemsTotal = useMemo(() => {
     if (!returnSummary) return 0;
     return returnSummary.lines.reduce((sum, line, idx) => {
       const key = `${line.itemId}::${idx}`;
@@ -106,6 +109,9 @@ export const SaleReturnScreen: React.FC<SaleReturnScreenProps> = ({
       return sum + Math.round(q * line.ratePkr);
     }, 0);
   }, [returnSummary, selectedKeys, returnQtyInputs]);
+
+  const liveCourierCharges = Math.max(0, Math.round(Number(courierChargesInput) || 0));
+  const liveReturnTotal = liveItemsTotal + liveCourierCharges;
 
   const handleSaveReturn = (e: React.FormEvent) => {
     e.preventDefault();
@@ -151,6 +157,7 @@ export const SaleReturnScreen: React.FC<SaleReturnScreenProps> = ({
     const result = onCreateSaleReturn({
       invoiceId: loadedInvoice.id,
       items: itemsToReturn,
+      courierCharges: liveCourierCharges,
       reason,
     });
     if (!result.ok || !result.returnInvoice) {
@@ -163,6 +170,7 @@ export const SaleReturnScreen: React.FC<SaleReturnScreenProps> = ({
     );
     setSelectedKeys({});
     setReturnQtyInputs({});
+    setCourierChargesInput('');
     setReason('');
     onOpenReturnInvoice(result.returnInvoice);
   };
@@ -363,7 +371,7 @@ export const SaleReturnScreen: React.FC<SaleReturnScreenProps> = ({
                 </table>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
                 <div className="sm:col-span-2">
                   <label htmlFor="sr-reason" className="block text-xs text-slate-300 mb-1">
                     Return Reason / Notes (Optional)
@@ -377,11 +385,38 @@ export const SaleReturnScreen: React.FC<SaleReturnScreenProps> = ({
                     className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
                   />
                 </div>
-                <div className="rounded-lg border border-[#D4AF37]/50 bg-[#0A1628] px-4 py-2.5 flex items-center justify-between">
-                  <span className="text-xs text-slate-300">Return Total:</span>
-                  <span className="font-mono-num text-base font-bold text-[#D4AF37]">
-                    {formatPKR(liveReturnTotal)}
-                  </span>
+                <div>
+                  <label htmlFor="sr-courier-charges" className="block text-xs text-slate-300 mb-1">
+                    Courier Charges (Optional)
+                  </label>
+                  <input
+                    id="sr-courier-charges"
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={courierChargesInput}
+                    onChange={(e) => setCourierChargesInput(e.target.value)}
+                    placeholder="0"
+                    className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white font-mono-num min-h-[42px]"
+                  />
+                </div>
+                <div className="rounded-lg border border-red-500/60 bg-red-950/40 px-4 py-2 space-y-0.5">
+                  <div className="flex items-center justify-between text-[11px] text-slate-200">
+                    <span>Return Total:</span>
+                    <span className="font-mono-num">{formatPKR(liveItemsTotal)}</span>
+                  </div>
+                  {liveCourierCharges > 0 && (
+                    <div className="flex items-center justify-between text-[11px] text-slate-200">
+                      <span>Courier Charges:</span>
+                      <span className="font-mono-num">+{formatPKR(liveCourierCharges)}</span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between pt-0.5 border-t border-red-500/40">
+                    <span className="text-xs font-bold text-red-200">Total Amount:</span>
+                    <span className="font-mono-num text-base font-extrabold text-red-400">
+                      {formatPKR(liveReturnTotal)}
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -460,8 +495,15 @@ export const SaleReturnScreen: React.FC<SaleReturnScreenProps> = ({
                     </td>
                     <td className="py-2.5 px-3 text-white font-medium">{sr.customerName}</td>
                     <td className="py-2.5 px-3 text-right font-mono-num">{sr.items.length}</td>
-                    <td className="py-2.5 px-3 text-right font-mono-num font-bold text-amber-300">
-                      {formatPKR(sr.totalReturnAmount)}
+                    <td className="py-2.5 px-3 text-right font-mono-num">
+                      <span className="font-bold text-red-400">
+                        {formatPKR(sr.totalReturnAmount)}
+                      </span>
+                      {getSaleReturnBreakdown(sr).courierCharges > 0 && (
+                        <div className="text-[10px] text-slate-400">
+                          incl. {formatPKR(getSaleReturnBreakdown(sr).courierCharges)} courier
+                        </div>
+                      )}
                     </td>
                     <td className="py-2.5 px-3 text-slate-300">
                       {sr.createdBy} · {sr.createdAt}

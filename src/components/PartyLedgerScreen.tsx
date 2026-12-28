@@ -113,6 +113,7 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
       db.saleReturns || [],
       db.vendorPayments || [],
       db.customerReceivings || [],
+      db.carryInvoices || [],
     );
     const lines = [
       `*N.A GEM'S — ${mode === 'vendor' ? 'Vendor' : 'Customer'} Ledger*`,
@@ -310,6 +311,7 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
                   db.saleReturns || [],
                   db.vendorPayments || [],
                   db.customerReceivings || [],
+                  db.carryInvoices || [],
                 );
                 const addressTitle = [
                   p.billingAddress || '',
@@ -496,6 +498,26 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
                             <td className="py-2 px-2 text-right">—</td>
                           </tr>
                         ))}
+                      {(db.carryInvoices || [])
+                        .filter(
+                          (ci) =>
+                            (ci.customerId && ci.customerId === ledgerParty.id) ||
+                            (ci.customerName || '').trim().toLowerCase() ===
+                              ledgerParty.name.trim().toLowerCase(),
+                        )
+                        .map((ci) => (
+                          <tr key={ci.id} className="border-b border-neutral-300 bg-blue-50/60">
+                            <td className="py-2 px-2">{ci.date}</td>
+                            <td className="py-2 px-2">
+                              {ci.invoiceNo}
+                              {ci.shipmentNumber ? ` (Carry · ${ci.shipmentNumber})` : ' (Carry Invoice)'}
+                            </td>
+                            <td className="py-2 px-2 text-right">{formatPKR(ci.amount)}</td>
+                            <td className="py-2 px-2 text-right">
+                              {formatPKR(Number(ci.paidAmount) || 0)}
+                            </td>
+                          </tr>
+                        ))}
                       {(db.customerReceivings || [])
                         .filter(
                           (cr) =>
@@ -567,6 +589,7 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
                     db.saleReturns || [],
                     db.vendorPayments || [],
                     db.customerReceivings || [],
+                    db.carryInvoices || [],
                   ).balance,
                 )}
               </div>

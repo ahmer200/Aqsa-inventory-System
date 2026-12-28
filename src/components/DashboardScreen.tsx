@@ -38,7 +38,6 @@ import {
   computeDashboardMetrics,
   formatPKR,
 } from '../utils/calculations';
-import { isAuthorizedExcelUser } from '../utils/appVersion';
 import { translateScreenLabel, usePopupBackGuard, useUI } from '../utils/i18n';
 
 interface DashboardScreenProps {
@@ -58,13 +57,14 @@ const SCREEN_CARDS: {
   icon: React.FC<{ className?: string }>;
 }[] = [
   { id: 'ledger_assistant', icon: Sparkles },
-  { id: 'birthstone_zaicha', icon: Star },
   { id: 'rozana_entry', icon: Wallet },
-  { id: 'carry_invoice', icon: FileText },
   { id: 'sale', icon: ShoppingCart },
-  { id: 'sale_return', icon: RotateCcw },
   { id: 'purchase', icon: ShoppingBag },
+  { id: 'carry_invoice', icon: FileText },
   { id: 'inventory', icon: Boxes },
+  { id: 'invoice_panel', icon: Receipt },
+  { id: 'birthstone_zaicha', icon: Star },
+  { id: 'sale_return', icon: RotateCcw },
   { id: 'shipments', icon: Ship },
   { id: 'reports', icon: BarChart3 },
   { id: 'daily_closing', icon: CalendarCheck },
@@ -98,7 +98,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   const scannerRef = useRef<{ stop: () => Promise<void>; clear: () => void } | null>(null);
 
   const isOwner = currentUser.role === 'Owner';
-  const canDownloadExcel = isAuthorizedExcelUser(currentUser.email);
+  const canDownloadExcel = Boolean(currentUser.email);
   const metrics = computeDashboardMetrics(db);
   const roleLabel = currentUser.role === 'Owner' ? t.owner : t.staff;
 
@@ -108,6 +108,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     if (sc.id === 'news_rates') return true;
     if (sc.id === 'rozana_entry') return true;
     if (sc.id === 'carry_invoice') return true;
+    if (sc.id === 'invoice_panel') return true;
     if (sc.id === 'ledger_assistant') return true;
     if (sc.id === 'birthstone_zaicha') return true;
     if (sc.id === 'sale_return') return canUserViewSaleReturn(currentUser);
@@ -130,15 +131,22 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       setQrStatus(t.typeInvoicePrompt);
       return;
     }
-    const found = db.sales.find(
+    const foundSale = db.sales.find(
       (s) => s.invoiceNo.toLowerCase() === cleaned.toLowerCase(),
     );
-    if (!found) {
+    const foundCarry = (db.carryInvoices || []).find(
+      (ci) => ci.invoiceNo.toLowerCase() === cleaned.toLowerCase(),
+    );
+    const foundReturn = (db.saleReturns || []).find(
+      (sr) => sr.returnNo.toLowerCase() === cleaned.toLowerCase(),
+    );
+    const foundNo = foundSale?.invoiceNo || foundCarry?.invoiceNo || foundReturn?.returnNo;
+    if (!foundNo) {
       setQrStatus(`${t.invoiceNotFound} (${cleaned})`);
       return;
     }
     setQrStatus('');
-    onOpenInvoiceByNumber(found.invoiceNo);
+    onOpenInvoiceByNumber(foundNo);
   };
 
   const handleCameraScan = async () => {
@@ -163,7 +171,12 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           let invNo = decodedText.trim();
           try {
             const url = new URL(decodedText);
-            const param = url.searchParams.get('inv');
+            const param =
+              url.searchParams.get('carry') ||
+              url.searchParams.get('ci') ||
+              url.searchParams.get('sr') ||
+              url.searchParams.get('return') ||
+              url.searchParams.get('inv');
             if (param) invNo = param;
           } catch {
             // Raw invoice string
@@ -596,9 +609,9 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       </div>
 
       {/* Quick Navigation */}
-      <div className="rounded-xl border border-[#243B61] bg-[#13233F] p-5">
-        <h3 className="text-base font-bold text-white mb-3">{t.quickNavigation}</h3>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-3">
+      <div className="rounded-xl border border-[#243B61] bg-[#13233F] p-4">
+        <h3 className="text-sm font-bold text-white mb-2.5">{t.quickNavigation}</h3>
+        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-2">
           {visibleScreens.map((sc) => {
             const Icon = sc.icon;
             return (
@@ -606,10 +619,10 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 key={sc.id}
                 type="button"
                 onClick={() => onNavigate(sc.id)}
-                className="flex flex-col items-start gap-2 rounded-xl border border-[#243B61] bg-[#0A1628] p-3.5 text-start hover:border-[#D4AF37] transition-colors min-h-[72px]"
+                className="flex flex-col items-start justify-center gap-1.5 rounded-lg border border-[#243B61] bg-[#0A1628] p-2.5 text-start hover:border-[#D4AF37] transition-colors min-h-[54px]"
               >
-                <Icon className="w-5 h-5 text-[#D4AF37]" />
-                <span className="text-xs sm:text-sm font-semibold text-white">
+                <Icon className="w-4 h-4 text-[#D4AF37] shrink-0" />
+                <span className="text-[11px] sm:text-xs font-semibold leading-tight text-white">
                   {translateScreenLabel(sc.id, language)}
                 </span>
               </button>

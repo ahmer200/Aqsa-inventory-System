@@ -22,8 +22,19 @@ import type {
   PaymentAccount,
   VendorPaymentEntry,
 } from '../types/abms';
+import {
+  migrateLegacyCarryInvoices,
+  migrateLegacyShipmentNumbers,
+  migrateLegacyShipmentPartyDetails,
+} from '../utils/calculations';
 import { formatDateDDMMYYYY } from '../utils/dateUtils';
 import {
+  buildOneTimeResetNa1215,
+  markOneTimeNa1215ResetDone,
+  shouldRunOneTimeNa1215Reset,
+} from '../utils/oneTimeReset';
+import {
+  createEmptyWorkspaceDatabase,
   createInitialDatabase,
   DEFAULT_COMPANY_LOGO,
   DEFAULT_COMPANY_NAME,
@@ -33,14 +44,86 @@ import {
   getItemColours,
   getItemShapes,
   getItemSizes,
+  getStorageKeyForEmail,
+  getWorkspaceIdForUser,
+  isOwnerEmail,
   OWNER_EMAIL,
   OWNER_NAME,
+  OWNER_STORAGE_KEY,
+  OWNER_WORKSPACE_ID,
 } from '../utils/seedData';
 
-const STORAGE_KEY = 'abms_na_gems_db_v1';
+const STORAGE_KEY = OWNER_STORAGE_KEY;
+const SESSION_KEY = 'abms_active_user_email_v1';
 const AUTO_BACKUP_HISTORY_KEY = 'abms_auto_backups_30d_v1';
 const EMERGENCY_BACKUP_KEY = 'abms_emergency_backups_v1';
-const WORKSPACE_ID = 'na_gems';
+
+let activeWorkspaceId = OWNER_WORKSPACE_ID;
+let activeStorageKey = OWNER_STORAGE_KEY;
+let activeAccountEmail = '';
+
+export function isStaffOfOwnerLocal(email?: string | null): boolean {
+  const clean = (email || '').trim().toLowerCase();
+  if (!clean) return false;
+  if (isOwnerEmail(clean)) return true;
+  try {
+    const raw = localStorage.getItem(OWNER_STORAGE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as Partial<ABMSDatabase>;
+    return Array.isArray(parsed.users)
+      ? parsed.users.some((u) => u.active && u.email?.toLowerCase() === clean)
+      : false;
+  } catch {
+    return false;
+  }
+}
+
+export function setActiveWorkspaceContext(email?: string | null, uid?: string | null): void {
+  const clean = (email || '').trim().toLowerCase();
+  activeAccountEmail = clean;
+  if (!clean) {
+    activeWorkspaceId = '';
+    activeStorageKey = 'abms_blank_preview_v1';
+    return;
+  }
+  if (isOwnerEmail(clean) || isStaffOfOwnerLocal(clean)) {
+    activeWorkspaceId = OWNER_WORKSPACE_ID;
+    activeStorageKey = OWNER_STORAGE_KEY;
+    return;
+  }
+  activeWorkspaceId = uid ? getWorkspaceIdForUser(uid, clean) : getWorkspaceIdForUser('', clean);
+  activeStorageKey = getStorageKeyForEmail(clean);
+}
+
+export function getActiveWorkspaceId(): string {
+  return activeWorkspaceId || OWNER_WORKSPACE_ID;
+}
+
+export function getActiveStorageKey(): string {
+  return activeStorageKey || 'abms_blank_preview_v1';
+}
+
+export function getAllSafeStorageKeys(): string[] {
+  const keys = [OWNER_STORAGE_KEY, activeStorageKey];
+  try {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('abms_ws_')) keys.push(k);
+    }
+  } catch {
+    // Ignore
+  }
+  return Array.from(new Set(keys.filter(Boolean)));
+}
+
+function resolveCurrentEmailFromSession(): string {
+  if (activeAccountEmail) return activeAccountEmail;
+  try {
+    return (localStorage.getItem(SESSION_KEY) || '').trim().toLowerCase();
+  } catch {
+    return '';
+  }
+}
 
 export interface AutoBackupEntry {
   date: string;
@@ -56,101 +139,200 @@ export interface EmergencyBackupEntry {
   data: ABMSDatabase;
 }
 
-export function loadLocalDatabase(): ABMSDatabase {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      const seed = createInitialDatabase();
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(seed));
-      return seed;
-    }
-    const parsed = JSON.parse(raw) as Partial<ABMSDatabase>;
-    const seed = createInitialDatabase();
-    const rawSettings = parsed.settings;
-    const upgradedCompanyName =
-      !rawSettings?.companyName || rawSettings.companyName === "N.A GEM'S"
-        ? DEFAULT_COMPANY_NAME
-        : rawSettings.companyName;
-    const upgradedOwnerName =
-      !rawSettings?.ownerName || rawSettings.ownerName === OWNER_NAME
-        ? DEFAULT_COMPANY_OWNER
-        : rawSettings.ownerName;
-    const resolvedLogoUrl =
-      rawSettings && Object.prototype.hasOwnProperty.call(rawSettings, 'logoUrl')
-        ? rawSettings.logoUrl
-        : DEFAULT_COMPANY_LOGO;
+function hydrateDatabaseShape(
+  rawParsed: Partial<ABMSDatabase> | null,
+  isOwnerWorkspace: boolean,
+  fallbackEmail: string,
+  fallbackName = '',
+): { db: ABMSDatabase; didMigrate: boolean } {
+  const base = isOwnerWorkspace
+    ? createInitialDatabase()
+    : createEmptyWorkspaceDatabase(fallbackEmail, fallbackName);
 
-    return {
-      ...seed,
-      ...parsed,
-      settings: {
-        ...seed.settings,
-        ...(rawSettings || {}),
-        companyName: upgradedCompanyName,
-        ownerName: upgradedOwnerName,
-        logoUrl: resolvedLogoUrl,
+  if (!rawParsed) {
+    return { db: base, didMigrate: false };
+  }
+
+  const rawSettings = rawParsed.settings;
+  const upgradedCompanyName = isOwnerWorkspace
+    ? !rawSettings?.companyName || rawSettings.companyName === "N.A GEM'S"
+      ? DEFAULT_COMPANY_NAME
+      : rawSettings.companyName
+    : rawSettings?.companyName || '';
+  const upgradedOwnerName = isOwnerWorkspace
+    ? !rawSettings?.ownerName || rawSettings.ownerName === OWNER_NAME
+      ? DEFAULT_COMPANY_OWNER
+      : rawSettings.ownerName
+    : rawSettings?.ownerName || base.settings.ownerName;
+  const resolvedLogoUrl = isOwnerWorkspace
+    ? rawSettings && Object.prototype.hasOwnProperty.call(rawSettings, 'logoUrl')
+      ? rawSettings.logoUrl
+      : DEFAULT_COMPANY_LOGO
+    : rawSettings?.logoUrl || '';
+
+  const numMig = migrateLegacyShipmentNumbers(
+    Array.isArray(rawParsed.shipments) ? rawParsed.shipments : base.shipments,
+  );
+  const partyMig = migrateLegacyShipmentPartyDetails(numMig.shipments);
+  const migratedShipments = partyMig.shipments;
+  const carryMig = migrateLegacyCarryInvoices(
+    Array.isArray(rawParsed.carryInvoices) ? rawParsed.carryInvoices : [],
+    migratedShipments,
+  );
+  const migratedCarryInvoices = carryMig.carryInvoices;
+  const didMigrate = numMig.changed || partyMig.changed || carryMig.changed;
+
+  const result: ABMSDatabase = {
+    ...base,
+    ...rawParsed,
+    settings: {
+      ...base.settings,
+      ...(rawSettings || {}),
+      companyName: upgradedCompanyName,
+      ownerName: upgradedOwnerName,
+      logoUrl: resolvedLogoUrl,
+    },
+    masterData: {
+      ...base.masterData,
+      ...(rawParsed.masterData || {}),
+      colours: getItemColours(rawParsed.masterData?.colours),
+      sizes: getItemSizes(rawParsed.masterData?.sizes),
+      shapes: getItemShapes(rawParsed.masterData?.shapes),
+      subCategories: Array.isArray(rawParsed.masterData?.subCategories)
+        ? rawParsed.masterData.subCategories
+        : base.masterData.subCategories,
+      expenseCategories: getExpenseCategories(rawParsed.masterData?.expenseCategories),
+    },
+    vendorPayments: Array.isArray(rawParsed.vendorPayments) ? rawParsed.vendorPayments : [],
+    customerReceivings: Array.isArray(rawParsed.customerReceivings) ? rawParsed.customerReceivings : [],
+    cashSales: Array.isArray(rawParsed.cashSales) ? rawParsed.cashSales : [],
+    carryInvoices: migratedCarryInvoices,
+    cashOpening: rawParsed.cashOpening
+      ? {
+          amount: Number(rawParsed.cashOpening.amount) || 0,
+          date: rawParsed.cashOpening.date || formatDateDDMMYYYY(),
+          updatedAt: rawParsed.cashOpening.updatedAt,
+        }
+      : { amount: 0, date: formatDateDDMMYYYY() },
+    paymentAccounts: Array.isArray(rawParsed.paymentAccounts) ? rawParsed.paymentAccounts : [],
+    costAuditHistory: Array.isArray(rawParsed.costAuditHistory) ? rawParsed.costAuditHistory : [],
+    consignmentServices: getConsignmentServices(rawParsed.consignmentServices),
+    users: (rawParsed.users && rawParsed.users.length > 0 ? rawParsed.users : base.users).map((u) => ({
+      ...u,
+      permissions: {
+        canEdit: Boolean(u.permissions?.canEdit),
+        canDelete: Boolean(u.permissions?.canDelete),
+        canChat: Boolean(u.permissions?.canChat),
+        canDispatch: u.role === 'Owner' ? true : Boolean(u.permissions?.canDispatch),
+        canCreateSaleReturn:
+          u.role === 'Owner' ? true : Boolean(u.permissions?.canCreateSaleReturn),
       },
-      masterData: {
-        ...seed.masterData,
-        ...(parsed.masterData || {}),
-        colours: getItemColours(parsed.masterData?.colours),
-        sizes: getItemSizes(parsed.masterData?.sizes),
-        shapes: getItemShapes(parsed.masterData?.shapes),
-        subCategories: Array.isArray(parsed.masterData?.subCategories)
-          ? parsed.masterData.subCategories
-          : seed.masterData.subCategories,
-        expenseCategories: getExpenseCategories(parsed.masterData?.expenseCategories),
+    })),
+    sales: (Array.isArray(rawParsed.sales) ? rawParsed.sales : base.sales).map((s) => ({
+      ...s,
+      stockDeducted:
+        typeof s.stockDeducted === 'boolean' ? s.stockDeducted : Boolean(s.dispatched),
+    })),
+    shipments: migratedShipments,
+    saleReturns: Array.isArray(rawParsed.saleReturns) ? rawParsed.saleReturns : [],
+    onlineState: {
+      active: Boolean(rawParsed.onlineState?.active),
+      platforms: {
+        ...base.onlineState.platforms,
+        ...(rawParsed.onlineState?.platforms || {}),
       },
-      vendorPayments: Array.isArray(parsed.vendorPayments) ? parsed.vendorPayments : [],
-      customerReceivings: Array.isArray(parsed.customerReceivings) ? parsed.customerReceivings : [],
-      cashSales: Array.isArray(parsed.cashSales) ? parsed.cashSales : [],
-      carryInvoices: Array.isArray(parsed.carryInvoices) ? parsed.carryInvoices : [],
-      cashOpening: parsed.cashOpening
-        ? {
-            amount: Number(parsed.cashOpening.amount) || 0,
-            date: parsed.cashOpening.date || formatDateDDMMYYYY(),
-            updatedAt: parsed.cashOpening.updatedAt,
-          }
-        : { amount: 0, date: formatDateDDMMYYYY() },
-      paymentAccounts: Array.isArray(parsed.paymentAccounts) ? parsed.paymentAccounts : [],
-      costAuditHistory: Array.isArray(parsed.costAuditHistory) ? parsed.costAuditHistory : [],
-      consignmentServices: getConsignmentServices(parsed.consignmentServices),
-      users: (parsed.users && parsed.users.length > 0 ? parsed.users : seed.users).map((u) => ({
-        ...u,
-        permissions: {
-          canEdit: Boolean(u.permissions?.canEdit),
-          canDelete: Boolean(u.permissions?.canDelete),
-          canChat: Boolean(u.permissions?.canChat),
-          canDispatch: u.role === 'Owner' ? true : Boolean(u.permissions?.canDispatch),
-          canCreateSaleReturn:
-            u.role === 'Owner' ? true : Boolean(u.permissions?.canCreateSaleReturn),
-        },
-      })),
-      sales: (Array.isArray(parsed.sales) ? parsed.sales : seed.sales).map((s) => ({
-        ...s,
-        stockDeducted:
-          typeof s.stockDeducted === 'boolean' ? s.stockDeducted : Boolean(s.dispatched),
-      })),
-      saleReturns: Array.isArray(parsed.saleReturns) ? parsed.saleReturns : [],
-      onlineState: {
-        active: Boolean(parsed.onlineState?.active),
-        platforms: {
-          ...seed.onlineState.platforms,
-          ...(parsed.onlineState?.platforms || {}),
-        },
-        orders: parsed.onlineState?.orders || [],
-      },
-    };
+      orders: rawParsed.onlineState?.orders || [],
+    },
+  };
+
+  return { db: result, didMigrate };
+}
+
+export function loadDatabaseForAccount(
+  email?: string | null,
+  displayName = '',
+  uid?: string | null,
+): ABMSDatabase {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  if (!cleanEmail) {
+    return createEmptyWorkspaceDatabase();
+  }
+  const belongsToOwnerWorkspace = isOwnerEmail(cleanEmail) || isStaffOfOwnerLocal(cleanEmail);
+  setActiveWorkspaceContext(cleanEmail, uid);
+
+  const key = belongsToOwnerWorkspace ? STORAGE_KEY : getStorageKeyForEmail(cleanEmail);
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? (JSON.parse(raw) as Partial<ABMSDatabase>) : null;
+    let { db: hydrated, didMigrate } = hydrateDatabaseShape(
+      parsed,
+      belongsToOwnerWorkspace,
+      cleanEmail,
+      displayName,
+    );
+
+    // Strictly ONE-TIME reset requested for Owner workspace `na_gems` only
+    if (belongsToOwnerWorkspace && shouldRunOneTimeNa1215Reset(cleanEmail)) {
+      hydrated = buildOneTimeResetNa1215(hydrated);
+      markOneTimeNa1215ResetDone();
+      didMigrate = true;
+    }
+
+    if (!raw || didMigrate) {
+      try {
+        localStorage.setItem(key, JSON.stringify(hydrated));
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+    return hydrated;
   } catch {
-    const seed = createInitialDatabase();
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(seed));
-    return seed;
+    const fallback = belongsToOwnerWorkspace
+      ? createInitialDatabase()
+      : createEmptyWorkspaceDatabase(cleanEmail, displayName);
+    try {
+      localStorage.setItem(key, JSON.stringify(fallback));
+    } catch {
+      // Ignore
+    }
+    return fallback;
   }
 }
 
+export function findLocalOwnerUserMatch(email: string) {
+  const clean = email.trim().toLowerCase();
+  if (!clean) return null;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ABMSDatabase>;
+    if (!Array.isArray(parsed.users)) return null;
+    return parsed.users.find((u) => u.active && u.email?.toLowerCase() === clean) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadLocalDatabase(): ABMSDatabase {
+  const sessionEmail = resolveCurrentEmailFromSession();
+  if (!sessionEmail) {
+    // Fresh download / logged-out state MUST be completely blank (no owner data!)
+    return createEmptyWorkspaceDatabase();
+  }
+  return loadDatabaseForAccount(sessionEmail);
+}
+
 export function saveLocalDatabase(data: ABMSDatabase): void {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-  maybeRunAutoDailyBackup(data);
+  const sessionEmail = resolveCurrentEmailFromSession();
+  if (!sessionEmail) return;
+  const key =
+    isOwnerEmail(sessionEmail) || isStaffOfOwnerLocal(sessionEmail)
+      ? STORAGE_KEY
+      : getStorageKeyForEmail(sessionEmail);
+  localStorage.setItem(key, JSON.stringify(data));
+  if (isOwnerEmail(sessionEmail)) {
+    maybeRunAutoDailyBackup(data);
+  }
 }
 
 export function maybeRunAutoDailyBackup(data: ABMSDatabase): void {
@@ -212,14 +394,21 @@ export function getEmergencyBackupList(): EmergencyBackupEntry[] {
 export async function syncDatabaseFromFirestore(): Promise<ABMSDatabase | null> {
   if (!db || !auth?.currentUser) return null;
   const uid = auth.currentUser.uid;
-  const workspacePath = `workspaces/${WORKSPACE_ID}`;
+  const userEmail = (auth.currentUser.email || '').trim().toLowerCase();
+  const isOwnerUser = isOwnerEmail(userEmail);
+  const belongsToOwnerWorkspace = isOwnerUser || isStaffOfOwnerLocal(userEmail);
+  const wsId = belongsToOwnerWorkspace ? OWNER_WORKSPACE_ID : getWorkspaceIdForUser(uid, userEmail);
+  setActiveWorkspaceContext(userEmail, uid);
+  const workspacePath = `workspaces/${wsId}`;
   try {
-    const wsSnap = await getDoc(doc(db, 'workspaces', WORKSPACE_ID));
+    const wsSnap = await getDoc(doc(db, 'workspaces', wsId));
     if (!wsSnap.exists()) {
       return null;
     }
     const wsData = wsSnap.data();
-    const seed = createInitialDatabase();
+    const seed = belongsToOwnerWorkspace
+      ? createInitialDatabase()
+      : createEmptyWorkspaceDatabase(userEmail, auth.currentUser.displayName || '');
 
     const loadCol = async <T>(subName: string): Promise<T[]> => {
       const colPath = `${workspacePath}/${subName}`;
@@ -254,20 +443,38 @@ export async function syncDatabaseFromFirestore(): Promise<ABMSDatabase | null> 
       ]);
 
     const local = loadLocalDatabase();
+    const migratedRemoteShipments = migrateLegacyShipmentPartyDetails(
+      migrateLegacyShipmentNumbers(shipments).shipments,
+    ).shipments;
+    const rawRemoteCarry =
+      ledgerEntries.filter((e) => e.kind === 'carry_invoice').length > 0
+        ? (ledgerEntries.filter((e) => e.kind === 'carry_invoice') as unknown as CarryInvoice[])
+        : local.carryInvoices || [];
+    const migratedRemoteCarry = migrateLegacyCarryInvoices(
+      rawRemoteCarry,
+      migratedRemoteShipments.length > 0 ? migratedRemoteShipments : local.shipments,
+    ).carryInvoices;
+
     return {
       ...local,
       settings: {
         ...seed.settings,
         ...local.settings,
-        companyName:
-          wsData.companyName && wsData.companyName !== "N.A GEM'S"
+        companyName: belongsToOwnerWorkspace
+          ? wsData.companyName && wsData.companyName !== "N.A GEM'S"
             ? wsData.companyName
-            : local.settings.companyName || seed.settings.companyName,
+            : local.settings.companyName || seed.settings.companyName
+          : typeof wsData.companyName === 'string'
+          ? wsData.companyName
+          : local.settings.companyName,
         subtitle: typeof wsData.subtitle === 'string' ? wsData.subtitle : local.settings.subtitle,
-        ownerName:
-          wsData.ownerName && wsData.ownerName !== OWNER_NAME
+        ownerName: belongsToOwnerWorkspace
+          ? wsData.ownerName && wsData.ownerName !== OWNER_NAME
             ? wsData.ownerName
-            : local.settings.ownerName || seed.settings.ownerName,
+            : local.settings.ownerName || seed.settings.ownerName
+          : typeof wsData.ownerName === 'string'
+          ? wsData.ownerName
+          : local.settings.ownerName,
         address: typeof wsData.address === 'string' ? wsData.address : local.settings.address,
         phone: typeof wsData.phone === 'string' ? wsData.phone : local.settings.phone,
         email: typeof wsData.email === 'string' ? wsData.email : local.settings.email,
@@ -336,7 +543,7 @@ export async function syncDatabaseFromFirestore(): Promise<ABMSDatabase | null> 
       })),
       saleReturns: saleReturns.length > 0 ? saleReturns : local.saleReturns,
       purchases,
-      shipments,
+      shipments: migratedRemoteShipments,
       parties: parties.length > 0 ? parties : local.parties,
       expenses:
         ledgerEntries.filter((e) => e.kind === 'expense').length > 0
@@ -358,10 +565,7 @@ export async function syncDatabaseFromFirestore(): Promise<ABMSDatabase | null> 
         ledgerEntries.filter((e) => e.kind === 'cash_sale').length > 0
           ? (ledgerEntries.filter((e) => e.kind === 'cash_sale') as unknown as CashSaleEntry[])
           : local.cashSales || [],
-      carryInvoices:
-        ledgerEntries.filter((e) => e.kind === 'carry_invoice').length > 0
-          ? (ledgerEntries.filter((e) => e.kind === 'carry_invoice') as unknown as CarryInvoice[])
-          : local.carryInvoices || [],
+      carryInvoices: migratedRemoteCarry,
       cashOpening: (() => {
         const remote = ledgerEntries.find(
           (e) => e.kind === 'opening_balance' && e.id === 'cash_opening_balance',
@@ -407,20 +611,23 @@ export async function syncDatabaseFromFirestore(): Promise<ABMSDatabase | null> 
 export async function pushWorkspaceSnapshotToFirestore(data: ABMSDatabase): Promise<void> {
   if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
   const uid = auth.currentUser.uid;
-  const isOwnerUser = auth.currentUser.email?.toLowerCase() === OWNER_EMAIL.toLowerCase();
-  const wsPath = `workspaces/${WORKSPACE_ID}`;
+  const userEmail = (auth.currentUser.email || '').trim().toLowerCase();
+  const isOwnerUser = isOwnerEmail(userEmail);
+  const wsId = isOwnerUser ? OWNER_WORKSPACE_ID : getWorkspaceIdForUser(uid, userEmail);
+  const isTenantOwner = wsId === getWorkspaceIdForUser(uid, userEmail);
+  const wsPath = `workspaces/${wsId}`;
 
-  if (isOwnerUser) {
+  if (isOwnerUser || isTenantOwner) {
     try {
       const logoForFirestore =
         typeof data.settings.logoUrl === 'string' && data.settings.logoUrl.length <= 800000
           ? data.settings.logoUrl
           : undefined;
       await setDoc(
-        doc(db, 'workspaces', WORKSPACE_ID),
+        doc(db, 'workspaces', wsId),
         {
-          id: WORKSPACE_ID,
-          ownerEmail: OWNER_EMAIL,
+          id: wsId,
+          ownerEmail: isOwnerUser ? OWNER_EMAIL : userEmail,
           ownerUid: uid,
           companyName: data.settings.companyName,
           subtitle: data.settings.subtitle,
@@ -455,10 +662,11 @@ export async function syncRozanaEntryToFirestore(
     | LedgerEntry,
 ): Promise<void> {
   if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
-  const colPath = `workspaces/${WORKSPACE_ID}/ledgerEntries/${entry.id}`;
+  const wsId = getActiveWorkspaceId();
+  const colPath = `workspaces/${wsId}/ledgerEntries/${entry.id}`;
   try {
     await setDoc(
-      doc(db, 'workspaces', WORKSPACE_ID, 'ledgerEntries', entry.id),
+      doc(db, 'workspaces', wsId, 'ledgerEntries', entry.id),
       {
         ...entry,
         ownerUid: auth.currentUser.uid,
@@ -472,10 +680,12 @@ export async function syncRozanaEntryToFirestore(
 
 export async function deleteRozanaEntryFromFirestore(entryId: string): Promise<void> {
   if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
-  if (auth.currentUser.email?.toLowerCase() !== OWNER_EMAIL.toLowerCase()) return;
-  const colPath = `workspaces/${WORKSPACE_ID}/ledgerEntries/${entryId}`;
+  const wsId = getActiveWorkspaceId();
+  const userEmail = auth.currentUser.email?.toLowerCase();
+  if (!isOwnerEmail(userEmail) && wsId !== getWorkspaceIdForUser(auth.currentUser.uid, userEmail)) return;
+  const colPath = `workspaces/${wsId}/ledgerEntries/${entryId}`;
   try {
-    await deleteDoc(doc(db, 'workspaces', WORKSPACE_ID, 'ledgerEntries', entryId));
+    await deleteDoc(doc(db, 'workspaces', wsId, 'ledgerEntries', entryId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, colPath);
   }
@@ -483,11 +693,13 @@ export async function deleteRozanaEntryFromFirestore(entryId: string): Promise<v
 
 export async function syncCashOpeningToFirestore(opening: CashOpeningBalance): Promise<void> {
   if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
-  if (auth.currentUser.email?.toLowerCase() !== OWNER_EMAIL.toLowerCase()) return;
-  const colPath = `workspaces/${WORKSPACE_ID}/ledgerEntries/cash_opening_balance`;
+  const wsId = getActiveWorkspaceId();
+  const userEmail = auth.currentUser.email?.toLowerCase();
+  if (!isOwnerEmail(userEmail) && wsId !== getWorkspaceIdForUser(auth.currentUser.uid, userEmail)) return;
+  const colPath = `workspaces/${wsId}/ledgerEntries/cash_opening_balance`;
   try {
     await setDoc(
-      doc(db, 'workspaces', WORKSPACE_ID, 'ledgerEntries', 'cash_opening_balance'),
+      doc(db, 'workspaces', wsId, 'ledgerEntries', 'cash_opening_balance'),
       {
         id: 'cash_opening_balance',
         kind: 'opening_balance',
@@ -505,11 +717,13 @@ export async function syncCashOpeningToFirestore(opening: CashOpeningBalance): P
 
 export async function syncPaymentAccountToFirestore(account: PaymentAccount): Promise<void> {
   if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
-  if (auth.currentUser.email?.toLowerCase() !== OWNER_EMAIL.toLowerCase()) return;
-  const colPath = `workspaces/${WORKSPACE_ID}/ledgerEntries/${account.id}`;
+  const wsId = getActiveWorkspaceId();
+  const userEmail = auth.currentUser.email?.toLowerCase();
+  if (!isOwnerEmail(userEmail) && wsId !== getWorkspaceIdForUser(auth.currentUser.uid, userEmail)) return;
+  const colPath = `workspaces/${wsId}/ledgerEntries/${account.id}`;
   try {
     await setDoc(
-      doc(db, 'workspaces', WORKSPACE_ID, 'ledgerEntries', account.id),
+      doc(db, 'workspaces', wsId, 'ledgerEntries', account.id),
       {
         ...account,
         kind: 'payment_account',
@@ -528,10 +742,11 @@ export async function deletePaymentAccountFromFirestore(accountId: string): Prom
 
 export async function syncConsignmentServiceToFirestore(service: ConsignmentService): Promise<void> {
   if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
-  const colPath = `workspaces/${WORKSPACE_ID}/ledgerEntries/${service.id}`;
+  const wsId = getActiveWorkspaceId();
+  const colPath = `workspaces/${wsId}/ledgerEntries/${service.id}`;
   try {
     await setDoc(
-      doc(db, 'workspaces', WORKSPACE_ID, 'ledgerEntries', service.id),
+      doc(db, 'workspaces', wsId, 'ledgerEntries', service.id),
       {
         ...service,
         kind: 'consignment_service',
@@ -551,16 +766,17 @@ export async function syncItemAttributeToFirestore(
   if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
   const clean = value.trim();
   if (!clean) return;
+  const wsId = getActiveWorkspaceId();
   const slug = clean
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '')
     .slice(0, 60);
   const docId = `attr_${attribute}_${slug || Date.now()}`;
-  const colPath = `workspaces/${WORKSPACE_ID}/ledgerEntries/${docId}`;
+  const colPath = `workspaces/${wsId}/ledgerEntries/${docId}`;
   try {
     await setDoc(
-      doc(db, 'workspaces', WORKSPACE_ID, 'ledgerEntries', docId),
+      doc(db, 'workspaces', wsId, 'ledgerEntries', docId),
       {
         id: docId,
         kind: 'item_attribute',
@@ -578,10 +794,11 @@ export async function syncItemAttributeToFirestore(
 
 export async function syncCostAuditToFirestore(record: CostAuditRecord): Promise<void> {
   if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
-  const colPath = `workspaces/${WORKSPACE_ID}/ledgerEntries/${record.id}`;
+  const wsId = getActiveWorkspaceId();
+  const colPath = `workspaces/${wsId}/ledgerEntries/${record.id}`;
   try {
     await setDoc(
-      doc(db, 'workspaces', WORKSPACE_ID, 'ledgerEntries', record.id),
+      doc(db, 'workspaces', wsId, 'ledgerEntries', record.id),
       {
         ...record,
         kind: 'inventory_cost_audit',
@@ -595,12 +812,14 @@ export async function syncCostAuditToFirestore(record: CostAuditRecord): Promise
 }
 
 /**
- * Deletes ONLY this workspace's business subcollection documents.
+ * Deletes ONLY the active workspace's business subcollection documents.
  * Never touches other companies/workspaces or login accounts (staffMembers / users).
  */
 export async function clearWorkspaceDataInFirestore(): Promise<void> {
   if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
-  if (auth.currentUser.email?.toLowerCase() !== OWNER_EMAIL.toLowerCase()) return;
+  const wsId = getActiveWorkspaceId();
+  const userEmail = auth.currentUser.email?.toLowerCase();
+  if (!isOwnerEmail(userEmail) && wsId !== getWorkspaceIdForUser(auth.currentUser.uid, userEmail)) return;
   const collections = [
     'inventory',
     'sales',
@@ -613,7 +832,7 @@ export async function clearWorkspaceDataInFirestore(): Promise<void> {
     'onlineOrders',
   ];
   for (const subName of collections) {
-    const colPath = `workspaces/${WORKSPACE_ID}/${subName}`;
+    const colPath = `workspaces/${wsId}/${subName}`;
     try {
       const q = query(collection(db, colPath), where('ownerUid', '!=', ''), limit(500));
       const snap = await getDocs(q);

@@ -100,6 +100,7 @@ export function computePartyAnalysis(
       saleReturns,
       vendorPayments,
       customerReceivings,
+      db.carryInvoices || [],
     );
 
     const partySales = db.sales

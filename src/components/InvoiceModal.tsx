@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Calendar, CheckCircle2, Lock, MessageCircle, Printer, RotateCcw, Truck, X } from 'lucide-react';
+import { Calendar, CheckCircle2, Download, Lock, MessageCircle, Printer, RotateCcw, Truck, X } from 'lucide-react';
 import QRCode from 'qrcode';
 import type {
   CompanySettings,
@@ -18,12 +18,11 @@ import {
 } from '../utils/calculations';
 import { fromInputDateValue, toInputDateValue } from '../utils/dateUtils';
 import {
-  DEFAULT_COMPANY_ADDRESS,
-  DEFAULT_COMPANY_CITY,
-  DEFAULT_COMPANY_NAME,
-  DEFAULT_COMPANY_OWNER,
-  DEFAULT_COMPANY_PHONE,
-} from '../utils/seedData';
+  downloadBlobFile,
+  generateSaleInvoicePdf,
+  shareInvoicePdfOnWhatsApp,
+} from '../utils/invoicePdf';
+import { isOwnerWorkspaceSettings } from '../utils/seedData';
 
 interface InvoiceModalProps {
   invoice: SaleInvoice | null;
@@ -60,6 +59,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [deliveryDateInput, setDeliveryDateInput] = useState<string>('');
   const [confirmingDispatch, setConfirmingDispatch] = useState<boolean>(false);
+  const [pdfBusy, setPdfBusy] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
@@ -85,14 +85,15 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
   if (!invoice) return null;
 
-  const companyName = companySettings?.companyName || DEFAULT_COMPANY_NAME;
-  const companyOwner = companySettings?.ownerName || DEFAULT_COMPANY_OWNER;
-  const companyAddress = companySettings?.address || DEFAULT_COMPANY_ADDRESS;
-  const companyCity = companySettings?.city || DEFAULT_COMPANY_CITY;
-  const companyPhone = companySettings?.phone || DEFAULT_COMPANY_PHONE;
+  const companyName = companySettings?.companyName || '';
+  const companyOwner = companySettings?.ownerName || '';
+  const companyAddress = companySettings?.address || '';
+  const companyCity = companySettings?.city || '';
+  const companyPhone = companySettings?.phone || '';
   const companyEmail = companySettings?.email || '';
   const companyNtnGst = companySettings?.ntnGst || '';
-  const companyLogo = companySettings?.logoUrl ?? '';
+  const companyLogo = companySettings?.logoUrl || '';
+  const isOwnerWs = isOwnerWorkspaceSettings(companySettings);
 
   const canDispatch = canUserDispatch(currentUser);
   const canReturn = canUserCreateSaleReturn(currentUser);
@@ -136,7 +137,41 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     }
   };
 
-  const handleWhatsApp = () => {
+  const buildPdfFile = () =>
+    generateSaleInvoicePdf({
+      invoice,
+      companyName,
+      companyOwner,
+      companyAddress,
+      companyCity,
+      companyPhone,
+      companyEmail,
+      companyNtnGst,
+      companyLogoUrl: companyLogo,
+      customerName: addr.customerName,
+      customerPhone: addr.customerPhone,
+      billingAddress: addr.billingAddress,
+      shippingAddress: addr.shippingAddress,
+      showShipTo: addr.showShipTo,
+      city: addr.city,
+      totalReturnedAmount: returnSummary.totalReturnedAmount,
+      showOwnerPaymentDetails: isOwnerWs,
+    });
+
+  const handleDownloadPdf = async () => {
+    setPdfBusy(true);
+    try {
+      const { blob, fileName } = await buildPdfFile();
+      downloadBlobFile(blob, fileName);
+      setStatusMessage({ kind: 'ok', text: `Downloaded ${fileName} with company logo watermark.` });
+    } catch {
+      setStatusMessage({ kind: 'err', text: 'Could not generate PDF. Try Print / PDF.' });
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
+  const handleWhatsApp = async () => {
     const qrLink = buildInvoiceQrUrl(window.location.origin, invoice);
     const lines = [
       `*${companyName} - Invoice ${invoice.invoiceNo}*`,
@@ -159,15 +194,38 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       `Paid: Rs ${invoice.paidAmount.toLocaleString('en-PK')} (${invoice.paymentMethod})`,
       `Balance Due: Rs ${balance.toLocaleString('en-PK')}`,
       `Verify Invoice: ${qrLink}`,
-      `Easypaisa: 03320001602 - Ahmer Iqbal`,
-      `Meezan Bank IBAN: PK54MEZN0016020109874519`,
+      ...(isOwnerWs
+        ? [
+            `Easypaisa: 03320001602 - Ahmer Iqbal`,
+            `Meezan Bank IBAN: PK54MEZN0016020109874519`,
+          ]
+        : []),
     ];
-    const encoded = encodeURIComponent(lines.join('\n'));
-    const anchor = document.createElement('a');
-    anchor.href = `https://wa.me/?text=${encoded}`;
-    anchor.target = '_blank';
-    anchor.rel = 'noopener noreferrer';
-    anchor.click();
+    const messageText = lines.join('\n');
+    setPdfBusy(true);
+    try {
+      const { blob, fileName } = await buildPdfFile();
+      const mode = await shareInvoicePdfOnWhatsApp({
+        pdfBlob: blob,
+        fileName,
+        messageText,
+        title: `Invoice ${invoice.invoiceNo}`,
+      });
+      if (mode === 'downloaded') {
+        setStatusMessage({
+          kind: 'ok',
+          text: `${fileName} downloaded (with logo watermark). Attach it in WhatsApp.`,
+        });
+      }
+    } catch {
+      const anchor = document.createElement('a');
+      anchor.href = `https://wa.me/?text=${encodeURIComponent(messageText)}`;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      anchor.click();
+    } finally {
+      setPdfBusy(false);
+    }
   };
 
   return (
@@ -219,12 +277,22 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3.5 py-2 text-xs font-bold text-[#0A1628] hover:bg-[#c5a02e] min-h-[40px]"
             >
               <Printer className="w-4 h-4" />
-              Print / PDF
+              Print
             </button>
             <button
               type="button"
+              disabled={pdfBusy}
+              onClick={handleDownloadPdf}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#0A1628] px-3.5 py-2 text-xs font-bold text-[#D4AF37] hover:bg-[#D4AF37]/15 disabled:opacity-50 min-h-[40px]"
+            >
+              <Download className="w-4 h-4" />
+              {pdfBusy ? 'PDF...' : 'PDF'}
+            </button>
+            <button
+              type="button"
+              disabled={pdfBusy}
               onClick={handleWhatsApp}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-950/70 px-3.5 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-900/70 min-h-[40px]"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-950/70 px-3.5 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-900/70 disabled:opacity-50 min-h-[40px]"
             >
               <MessageCircle className="w-4 h-4" />
               WhatsApp
@@ -362,7 +430,17 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
         </div>
 
         {/* White paper serif invoice */}
-        <div className="abms-print-surface font-invoice-serif bg-white text-black rounded-lg shadow-2xl p-6 sm:p-10 border border-slate-300">
+        <div className="abms-print-surface relative overflow-hidden font-invoice-serif bg-white text-black rounded-lg shadow-2xl p-6 sm:p-10 border border-slate-300">
+          {/* Subtle centered company logo watermark behind invoice content */}
+          {companyLogo && (
+            <img
+              src={companyLogo}
+              alt=""
+              aria-hidden="true"
+              className="invoice-watermark pointer-events-none select-none absolute inset-0 m-auto h-72 w-72 sm:h-80 sm:w-80 object-contain opacity-[0.08] z-0"
+            />
+          )}
+          <div className="relative z-10">
           {/* Header: Logo + Company Profile + Top right QR */}
           <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 border-b-2 border-black pb-4">
             <div className="flex items-start gap-4 min-w-0">
@@ -484,7 +562,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
           <div className="mt-5 overflow-x-auto">
             <table className="w-full border-collapse text-xs">
               <thead>
-                <tr className="border-y-2 border-black bg-neutral-100 text-left">
+                <tr className="border-y-2 border-black bg-neutral-100/75 text-left">
                   <th className="py-2 px-2 font-bold">Item no.</th>
                   <th className="py-2 px-2 font-bold">Detail</th>
                   <th className="py-2 px-2 font-bold text-right">Weight</th>
@@ -562,16 +640,21 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
           {/* Payment Details & Thank You */}
           <div className="mt-6 border-t-2 border-black pt-4 text-xs space-y-1.5">
-            <p className="font-bold text-black">Payment Details:</p>
-            <p>
-              <strong>Easypaisa:</strong> 03320001602 - Ahmer Iqbal.
-            </p>
-            <p>
-              <strong>Meezan Bank:</strong> AHMER IQBAL, Account # 16020109874519, IBAN PK54MEZN0016020109874519.
-            </p>
+            {isOwnerWs && (
+              <>
+                <p className="font-bold text-black">Payment Details:</p>
+                <p>
+                  <strong>Easypaisa:</strong> 03320001602 - Ahmer Iqbal.
+                </p>
+                <p>
+                  <strong>Meezan Bank:</strong> AHMER IQBAL, Account # 16020109874519, IBAN PK54MEZN0016020109874519.
+                </p>
+              </>
+            )}
             <p className="pt-3 text-center text-sm font-bold tracking-wide text-black">
               Thank you for your business!
             </p>
+          </div>
           </div>
         </div>
 

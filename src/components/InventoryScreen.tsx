@@ -26,7 +26,6 @@ import type {
   InventoryItem,
   UserAccount,
 } from '../types/abms';
-import { isAuthorizedExcelUser } from '../utils/appVersion';
 import {
   COST_AUDIT_MULTIPLIER,
   calcCostPerGramPkr,
@@ -231,7 +230,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
   const canEdit = currentUser.role === 'Owner' || currentUser.permissions.canEdit;
   const canDelete = currentUser.role === 'Owner' || currentUser.permissions.canDelete;
-  const canDownloadExcel = isAuthorizedExcelUser(currentUser.email);
+  const canDownloadExcel = Boolean(currentUser.email);
   const reservedByItem = useMemo(() => computeReservedStockByItem(db.sales), [db.sales]);
 
   const subCategoryFilterOptions = useMemo(() => {

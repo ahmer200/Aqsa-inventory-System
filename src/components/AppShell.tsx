@@ -16,6 +16,7 @@ import {
   MessageCircle,
   MessageSquare,
   Newspaper,
+  Receipt,
   RotateCcw,
   Settings,
   Share2,
@@ -68,13 +69,14 @@ const NAV_ITEMS: {
 }[] = [
   { id: 'dashboard', icon: LayoutDashboard },
   { id: 'ledger_assistant', icon: Sparkles },
-  { id: 'birthstone_zaicha', icon: Star },
   { id: 'rozana_entry', icon: Wallet },
-  { id: 'carry_invoice', icon: FileText },
   { id: 'sale', icon: ShoppingCart },
-  { id: 'sale_return', icon: RotateCcw },
   { id: 'purchase', icon: ShoppingBag },
+  { id: 'carry_invoice', icon: FileText },
   { id: 'inventory', icon: Boxes },
+  { id: 'invoice_panel', icon: Receipt },
+  { id: 'birthstone_zaicha', icon: Star },
+  { id: 'sale_return', icon: RotateCcw },
   { id: 'shipments', icon: Ship },
   { id: 'reports', icon: BarChart3 },
   { id: 'daily_closing', icon: CalendarCheck },
@@ -82,8 +84,8 @@ const NAV_ITEMS: {
   { id: 'customer', icon: UserCheck },
   { id: 'chat', icon: MessageSquare },
   { id: 'news_rates', icon: Newspaper },
-  { id: 'online', icon: Globe },
   { id: 'settings', icon: Settings },
+  { id: 'online', icon: Globe },
 ];
 
 export const AppShell: React.FC<AppShellProps> = ({
@@ -174,6 +176,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     if (item.id === 'news_rates') return true;
     if (item.id === 'rozana_entry') return true;
     if (item.id === 'carry_invoice') return true;
+    if (item.id === 'invoice_panel') return true;
     if (item.id === 'ledger_assistant') return true;
     if (item.id === 'birthstone_zaicha') return true;
     if (item.id === 'sale_return') return canUserViewSaleReturn(currentUser);

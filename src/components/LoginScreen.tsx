@@ -22,6 +22,8 @@ interface LoginScreenProps {
   firebaseReady: boolean;
   idleLogoutNotice?: boolean;
   onDismissIdleNotice?: () => void;
+  updatedVersionNotice?: string | null;
+  onDismissUpdatedNotice?: () => void;
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
@@ -39,6 +41,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   firebaseReady,
   idleLogoutNotice = false,
   onDismissIdleNotice,
+  updatedVersionNotice = null,
+  onDismissUpdatedNotice,
 }) => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -121,6 +125,29 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             Developed by Ahmer Iqbal (S.I)
           </p>
         </div>
+
+        {updatedVersionNotice && (
+          <div
+            role="status"
+            className="mt-4 flex items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/50 px-3 py-2 text-xs text-emerald-200"
+          >
+            <span>
+              {language === 'ur'
+                ? `نیا اپڈیٹ انسٹال ہو گیا ہے (v${updatedVersionNotice})۔ جاری رکھنے کے لیے لاگ ان کریں۔`
+                : `New Update installed (v${updatedVersionNotice}). Please login to continue.`}
+            </span>
+            {onDismissUpdatedNotice && (
+              <button
+                type="button"
+                onClick={onDismissUpdatedNotice}
+                className="text-emerald-300 font-bold shrink-0"
+                aria-label={t.close}
+              >
+                ×
+              </button>
+            )}
+          </div>
+        )}
 
         {idleLogoutNotice && (
           <div

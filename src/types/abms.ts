@@ -15,6 +15,7 @@ export type ScreenId =
   | 'news_rates'
   | 'rozana_entry'
   | 'carry_invoice'
+  | 'invoice_panel'
   | 'ledger_assistant'
   | 'birthstone_zaicha';
 
@@ -184,6 +185,8 @@ export interface SaleReturnInvoice {
   billingAddress?: string;
   city: string;
   items: SaleReturnLineItem[];
+  subtotalReturnAmount?: number; // Sum of returned items before courier charges
+  courierCharges?: number; // Optional courier charges added to totalReturnAmount
   totalReturnAmount: number;
   reason?: string;
   stockRestored: boolean;
@@ -245,8 +248,32 @@ export interface CostAuditRecord {
   note?: string;
 }
 
+export interface ShipmentPartyItem {
+  id: string;
+  detail: string;
+  box?: number; // Separate Box / Ball count
+  weightKg?: number; // Separate Weight in KG
+  qty: number; // Kept synced with weightKg for backwards compatibility
+  rate: number; // Legacy — Party Rate is entered in Carry Invoice, NOT Shipment
+  amount: number; // Legacy — Party receivable is computed in Carry Invoice
+  remarks?: string;
+  itemId?: string;
+  sku?: string;
+}
+
+export interface ShipmentPartyEntry {
+  id: string;
+  partyId?: string;
+  partyName: string;
+  items: ShipmentPartyItem[];
+  totalBox?: number;
+  totalWeightKg?: number;
+  totalAmount: number;
+}
+
 export interface ShipmentRecord {
   id: string;
+  shipmentNumber?: string; // Auto-generated: BS-DD-MM-YYYY-001 / BA-DD-MM-YYYY-001
   date: string; // DD.MM.YYYY
   mode: FreightMode;
   box: number;
@@ -257,6 +284,8 @@ export interface ShipmentRecord {
   rate: number;
   amount: number;
   paid: number;
+  parties?: ShipmentPartyEntry[];
+  totalAmount?: number;
 }
 
 export interface PartyRecord {
@@ -368,13 +397,19 @@ export interface CarryInvoiceItem {
   amount: number;
   received: boolean; // false = Deselected / Not Received (excluded from totals)
   locked?: boolean;
+  qty?: number;
+  remarks?: string;
+  itemId?: string;
+  sku?: string;
 }
 
 export interface CarryInvoice {
   id: string;
   invoiceNo: string; // e.g. CI-1001
-  shipmentNumber?: string; // e.g. SHP-2026-00147
+  shipmentNumber?: string; // e.g. BS-25-12-2026-001
   linkedShipmentId?: string; // Live link to ShipmentRecord.id
+  linkedShipmentPartyId?: string; // Live link to ShipmentPartyEntry.id
+  linkedShipmentPartyName?: string; // Snapshot of selected party name inside shipment
   shipmentSupplier?: string;
   shipmentDate?: string;
   shipmentDays?: number;
@@ -397,6 +432,9 @@ export interface CarryInvoice {
   subTotal?: number;
   cargoFreightCharges?: number;
   amount: number; // Final Total Amount (Sub Total + Cargo Freight Charges)
+  paidAmount?: number; // Paid amount received from customer on this Carry Invoice
+  stockDeducted?: boolean;
+  deductedItems?: { itemId: string; qty: number }[];
   lineItems?: CarryInvoiceItem[];
   actualGoodsReceived?: CarryInvoiceItem[];
   manualEntries?: CarryInvoiceItem[];

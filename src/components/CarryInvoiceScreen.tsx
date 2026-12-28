@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
+  Download,
   Eye,
   FileText,
   Lock,
@@ -35,17 +36,22 @@ import type {
   ConsignmentService,
   FreightMode,
   PartyRecord,
+  ShipmentPartyEntry,
   ShipmentRecord,
   UserAccount,
 } from '../types/abms';
+import QRCode from 'qrcode';
 import {
+  buildCarryInvoiceQrUrl,
+  computeShipmentPartyBoxWeight,
   formatPKR,
   generateNextCarryInvoiceNo,
   generateNextCarryShipmentNo,
+  getCarryInvoiceForShipmentParty,
   getShipmentCode,
-  getShipmentEffectiveRate,
   resolveCarryInvoiceCustomer,
   resolveCarryInvoiceShipment,
+  resolveShipmentPartyItemBoxWeight,
   type ResolvedCarryShipment,
 } from '../utils/calculations';
 import {
@@ -57,7 +63,12 @@ import {
   toInputDateValue,
 } from '../utils/dateUtils';
 import { usePopupBackGuard, useUI, useUnsavedGuard } from '../utils/i18n';
-import { DEFAULT_COMPANY_LOGO, getConsignmentServices } from '../utils/seedData';
+import {
+  downloadBlobFile,
+  generateCarryInvoicePdf,
+  shareInvoicePdfOnWhatsApp,
+} from '../utils/invoicePdf';
+import { getConsignmentServices } from '../utils/seedData';
 
 interface CarryInvoiceScreenProps {
   db: ABMSDatabase;
@@ -149,7 +160,7 @@ const InvoiceBarcode: React.FC<{ value: string }> = ({ value }) => {
   );
 };
 
-interface PrintableCardProps {
+export interface PrintableCardProps {
   invoice: {
     invoiceNo: string;
     shipmentNumber: string;
@@ -167,6 +178,8 @@ interface PrintableCardProps {
     subTotal: number;
     cargoFreightCharges: number;
     totalAmount: number;
+    paidAmount?: number;
+    dueAmount?: number;
     consignmentServiceName: string;
     consignmentUan: string;
     trackingId: string;
@@ -183,8 +196,70 @@ interface PrintableCardProps {
   isPrintMode?: boolean;
 }
 
+/** Shared customer-facing WhatsApp message builder (NEVER includes Supplier name, rate, or hisaab) */
+export function buildCarryWhatsAppText(
+  inv: CarryInvoice,
+  companyName: string,
+  parties: PartyRecord[],
+  shipments: ShipmentRecord[],
+  isUr = false,
+): string {
+  const live = resolveCarryInvoiceCustomer(inv, parties);
+  const liveShp = resolveCarryInvoiceShipment(inv, shipments || []);
+  const paid = Number(inv.paidAmount) || 0;
+  const due = Math.max(0, (Number(inv.amount) || 0) - paid);
+  const detailLines = (inv.lineItems || [])
+    .filter((li) => li.received !== false && li.description?.trim())
+    .map(
+      (li) =>
+        `- ${li.description} (${li.boxCount || 0} Box, ${li.totalWeightKg} KG × ${formatPKR(
+          li.ratePerKg,
+        )} = ${formatPKR(li.amount)})`,
+    )
+    .join('\n');
+  const shipCode = inv.shipmentNumber || liveShp?.shipmentCode || '';
+  const modeLabel = isUr ? (inv.via === 'By Sea' ? 'بذریعہ سمندر' : 'بذریعہ ہوا') : inv.via;
+  return isUr
+    ? [
+        `*${companyName}* — کیری انوائس`,
+        `انوائس نمبر: ${inv.invoiceNo}`,
+        shipCode ? `شپمنٹ نمبر: ${shipCode}` : '',
+        `تاریخ: ${inv.deliveredDate || inv.date}`,
+        `ذریعہ: ${modeLabel}`,
+        `پارٹی: ${live.name}${live.phone ? ` (${live.phone})` : ''}`,
+        detailLines ? `تفصیل:\n${detailLines}` : '',
+        `کل رقم: ${formatPKR(inv.amount)}`,
+        `ادا شدہ: ${formatPKR(paid)}`,
+        `باقی: ${formatPKR(due)}`,
+        inv.consignmentServiceName
+          ? `سروس: ${inv.consignmentServiceName}${inv.consignmentUan ? ` (UAN: ${inv.consignmentUan})` : ''}`
+          : '',
+        inv.trackingId ? `ٹریکنگ آئی ڈی: ${inv.trackingId}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : [
+        `*${companyName}* — Carry Invoice`,
+        `Invoice No: ${inv.invoiceNo}`,
+        shipCode ? `Shipment No: ${shipCode}` : '',
+        `Date: ${inv.deliveredDate || inv.date}`,
+        `Mode: ${inv.via}`,
+        `Party: ${live.name}${live.phone ? ` (${live.phone})` : ''}`,
+        detailLines ? `Detail:\n${detailLines}` : '',
+        `Total Amount: ${formatPKR(inv.amount)}`,
+        `Paid: ${formatPKR(paid)}`,
+        `Due: ${formatPKR(due)}`,
+        inv.consignmentServiceName
+          ? `Service: ${inv.consignmentServiceName}${inv.consignmentUan ? ` (UAN: ${inv.consignmentUan})` : ''}`
+          : '',
+        inv.trackingId ? `Tracking ID: ${inv.trackingId}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+}
+
 /** Exact right-side Print Carry Invoice design matching the reference image */
-const PrintableCarryInvoiceSheet: React.FC<PrintableCardProps> = ({
+export const PrintableCarryInvoiceSheet: React.FC<PrintableCardProps> = ({
   invoice,
   companyName,
   companyLogoUrl,
@@ -196,6 +271,35 @@ const PrintableCarryInvoiceSheet: React.FC<PrintableCardProps> = ({
   isPrintMode = false,
 }) => {
   const isSea = invoice.via === 'By Sea';
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const qrPayload = useMemo(() => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://abms.local';
+    return buildCarryInvoiceQrUrl(origin, {
+      invoiceNo: invoice.invoiceNo,
+      customerName: invoice.customerName,
+      amount: invoice.totalAmount,
+      shipmentNumber: invoice.shipmentNumber,
+    });
+  }, [invoice.invoiceNo, invoice.customerName, invoice.totalAmount, invoice.shipmentNumber]);
+
+  useEffect(() => {
+    let active = true;
+    QRCode.toDataURL(qrPayload, {
+      width: 112,
+      margin: 1,
+      color: { dark: '#0C1E45', light: '#FFFFFF' },
+    })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [qrPayload]);
+
   const displayRows =
     invoice.rows.length > 0
       ? invoice.rows
@@ -211,7 +315,7 @@ const PrintableCarryInvoiceSheet: React.FC<PrintableCardProps> = ({
 
   return (
     <div
-      className={`relative overflow-hidden bg-white text-[#0C1E45] ${
+      className={`abms-print-surface relative overflow-hidden bg-white text-[#0C1E45] ${
         isPrintMode
           ? 'rounded-xl border border-[#DCE4F2] p-5 sm:p-7 shadow-2xl print:rounded-none print:border-0 print:shadow-none print:p-6'
           : 'rounded-2xl border border-[#DCE4F2] p-4 sm:p-6 shadow-[0_10px_30px_-10px_rgba(11,66,176,0.14)]'
@@ -223,7 +327,7 @@ const PrintableCarryInvoiceSheet: React.FC<PrintableCardProps> = ({
           src={companyLogoUrl}
           alt=""
           aria-hidden="true"
-          className="pointer-events-none select-none absolute inset-0 m-auto h-64 w-64 object-contain opacity-[0.06]"
+          className="invoice-watermark pointer-events-none select-none absolute inset-0 m-auto h-72 w-72 sm:h-80 sm:w-80 object-contain opacity-[0.08] z-0"
         />
       )}
 
@@ -292,7 +396,7 @@ const PrintableCarryInvoiceSheet: React.FC<PrintableCardProps> = ({
         </div>
 
         {/* 2x2 METADATA GRID: Shipment No | Customer | Invoice No (+ Matched pill) | Delivered Date */}
-        <div className="grid grid-cols-2 rounded-xl border border-[#DCE4F2] bg-[#FAFBFD] overflow-hidden text-xs">
+        <div className="grid grid-cols-2 rounded-xl border border-[#DCE4F2] bg-[#FAFBFD]/75 overflow-hidden text-xs">
           {/* Top Left: Shipment Number */}
           <div className="p-3 border-b border-e border-[#DCE4F2] flex items-start gap-2.5">
             <Truck className="w-4 h-4 text-[#0B42B0] mt-0.5 shrink-0" />
@@ -357,89 +461,22 @@ const PrintableCarryInvoiceSheet: React.FC<PrintableCardProps> = ({
           </div>
         </div>
 
-        {/* LINKED SHIPMENT DETAIL CARD (full wrapped Detail, Supplier, Days, Rate, Amount, Paid) */}
-        {invoice.linkedShipment && (
-          <div className="rounded-xl border border-[#C7D7F2] bg-[#F5F8FE] overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DCE4F2] bg-[#EAF1FD] px-3.5 py-2">
-              <div className="flex items-center gap-2">
-                <Truck className="w-4 h-4 text-[#0B42B0] shrink-0" />
-                <h3 className="text-xs font-extrabold text-[#0C1E45]">
-                  {isUr ? 'شپمنٹ کی تفصیل' : 'Shipment Detail'}
-                </h3>
-              </div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] font-semibold text-[#334155]">
-                <span>
-                  {isUr ? 'سپلائر:' : 'Supplier:'}{' '}
-                  <strong className="text-[#0C1E45]">{invoice.linkedShipment.supplier || '—'}</strong>
-                </span>
-                <span className="font-mono-num">{invoice.linkedShipment.date || '—'}</span>
-              </div>
-            </div>
-            <div className="p-3 space-y-2.5">
-              <div className="rounded-lg border border-[#DCE4F2] bg-white px-3 py-2 text-xs">
-                <div className="text-[10px] font-semibold text-[#64748B] mb-0.5">
-                  {isUr ? 'تفصیل' : 'Detail'}
-                </div>
-                <div className="font-bold text-[#0C1E45] leading-relaxed whitespace-pre-wrap break-words">
-                  {invoice.linkedShipment.detail || '—'}
-                </div>
-              </div>
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-[10px]">
-                <div className="rounded-md border border-[#DCE4F2] bg-white px-2 py-1.5">
-                  <div className="text-[#64748B]">Box</div>
-                  <div className="font-mono-num font-extrabold text-[#0C1E45] text-xs">
-                    {invoice.linkedShipment.box}
-                  </div>
-                </div>
-                <div className="rounded-md border border-[#DCE4F2] bg-white px-2 py-1.5">
-                  <div className="text-[#64748B]">Weight</div>
-                  <div className="font-mono-num font-extrabold text-[#0C1E45] text-xs">
-                    {invoice.linkedShipment.weight} kg
-                  </div>
-                </div>
-                <div className="rounded-md border border-[#DCE4F2] bg-white px-2 py-1.5">
-                  <div className="text-[#64748B]">{isUr ? 'دن' : 'Days'}</div>
-                  <div className="font-mono-num font-extrabold text-[#0C1E45] text-xs">
-                    {invoice.linkedShipment.days}
-                  </div>
-                </div>
-                <div className="rounded-md border border-[#DCE4F2] bg-white px-2 py-1.5">
-                  <div className="text-[#64748B]">{isUr ? 'ریٹ' : 'Rate'}</div>
-                  <div className="font-mono-num font-extrabold text-[#0C1E45] text-xs">
-                    {formatRs(invoice.linkedShipment.rate)}
-                  </div>
-                </div>
-                <div className="rounded-md border border-[#DCE4F2] bg-white px-2 py-1.5">
-                  <div className="text-[#64748B]">Amount (PKR)</div>
-                  <div className="font-mono-num font-extrabold text-[#0C1E45] text-xs">
-                    {formatRs(invoice.linkedShipment.amount)}
-                  </div>
-                </div>
-                <div className="rounded-md border border-[#DCE4F2] bg-white px-2 py-1.5">
-                  <div className="text-[#64748B]">Paid (PKR)</div>
-                  <div className="font-mono-num font-extrabold text-[#15803D] text-xs">
-                    {formatRs(invoice.linkedShipment.paid)}
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
+        {/* Customer Print/PDF never shows internal Supplier name, rate, or hisaab */}
 
         {/* GOODS DETAIL CARD */}
-        <div className="rounded-xl border border-[#DCE4F2] bg-[#FAFBFD] overflow-hidden">
-          <div className="flex items-center gap-2 border-b border-[#DCE4F2] bg-[#F1F5FC] px-3.5 py-2.5">
+        <div className="rounded-xl border border-[#DCE4F2] bg-[#FAFBFD]/75 overflow-hidden">
+          <div className="flex items-center gap-2 border-b border-[#DCE4F2] bg-[#F1F5FC]/80 px-3.5 py-2.5">
             <Box className="w-4 h-4 text-[#0B42B0]" />
             <h3 className="text-xs sm:text-sm font-extrabold text-[#0C1E45]">Goods Detail</h3>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-[11px] border-collapse">
               <thead>
-                <tr className="border-b border-[#DCE4F2] bg-[#F7FAFF] text-[#475569]">
+                <tr className="border-b border-[#DCE4F2] bg-[#F7FAFF]/80 text-[#475569]">
                   <th className="px-3 py-2 text-start font-semibold">Description</th>
-                  <th className="px-2 py-2 text-end font-semibold">Quantity</th>
-                  <th className="px-2 py-2 text-end font-semibold">Weight</th>
-                  <th className="px-2 py-2 text-end font-semibold">Rate (PKR)</th>
+                  <th className="px-2 py-2 text-end font-semibold">Box</th>
+                  <th className="px-2 py-2 text-end font-semibold">Quantity (KG)</th>
+                  <th className="px-2 py-2 text-end font-semibold">Rate / KG (PKR)</th>
                   <th className="px-3 py-2 text-end font-semibold">Amount</th>
                 </tr>
               </thead>
@@ -480,7 +517,7 @@ const PrintableCarryInvoiceSheet: React.FC<PrintableCardProps> = ({
           </div>
 
           {/* Right-aligned Totals Box matching attached image */}
-          <div className="border-t border-[#DCE4F2] bg-white px-3.5 py-3 flex justify-end">
+          <div className="border-t border-[#DCE4F2] bg-white/75 px-3.5 py-3 flex justify-end">
             <div className="w-full sm:w-72 space-y-1.5 text-xs">
               <div className="flex items-center justify-between text-[#334155]">
                 <span className="font-semibold">Sub Total</span>
@@ -501,13 +538,28 @@ const PrintableCarryInvoiceSheet: React.FC<PrintableCardProps> = ({
                   <span className="text-[10px] font-bold text-[#0B42B0]">PKR</span>
                 </span>
               </div>
+              <div className="flex items-center justify-between px-1 text-[#15803D]">
+                <span className="font-semibold">Paid</span>
+                <span className="font-mono-num font-bold">
+                  {formatRs(invoice.paidAmount ?? 0)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between px-1 text-[#B91C1C]">
+                <span className="font-bold">Due</span>
+                <span className="font-mono-num font-extrabold">
+                  {formatRs(
+                    invoice.dueAmount ??
+                      Math.max(0, (invoice.totalAmount || 0) - (invoice.paidAmount || 0)),
+                  )}
+                </span>
+              </div>
             </div>
           </div>
         </div>
 
         {/* CONSIGNMENT SERVICE CARD */}
-        <div className="rounded-xl border border-[#DCE4F2] bg-[#FAFBFD] overflow-hidden">
-          <div className="flex items-center gap-2 border-b border-[#DCE4F2] bg-[#F1F5FC] px-3.5 py-2.5">
+        <div className="rounded-xl border border-[#DCE4F2] bg-[#FAFBFD]/75 overflow-hidden">
+          <div className="flex items-center gap-2 border-b border-[#DCE4F2] bg-[#F1F5FC]/80 px-3.5 py-2.5">
             <Truck className="w-4 h-4 text-[#0B42B0]" />
             <h3 className="text-xs sm:text-sm font-extrabold text-[#0C1E45]">
               Consignment Service
@@ -526,7 +578,7 @@ const PrintableCarryInvoiceSheet: React.FC<PrintableCardProps> = ({
                 {invoice.consignmentServiceName || '—'}
               </span>
             </div>
-            <div className="grid grid-cols-2 rounded-lg border border-[#DCE4F2] bg-white text-[11px] overflow-hidden">
+            <div className="grid grid-cols-2 rounded-lg border border-[#DCE4F2] bg-white/75 text-[11px] overflow-hidden">
               <div className="p-2.5 border-b border-e border-[#DCE4F2]">
                 <div className="text-[10px] text-[#64748B]">UAN Number</div>
                 <div className="font-mono-num font-bold text-[#0C1E45] mt-0.5">
@@ -574,7 +626,21 @@ const PrintableCarryInvoiceSheet: React.FC<PrintableCardProps> = ({
             <p className="text-[9.5px] text-[#64748B]">Note: Please pay this bill in cash.</p>
           </div>
 
-          <InvoiceBarcode value={invoice.linkedInvoiceNo || invoice.invoiceNo} />
+          <div className="flex items-end gap-3">
+            {qrDataUrl && (
+              <div className="flex flex-col items-center">
+                <img
+                  src={qrDataUrl}
+                  alt={`QR ${invoice.invoiceNo}`}
+                  className="h-14 w-14 rounded border border-[#DCE4F2] bg-white p-0.5"
+                />
+                <span className="mt-0.5 text-[8.5px] font-mono-num font-bold text-[#475569]">
+                  {isUr ? 'اسکین کریں' : 'Scan QR'}
+                </span>
+              </div>
+            )}
+            <InvoiceBarcode value={invoice.linkedInvoiceNo || invoice.invoiceNo} />
+          </div>
 
           <div className="text-center min-w-[120px]">
             <div className="h-7 border-b border-[#94A3B8]" />
@@ -611,9 +677,8 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
   );
 
   // Company branding (auto-updates whenever Owner updates Company Profile)
-  const companyLogoUrl =
-    db.settings.logoUrl !== undefined ? db.settings.logoUrl : DEFAULT_COMPANY_LOGO;
-  const companyName = db.settings.companyName || "N. A Gem's";
+  const companyLogoUrl = db.settings.logoUrl || '';
+  const companyName = db.settings.companyName || '';
   const phoneParts = useMemo(
     () =>
       (db.settings.phone || '')
@@ -709,6 +774,8 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
 
   // Live Shipment Link state (top "Select Shipment" dropdown)
   const [linkedShipmentId, setLinkedShipmentId] = useState<string>('');
+  const [linkedShipmentPartyId, setLinkedShipmentPartyId] = useState<string>('');
+  const [linkedShipmentPartyName, setLinkedShipmentPartyName] = useState<string>('');
   const [shipmentSearch, setShipmentSearch] = useState('');
   const [shipmentDropdownOpen, setShipmentDropdownOpen] = useState(false);
   const shipmentDropdownRef = useRef<HTMLDivElement | null>(null);
@@ -737,7 +804,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
   );
   const [via, setVia] = useState<FreightMode>('By Sea');
 
-  // Section 2: Customers in Shipment + Searchable Select
+  // Section 2: Customers / Parties in Shipment + Searchable Select
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -763,8 +830,9 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
   const [trackingId, setTrackingId] = useState('');
   const [expectedDeliveryDate, setExpectedDeliveryDate] = useState('');
 
-  // Freight Charges & Note
+  // Freight Charges, Paid Amount & Note
   const [cargoFreightCharges, setCargoFreightCharges] = useState('0');
+  const [paidAmount, setPaidAmount] = useState('0');
   const [note, setNote] = useState('');
   const [formError, setFormError] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -782,6 +850,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
   const [newSvcError, setNewSvcError] = useState('');
 
   const [previewInvoice, setPreviewInvoice] = useState<CarryInvoice | null>(null);
+  const [carryPdfBusy, setCarryPdfBusy] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<CarryInvoice | null>(null);
 
   // Saved list filters
@@ -870,11 +939,13 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
   const filteredShipmentOptions = useMemo(() => {
     const q = shipmentSearch.trim().toLowerCase();
     if (!q) return allShipmentsSorted;
-    return allShipmentsSorted.filter((s) =>
-      `${s.supplier || ''} ${s.date || ''} ${s.detail || ''} ${s.mode || ''} ${getShipmentCode(s)}`
+    return allShipmentsSorted.filter((s) => {
+      const partyNames = (s.parties || []).map((p) => p.partyName).join(' ');
+      const dashDate = (s.date || '').replace(/\./g, '-');
+      return `${getShipmentCode(s)} ${s.shipmentNumber || ''} ${s.supplier || ''} ${s.date || ''} ${dashDate} ${s.detail || ''} ${s.mode || ''} ${partyNames}`
         .toLowerCase()
-        .includes(q),
-    );
+        .includes(q);
+    });
   }, [allShipmentsSorted, shipmentSearch]);
 
   const matchingCustomers = useMemo(() => {
@@ -885,7 +956,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
     );
   }, [customers, customerSearch]);
 
-  // Selecting a Shipment from the top dropdown auto-fills Supplier, Box, Weight, Days, full Detail, Rate, Amount, Paid
+  // Selecting a Shipment loads its parties cleanly; NEVER mixes other parties into the invoice
   const handlePickShipmentRecord = (sh: ShipmentRecord) => {
     const code = getShipmentCode(sh);
     setLinkedShipmentId(sh.id);
@@ -893,28 +964,106 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
     setVia(sh.mode || 'By Sea');
     setShipmentDropdownOpen(false);
     setShipmentSearch('');
-    const effectiveRate = getShipmentEffectiveRate(sh);
-    const computedAmount =
-      sh.weight > 0 && effectiveRate > 0
-        ? calcItemAmount(sh.weight, effectiveRate)
-        : Math.max(0, Number(sh.amount) || 0);
+    setLinkedShipmentPartyId('');
+    setLinkedShipmentPartyName('');
+    setFormError('');
+
+    if (sh.parties && sh.parties.length > 0) {
+      // Multi-party consignment: clear customer & wait for user to pick ONE party in Section 2
+      setSelectedCustomerId('');
+      setCustomerName('');
+      setCustomerPhone('');
+      setLineItems([
+        makeItem('shipment', {
+          description: 'Select a party from Section 2',
+          boxCount: 0,
+          totalWeightKg: 0,
+          ratePerKg: 0,
+          amount: 0,
+          received: true,
+        }),
+      ]);
+      return;
+    }
+
+    // Legacy single-detail shipment fallback: fill Box & Weight KG only.
+    // Carrier Rate NEVER enters Carry Invoice — user enters Party Rate / KG manually.
     setLineItems([
       makeItem('shipment', {
         description: sh.detail || 'Box / Ball (Packets)',
         boxCount: Number(sh.box) || 0,
         totalWeightKg: Number(sh.weight) || 0,
-        ratePerKg: effectiveRate,
-        amount: computedAmount,
+        qty: Number(sh.weight) || 0,
+        ratePerKg: 0,
+        amount: 0,
         invoiceNumber: linkedInvoiceNo,
         locked: invoiceMatchedLocked,
         received: true,
       }),
     ]);
+  };
+
+  // Selecting a Party inside a multi-party Shipment auto-fills ONLY that party's Box & Weight KG.
+  // Party Rate / KG starts at 0 so Carrier Rate NEVER mixes into Carry Invoice!
+  const handleSelectShipmentParty = (sh: ShipmentRecord, party: ShipmentPartyEntry) => {
+    const existingInv = getCarryInvoiceForShipmentParty(existingInvoices, sh, party);
+    if (existingInv && existingInv.id !== editingId) {
+      setFormError(`Invoice Ban Gaya - ${existingInv.invoiceNo}`);
+      return;
+    }
+    setLinkedShipmentPartyId(party.id);
+    setLinkedShipmentPartyName(party.partyName);
+    const matchedCust = customers.find(
+      (c) =>
+        (party.partyId && c.id === party.partyId) ||
+        c.name.trim().toLowerCase() === party.partyName.trim().toLowerCase(),
+    );
+    setSelectedCustomerId(matchedCust?.id || party.partyId || '');
+    setCustomerName(matchedCust?.name || party.partyName);
+    setCustomerPhone(matchedCust?.phone || '');
+    setCustomerSearch('');
+    setCustomerDropdownOpen(false);
     setFormError('');
+
+    const partyItems = (party.items || []).map((it) => {
+      const bw = resolveShipmentPartyItemBoxWeight(it);
+      return makeItem('shipment', {
+        description: it.remarks ? `${it.detail} (${it.remarks})` : it.detail || 'Box / Ball (Packets)',
+        boxCount: bw.box || 1,
+        totalWeightKg: bw.weightKg,
+        qty: bw.weightKg,
+        ratePerKg: 0,
+        amount: 0,
+        remarks: it.remarks,
+        itemId: it.itemId,
+        sku: it.sku,
+        invoiceNumber: linkedInvoiceNo,
+        locked: false,
+        received: true,
+      });
+    });
+
+    setLineItems(
+      partyItems.length > 0
+        ? partyItems
+        : [
+            makeItem('shipment', {
+              description: party.partyName || 'Box / Ball (Packets)',
+              boxCount: 1,
+              totalWeightKg: 0,
+              qty: 0,
+              ratePerKg: 0,
+              amount: 0,
+              received: true,
+            }),
+          ],
+    );
   };
 
   const handleClearSelectedShipment = () => {
     setLinkedShipmentId('');
+    setLinkedShipmentPartyId('');
+    setLinkedShipmentPartyName('');
     setShipmentNumber(autoShipmentNo);
     setShipmentDropdownOpen(false);
     setShipmentSearch('');
@@ -965,14 +1114,14 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
         if (prev.length > 0 && (prev[0].totalWeightKg > 0 || prev[0].ratePerKg > 0 || prev[0].description === selectedShipmentLive.detail)) {
           return prev;
         }
-        const effectiveRate = getShipmentEffectiveRate(selectedShipmentLive);
         return [
           makeItem('shipment', {
             description: selectedShipmentLive.detail || 'Box / Ball (Packets)',
             boxCount: Number(selectedShipmentLive.box) || 0,
             totalWeightKg: Number(selectedShipmentLive.weight) || 0,
-            ratePerKg: effectiveRate,
-            amount: calcItemAmount(Number(selectedShipmentLive.weight) || 0, effectiveRate),
+            qty: Number(selectedShipmentLive.weight) || 0,
+            ratePerKg: 0,
+            amount: 0,
             invoiceNumber: linkedInvoiceNo,
           }),
         ];
@@ -1167,6 +1316,8 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
     setInvoiceNo(generateNextCarryInvoiceNo(list));
     setDate(today);
     setLinkedShipmentId('');
+    setLinkedShipmentPartyId('');
+    setLinkedShipmentPartyName('');
     setShipmentSearch('');
     setShipmentDropdownOpen(false);
     setShipmentNumber(generateNextCarryShipmentNo(list));
@@ -1190,6 +1341,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
     setTrackingId('');
     setExpectedDeliveryDate('');
     setCargoFreightCharges('0');
+    setPaidAmount('0');
     setNote('');
     setFormError('');
   };
@@ -1199,18 +1351,37 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
     setFormError('');
     setStatusMessage(null);
 
-    const resolvedName = selectedCustomerLive?.name || customerName.trim();
+    const resolvedName =
+      selectedCustomerLive?.name || linkedShipmentPartyName.trim() || customerName.trim();
     const resolvedPhone = selectedCustomerLive?.phone || customerPhone.trim();
-    if (!selectedCustomerId && !editingId) {
-      setFormError(
-        isUr
-          ? 'براہ کرم فہرست سے گاہک تلاش کر کے منتخب کریں یا نیا گاہک شامل کریں۔'
-          : 'Please search and select a customer from the list, or add a new customer.',
-      );
-      return;
+
+    if (!editingId) {
+      if (!linkedShipmentId && !shipmentNumber.trim()) {
+        setFormError('Pehle Shipment Number Dalo, Phir Party Select Karo!');
+        return;
+      }
+      if (selectedShipmentLive?.parties && selectedShipmentLive.parties.length > 0 && !linkedShipmentPartyId && !linkedShipmentPartyName) {
+        setFormError('Pehle Shipment Number Dalo, Phir Party Select Karo!');
+        return;
+      }
+      if (!selectedCustomerId && !resolvedName) {
+        setFormError('Pehle Shipment Number Dalo, Phir Party Select Karo!');
+        return;
+      }
+      if (selectedShipmentLive && linkedShipmentPartyName) {
+        const dup = getCarryInvoiceForShipmentParty(existingInvoices, selectedShipmentLive, {
+          id: linkedShipmentPartyId,
+          partyName: linkedShipmentPartyName,
+        });
+        if (dup) {
+          setFormError(`Invoice Ban Gaya - ${dup.invoiceNo}`);
+          return;
+        }
+      }
     }
+
     if (!resolvedName) {
-      setFormError(t.customerRequiredError);
+      setFormError('Pehle Shipment Number Dalo, Phir Party Select Karo!');
       return;
     }
     if (totals.totalWeight <= 0) {
@@ -1230,14 +1401,25 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
       totals.totalWeight > 0 ? Math.round((totals.subTotal / totals.totalWeight) * 100) / 100 : 0;
 
     const existingTarget = editingId ? existingInvoices.find((i) => i.id === editingId) : null;
-    const liveDetailForSave = activeResolvedShipment?.detail || '';
+    const isMultiPartySelected = Boolean(
+      linkedShipmentPartyId ||
+        linkedShipmentPartyName ||
+        (selectedShipmentLive?.parties && selectedShipmentLive.parties.length > 0),
+    );
+    const liveDetailForSave = isMultiPartySelected ? '' : activeResolvedShipment?.detail || '';
+    const numericPaid = Math.max(0, Number(paidAmount) || 0);
+
     const saved: CarryInvoice = {
       id: editingId || `carry_inv_${Date.now()}`,
       invoiceNo: invoiceNo.trim() || generateNextCarryInvoiceNo(existingInvoices),
-      shipmentNumber: shipmentNumber.trim() || autoShipmentNo,
+      shipmentNumber:
+        activeResolvedShipment?.shipmentCode || shipmentNumber.trim() || autoShipmentNo,
       ...(activeResolvedShipment
         ? {
             linkedShipmentId: activeResolvedShipment.shipmentId || existingTarget?.linkedShipmentId,
+            linkedShipmentPartyId: linkedShipmentPartyId || existingTarget?.linkedShipmentPartyId,
+            linkedShipmentPartyName:
+              linkedShipmentPartyName || existingTarget?.linkedShipmentPartyName || resolvedName,
             shipmentSupplier: activeResolvedShipment.supplier,
             shipmentDate: activeResolvedShipment.date,
             shipmentDays: activeResolvedShipment.days,
@@ -1262,12 +1444,14 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
       subTotal: totals.subTotal,
       cargoFreightCharges: totals.freight,
       amount: totals.grandTotal,
+      paidAmount: numericPaid,
       lineItems: lineItems.map((i, idx) => ({
         ...i,
         description:
           idx === 0 && i.source === 'shipment' && liveDetailForSave
             ? liveDetailForSave
             : i.description,
+        qty: i.qty ?? i.totalWeightKg,
         amount: calcItemAmount(i.totalWeightKg, i.ratePerKg),
       })),
       actualGoodsReceived: actualGoods.map((i) => ({
@@ -1289,6 +1473,8 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
       createdAtMs: existingTarget?.createdAtMs || Date.now(),
       createdBy: existingTarget?.createdBy || currentUser.name,
       createdByEmail: existingTarget?.createdByEmail || currentUser.email,
+      ...(existingTarget?.stockDeducted ? { stockDeducted: existingTarget.stockDeducted } : {}),
+      ...(existingTarget?.deductedItems ? { deductedItems: existingTarget.deductedItems } : {}),
       ...(editingId ? { updatedAt: formatPKTDateTime() } : {}),
     };
 
@@ -1308,10 +1494,17 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
     if (!isOwner) return;
     const live = resolveCarryInvoiceCustomer(inv, db.parties);
     const liveShp = resolveCarryInvoiceShipment(inv, db.shipments || []);
+    const isMultiParty = Boolean(
+      inv.linkedShipmentPartyId ||
+        inv.linkedShipmentPartyName ||
+        (liveShp?.shipment?.parties && liveShp.shipment.parties.length > 0),
+    );
     setEditingId(inv.id);
     setInvoiceNo(inv.invoiceNo);
     setDate(inv.date);
     setLinkedShipmentId(liveShp?.shipmentId || inv.linkedShipmentId || '');
+    setLinkedShipmentPartyId(inv.linkedShipmentPartyId || '');
+    setLinkedShipmentPartyName(inv.linkedShipmentPartyName || '');
     setShipmentNumber(inv.shipmentNumber || liveShp?.shipmentCode || autoShipmentNo);
     setVia(inv.via);
     setSelectedCustomerId(inv.customerId || live.party?.id || '');
@@ -1323,7 +1516,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
     if (inv.lineItems && inv.lineItems.length > 0) {
       setLineItems(
         inv.lineItems.map((li, idx) =>
-          idx === 0 && li.source === 'shipment' && liveShp?.detail
+          !isMultiParty && idx === 0 && li.source === 'shipment' && liveShp?.detail
             ? { ...li, description: liveShp.detail }
             : li,
         ),
@@ -1349,83 +1542,40 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
     setTrackingId(inv.trackingId || '');
     setExpectedDeliveryDate(inv.expectedDeliveryDate || '');
     setCargoFreightCharges(String(inv.cargoFreightCharges || 0));
+    setPaidAmount(String(inv.paidAmount || 0));
     setNote(inv.note || '');
     setFormError('');
     setStatusMessage(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const viaLabel = (mode: FreightMode) => (mode === 'By Sea' ? t.bySea : t.byAir);
+  // WhatsApp text NEVER includes Supplier name, rate, or hisaab!
+  const buildWhatsAppText = (inv: CarryInvoice) =>
+    buildCarryWhatsAppText(inv, companyName, db.parties, db.shipments || [], isUr);
 
-  const buildWhatsAppText = (inv: CarryInvoice) => {
-    const live = resolveCarryInvoiceCustomer(inv, db.parties);
-    const liveShp = resolveCarryInvoiceShipment(inv, db.shipments || []);
-    return isUr
-      ? [
-          `*${companyName}* — کیری انوائس`,
-          `انوائس نمبر: ${inv.invoiceNo}`,
-          inv.shipmentNumber ? `شپمنٹ نمبر: ${inv.shipmentNumber}` : '',
-          liveShp?.supplier ? `سپلائر: ${liveShp.supplier}` : '',
-          liveShp?.detail ? `تفصیل: ${liveShp.detail}` : '',
-          liveShp && liveShp.days > 0 ? `دن: ${liveShp.days}` : '',
-          `ذریعہ: ${viaLabel(inv.via)}`,
-          `گاہک: ${live.name}${live.phone ? ` (${live.phone})` : ''}`,
-          inv.linkedInvoiceNo ? `انوائس حوالہ: ${inv.linkedInvoiceNo}` : '',
-          inv.deliveredDate ? `ڈیلیوری تاریخ: ${inv.deliveredDate}` : '',
-          `بکس / بال (پیکٹس): ${inv.boxCount}`,
-          `کل وزن: ${inv.totalWeightKg} kg`,
-          `کل رقم: ${formatPKR(inv.amount)}`,
-          inv.consignmentServiceName
-            ? `سروس: ${inv.consignmentServiceName}${inv.consignmentUan ? ` (UAN: ${inv.consignmentUan})` : ''}`
-            : '',
-          inv.trackingId ? `ٹریکنگ آئی ڈی: ${inv.trackingId}` : '',
-          '',
-          'نوٹ: برائے مہربانی یہ بل نقد ادا کریں۔',
-        ]
-          .filter(Boolean)
-          .join('\n')
-      : [
-          `*${companyName}* — Carry Invoice`,
-          `Invoice No: ${inv.invoiceNo}`,
-          inv.shipmentNumber ? `Shipment No: ${inv.shipmentNumber}` : '',
-          liveShp?.supplier ? `Supplier: ${liveShp.supplier}` : '',
-          liveShp?.detail ? `Detail: ${liveShp.detail}` : '',
-          liveShp && liveShp.days > 0 ? `Days: ${liveShp.days}` : '',
-          `Mode: ${inv.via}`,
-          `Customer: ${live.name}${live.phone ? ` (${live.phone})` : ''}`,
-          inv.linkedInvoiceNo ? `Ref Invoice No: ${inv.linkedInvoiceNo}` : '',
-          inv.deliveredDate ? `Delivered Date: ${inv.deliveredDate}` : '',
-          `No. of Box / Ball (Packets): ${inv.boxCount}`,
-          `Total Weight: ${inv.totalWeightKg} kg`,
-          `Total Amount: ${formatPKR(inv.amount)}`,
-          inv.consignmentServiceName
-            ? `Service: ${inv.consignmentServiceName}${inv.consignmentUan ? ` (UAN: ${inv.consignmentUan})` : ''}`
-            : '',
-          inv.trackingId ? `Tracking ID: ${inv.trackingId}` : '',
-          '',
-          'Note: Please pay this bill in cash.',
-        ]
-          .filter(Boolean)
-          .join('\n');
-  };
-
-  // Live preview object synchronized with the left-side Create Carry Invoice form AND live Shipment edits
+  // Live preview object synchronized with the left-side Create Carry Invoice form
   const livePreviewData = useMemo(() => {
+    const isMultiParty = Boolean(
+      linkedShipmentPartyId ||
+        linkedShipmentPartyName ||
+        (selectedShipmentLive?.parties && selectedShipmentLive.parties.length > 0),
+    );
     const syncedRows = totals.allActive.map((row, idx) =>
-      idx === 0 && row.source === 'shipment' && activeResolvedShipment?.detail
+      !isMultiParty && idx === 0 && row.source === 'shipment' && activeResolvedShipment?.detail
         ? { ...row, description: activeResolvedShipment.detail }
         : row,
     );
+    const numericPaid = Math.max(0, Number(paidAmount) || 0);
     return {
       invoiceNo,
-      shipmentNumber,
+      shipmentNumber: activeResolvedShipment?.shipmentCode || shipmentNumber,
       linkedShipment: activeResolvedShipment,
       linkedInvoiceNo,
       invoiceMatchedLocked,
       actualInvoiceNo,
       date,
       deliveredDate,
-      customerName: selectedCustomerLive?.name || customerName,
+      customerName: selectedCustomerLive?.name || linkedShipmentPartyName || customerName,
       customerPhone: selectedCustomerLive?.phone || customerPhone,
       customerCity: selectedCustomerLive?.city || '',
       via,
@@ -1433,6 +1583,8 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
       subTotal: totals.subTotal,
       cargoFreightCharges: totals.freight,
       totalAmount: totals.grandTotal,
+      paidAmount: numericPaid,
+      dueAmount: Math.max(0, totals.grandTotal - numericPaid),
       consignmentServiceName: activeService?.name || '',
       consignmentUan: consignmentUan || activeService?.uanNumber || '',
       trackingId,
@@ -1443,6 +1595,9 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
     invoiceNo,
     shipmentNumber,
     activeResolvedShipment,
+    selectedShipmentLive,
+    linkedShipmentPartyId,
+    linkedShipmentPartyName,
     linkedInvoiceNo,
     invoiceMatchedLocked,
     actualInvoiceNo,
@@ -1453,6 +1608,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
     customerPhone,
     via,
     totals,
+    paidAmount,
     activeService,
     consignmentUan,
     trackingId,
@@ -1460,11 +1616,16 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
     note,
   ]);
 
-  // Full-modal print preview object from saved invoice (ALWAYS resolves live Shipment edits!)
+  // Full-modal print preview object from saved invoice (isolated per party; NEVER mixes other parties!)
   const modalPreviewData = useMemo(() => {
     if (!previewInvoice) return null;
     const live = resolveCarryInvoiceCustomer(previewInvoice, db.parties);
     const liveShp = resolveCarryInvoiceShipment(previewInvoice, db.shipments || []);
+    const isMultiParty = Boolean(
+      previewInvoice.linkedShipmentPartyId ||
+        previewInvoice.linkedShipmentPartyName ||
+        (liveShp?.shipment?.parties && liveShp.shipment.parties.length > 0),
+    );
     const activeShip = (previewInvoice.lineItems || []).filter((i) => i.received);
     const activeAct = (previewInvoice.actualGoodsReceived || []).filter((i) => i.received);
     const activeMan = (previewInvoice.manualEntries || []).filter((i) => i.received);
@@ -1474,7 +1635,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
         ? combined
         : [
             makeItem('shipment', {
-              description: liveShp?.detail || 'Box / Ball (Packets)',
+              description: !isMultiParty && liveShp?.detail ? liveShp.detail : 'Box / Ball (Packets)',
               boxCount: previewInvoice.boxCount,
               totalWeightKg: previewInvoice.totalWeightKg,
               ratePerKg: previewInvoice.ratePerKg,
@@ -1483,10 +1644,11 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
             }),
           ];
     const rows = baseRows.map((row, idx) =>
-      idx === 0 && row.source === 'shipment' && liveShp?.detail
+      !isMultiParty && idx === 0 && row.source === 'shipment' && liveShp?.detail
         ? { ...row, description: liveShp.detail }
         : row,
     );
+    const paid = Math.max(0, Number(previewInvoice.paidAmount) || 0);
     return {
       invoiceNo: previewInvoice.invoiceNo,
       shipmentNumber: previewInvoice.shipmentNumber || liveShp?.shipmentCode || '',
@@ -1504,6 +1666,8 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
       subTotal: previewInvoice.subTotal ?? previewInvoice.amount,
       cargoFreightCharges: previewInvoice.cargoFreightCharges || 0,
       totalAmount: previewInvoice.amount,
+      paidAmount: paid,
+      dueAmount: Math.max(0, previewInvoice.amount - paid),
       consignmentServiceName: previewInvoice.consignmentServiceName || '',
       consignmentUan: previewInvoice.consignmentUan || '',
       trackingId: previewInvoice.trackingId || '',
@@ -1631,8 +1795,8 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
                     onChange={(e) => setShipmentSearch(e.target.value)}
                     placeholder={
                       isUr
-                        ? 'سپلائر، تاریخ یا تفصیل سے تلاش کریں...'
-                        : 'Search by supplier, date or detail...'
+                        ? 'BS/BA نمبر، سپلائر، تاریخ یا پارٹی تلاش کریں...'
+                        : 'Search by BS/BA number, date, party or supplier...'
                     }
                     className="w-full rounded-lg border border-[#CBD8EC] bg-white ps-9 pe-3 py-2 text-xs font-medium text-[#0C1E45] focus:border-[#0B42B0] focus:outline-none"
                     autoFocus
@@ -1647,6 +1811,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
                 ) : (
                   filteredShipmentOptions.map((sh) => {
                     const isSelected = linkedShipmentId === sh.id;
+                    const code = getShipmentCode(sh);
                     return (
                       <button
                         key={sh.id}
@@ -1660,6 +1825,9 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
                       >
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs">
+                            <span className="keep-white-text font-mono-num rounded bg-[#0B42B0] px-2 py-0.5 text-[11px] font-extrabold text-white">
+                              {code}
+                            </span>
                             <span className="font-extrabold text-[#0C1E45]">
                               {isUr ? 'سپلائر:' : 'Supplier:'} {sh.supplier || '—'}
                             </span>
@@ -1669,20 +1837,17 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
                             <span className="rounded bg-[#F1F5FC] border border-[#DCE4F2] px-1.5 py-0.5 text-[10px] font-bold text-[#0B42B0]">
                               {sh.mode}
                             </span>
-                            <span className="font-mono-num text-[11px] text-[#334155]">
-                              {sh.box} Box · {sh.weight} kg · {sh.days} {isUr ? 'دن' : 'Days'}
-                            </span>
+                            {sh.parties && sh.parties.length > 0 && (
+                              <span className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                                {sh.parties.length} {isUr ? 'پارٹیز' : 'Parties'}
+                              </span>
+                            )}
                           </div>
                           <div className="text-xs sm:text-[13px] font-bold text-[#0C1E45] leading-snug whitespace-pre-wrap break-words">
                             <span className="text-[#475569] font-semibold me-1">
                               {isUr ? 'تفصیل:' : 'Detail:'}
                             </span>
                             {sh.detail}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono-num text-[#475569]">
-                            <span>{isUr ? 'ریٹ:' : 'Rate:'} {formatRs(sh.rate)}</span>
-                            <span>Amount: <strong className="text-[#0C1E45]">{formatRs(sh.amount)}</strong></span>
-                            <span>Paid: <strong className="text-[#15803D]">{formatRs(sh.paid)}</strong></span>
                           </div>
                         </div>
                         {isSelected && (
@@ -1705,10 +1870,16 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-1.5 font-extrabold text-[#0B42B0]">
                 <CheckCircle2 className="w-4 h-4 text-[#15803D]" />
-                <span>
-                  {isUr ? 'سپلائر:' : 'Supplier:'}{' '}
-                  <span className="text-[#0C1E45]">{activeResolvedShipment.supplier || '—'}</span>
-                </span>
+                {isOwner ? (
+                  <span>
+                    {isUr ? 'سپلائر (اندرونی):' : 'Supplier (Internal):'}{' '}
+                    <span className="text-[#0C1E45]">{activeResolvedShipment.supplier || '—'}</span>
+                  </span>
+                ) : (
+                  <span className="text-[#0C1E45]">
+                    {isUr ? 'شپمنٹ منسلک' : 'Shipment Linked'}
+                  </span>
+                )}
               </div>
               <span className="font-mono-num text-[11px] font-bold text-[#475569]">
                 {activeResolvedShipment.shipmentCode} · {activeResolvedShipment.date}
@@ -1724,7 +1895,7 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-[11px]">
+            <div className="grid grid-cols-3 gap-2 text-[11px]">
               <div className="rounded-lg border border-[#DCE4F2] bg-white px-2.5 py-1.5">
                 <div className="text-[10px] text-[#64748B]">Box</div>
                 <div className="font-mono-num font-extrabold text-[#0C1E45]">
@@ -1741,24 +1912,6 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
                 <div className="text-[10px] text-[#64748B]">{isUr ? 'دن' : 'Days'}</div>
                 <div className="font-mono-num font-extrabold text-[#0C1E45]">
                   {activeResolvedShipment.days}
-                </div>
-              </div>
-              <div className="rounded-lg border border-[#DCE4F2] bg-white px-2.5 py-1.5">
-                <div className="text-[10px] text-[#64748B]">{isUr ? 'ریٹ' : 'Rate'}</div>
-                <div className="font-mono-num font-extrabold text-[#0C1E45]">
-                  {formatRs(activeResolvedShipment.rate)}
-                </div>
-              </div>
-              <div className="rounded-lg border border-[#DCE4F2] bg-white px-2.5 py-1.5">
-                <div className="text-[10px] text-[#64748B]">Amount (PKR)</div>
-                <div className="font-mono-num font-extrabold text-[#0C1E45]">
-                  {formatRs(activeResolvedShipment.amount)}
-                </div>
-              </div>
-              <div className="rounded-lg border border-[#DCE4F2] bg-white px-2.5 py-1.5">
-                <div className="text-[10px] text-[#64748B]">Paid (PKR)</div>
-                <div className="font-mono-num font-extrabold text-[#15803D]">
-                  {formatRs(activeResolvedShipment.paid)}
                 </div>
               </div>
             </div>
@@ -1885,6 +2038,72 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
                 {isUr ? 'نیا گاہک شامل کریں' : 'Add New Customer'}
               </button>
             </div>
+
+            {/* Multi-Party Selector inside the selected Shipment Number */}
+            {selectedShipmentLive?.parties && selectedShipmentLive.parties.length > 0 && (
+              <div className="space-y-2 rounded-xl border border-[#CBD8EC] bg-[#F5F9FF] p-3">
+                <div className="text-[11px] font-extrabold text-[#0B42B0]">
+                  {isUr
+                    ? `اس شپمنٹ (${getShipmentCode(selectedShipmentLive)}) کی پارٹیز:`
+                    : `Parties in ${getShipmentCode(selectedShipmentLive)}:`}
+                </div>
+                <div className="space-y-1.5">
+                  {selectedShipmentLive.parties.map((party, pIdx) => {
+                    const existingInv = getCarryInvoiceForShipmentParty(
+                      existingInvoices,
+                      selectedShipmentLive,
+                      party,
+                    );
+                    const isLockedByInvoice = Boolean(existingInv && existingInv.id !== editingId);
+                    const isPicked =
+                      linkedShipmentPartyId === party.id ||
+                      (!linkedShipmentPartyId &&
+                        linkedShipmentPartyName &&
+                        linkedShipmentPartyName.toLowerCase() === party.partyName.toLowerCase());
+                    const partyTotals = computeShipmentPartyBoxWeight(party);
+                    return (
+                      <button
+                        key={party.id}
+                        type="button"
+                        disabled={isLockedByInvoice}
+                        onClick={() => handleSelectShipmentParty(selectedShipmentLive, party)}
+                        className={`w-full rounded-lg border p-2.5 text-start flex items-center justify-between gap-2 transition ${
+                          isLockedByInvoice
+                            ? 'border-amber-300 bg-amber-50/70 opacity-75 cursor-not-allowed'
+                            : isPicked
+                            ? 'border-2 border-[#0B42B0] bg-[#E6F0FF]'
+                            : 'border-[#DCE4F2] bg-white hover:border-[#0B42B0]'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold text-[#0C1E45]">
+                            {pIdx + 1}. {party.partyName || '—'}
+                          </div>
+                          <div className="text-[11px] text-[#64748B] font-mono-num">
+                            {partyTotals.totalBox} Box · {partyTotals.totalWeightKg} KG ({party.items.length}{' '}
+                            item{party.items.length === 1 ? '' : 's'})
+                          </div>
+                        </div>
+                        {isLockedByInvoice ? (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-amber-400 bg-amber-100 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-800 whitespace-nowrap shrink-0">
+                            <Lock className="w-3 h-3" />
+                            {`Invoice Ban Gaya - ${existingInv!.invoiceNo}`}
+                          </span>
+                        ) : isPicked ? (
+                          <span className="keep-white-text flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#0B42B0] text-white">
+                            <Check className="w-3 h-3 text-white" />
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-[#EDF3FC] px-2 py-0.5 text-[10px] font-bold text-[#0B42B0] shrink-0">
+                            {isUr ? 'منتخب کریں' : 'Select'}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Searchable customer input (NO free-text customer name typing!) */}
             <div className="relative">
@@ -2123,25 +2342,27 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
                     </div>
                     <div>
                       <label className="block text-[10px] text-[#64748B] mb-0.5">
-                        Weight (kg)
+                        {isUr ? 'وزن / مقدار (KG)' : 'Weight / Qty (KG)'}
                       </label>
                       <input
                         type="number"
                         min="0"
                         step="0.01"
                         value={item.totalWeightKg || ''}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const w = Number(e.target.value) || 0;
                           updateItemList(setLineItems, item.id, {
-                            totalWeightKg: Number(e.target.value) || 0,
-                          })
-                        }
+                            totalWeightKg: w,
+                            qty: w,
+                          });
+                        }}
                         placeholder="0"
                         className="w-full rounded-lg border border-[#D4DFEF] bg-white px-2 py-1.5 text-xs font-mono-num font-bold text-[#0C1E45]"
                       />
                     </div>
                     <div>
-                      <label className="block text-[10px] text-[#64748B] mb-0.5">
-                        Rate (PKR)
+                      <label className="block text-[10px] font-bold text-[#0B42B0] mb-0.5">
+                        {isUr ? 'پارٹی ریٹ / KG' : 'Party Rate / KG'}
                       </label>
                       <input
                         type="number"
@@ -2154,9 +2375,20 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
                           })
                         }
                         placeholder="0"
-                        className="w-full rounded-lg border border-[#D4DFEF] bg-white px-2 py-1.5 text-xs font-mono-num font-bold text-[#0C1E45]"
+                        className="w-full rounded-lg border-2 border-[#0B42B0]/40 bg-white px-2 py-1.5 text-xs font-mono-num font-bold text-[#0C1E45]"
                       />
                     </div>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] px-0.5">
+                    <span className="text-[#64748B]">
+                      {isUr
+                        ? 'پارٹی ریٹ الگ درج کریں (کیریئر ریٹ شامل نہیں)'
+                        : 'Party Rate / KG (Carrier Rate alag hai)'}
+                    </span>
+                    <span className="font-mono-num font-extrabold text-[#0B42B0]">
+                      {item.totalWeightKg || 0} KG × {formatRs(item.ratePerKg || 0)} ={' '}
+                      {formatRs(item.amount || 0)}
+                    </span>
                   </div>
                 </div>
               ))}
@@ -2491,10 +2723,10 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
 
           {/* Freight Charges, Note, Total Amount & Generate Carry Invoice CTA */}
           <div className={`${cardShell} space-y-3 bg-gradient-to-b from-white to-[#F1F6FF]`}>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-3 gap-2">
               <div>
                 <label className="block text-[10px] font-bold text-[#475569] mb-0.5">
-                  Cargo Freight Charges
+                  Cargo Freight
                 </label>
                 <input
                   type="number"
@@ -2502,19 +2734,32 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
                   step="1"
                   value={cargoFreightCharges}
                   onChange={(e) => setCargoFreightCharges(e.target.value)}
-                  className="w-full rounded-lg border border-[#D4DFEF] bg-white px-2.5 py-1.5 text-xs font-mono-num font-bold text-[#0C1E45]"
+                  className="w-full rounded-lg border border-[#D4DFEF] bg-white px-2 py-1.5 text-xs font-mono-num font-bold text-[#0C1E45]"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-[#15803D] mb-0.5">
+                  {isUr ? 'وصول رقم (Paid)' : 'Paid (PKR)'}
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={paidAmount}
+                  onChange={(e) => setPaidAmount(e.target.value)}
+                  className="w-full rounded-lg border border-emerald-300 bg-white px-2 py-1.5 text-xs font-mono-num font-bold text-[#15803D]"
                 />
               </div>
               <div>
                 <label className="block text-[10px] font-bold text-[#475569] mb-0.5">
-                  {isUr ? 'نوٹ (اختیاری)' : 'Note (optional)'}
+                  {isUr ? 'نوٹ (اختیاری)' : 'Note'}
                 </label>
                 <input
                   type="text"
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
-                  placeholder="Optional note"
-                  className="w-full rounded-lg border border-[#D4DFEF] bg-white px-2.5 py-1.5 text-xs text-[#0C1E45]"
+                  placeholder="Optional"
+                  className="w-full rounded-lg border border-[#D4DFEF] bg-white px-2 py-1.5 text-xs text-[#0C1E45]"
                 />
               </div>
             </div>
@@ -2522,8 +2767,8 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
             <div className="flex items-end justify-between gap-2 pt-1">
               <div>
                 <div className="text-xs font-bold text-[#334155]">Total Amount</div>
-                <div className="text-[10px] text-[#64748B]">
-                  Actual Goods + Service Charges
+                <div className="text-[11px] font-bold text-[#B91C1C] font-mono-num">
+                  Due: {formatRs(Math.max(0, totals.grandTotal - (Number(paidAmount) || 0)))}
                 </div>
               </div>
               <div className="text-end font-mono-num">
@@ -2883,22 +3128,75 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
                 {previewInvoice.invoiceNo}
               </span>
               <div className="flex flex-wrap gap-2">
-                <a
-                  href={`https://wa.me/?text=${encodeURIComponent(buildWhatsAppText(previewInvoice))}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="keep-white-text inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white"
+                <button
+                  type="button"
+                  disabled={carryPdfBusy}
+                  onClick={async () => {
+                    const msg = buildWhatsAppText(previewInvoice);
+                    setCarryPdfBusy(true);
+                    try {
+                      const { blob, fileName } = await generateCarryInvoicePdf({
+                        invoice: modalPreviewData,
+                        companyName,
+                        companyLogoUrl,
+                        ownerMobile,
+                        ptclNumber,
+                        assignedPersonNumber,
+                        companyEmail,
+                      });
+                      await shareInvoicePdfOnWhatsApp({
+                        pdfBlob: blob,
+                        fileName,
+                        messageText: msg,
+                        title: `Carry Invoice ${previewInvoice.invoiceNo}`,
+                      });
+                    } catch {
+                      const a = document.createElement('a');
+                      a.href = `https://wa.me/?text=${encodeURIComponent(msg)}`;
+                      a.target = '_blank';
+                      a.rel = 'noopener noreferrer';
+                      a.click();
+                    } finally {
+                      setCarryPdfBusy(false);
+                    }
+                  }}
+                  className="keep-white-text inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
                 >
                   <MessageCircle className="w-3.5 h-3.5 text-white" />
                   {t.shareWhatsApp}
-                </a>
+                </button>
+                <button
+                  type="button"
+                  disabled={carryPdfBusy}
+                  onClick={async () => {
+                    setCarryPdfBusy(true);
+                    try {
+                      const { blob, fileName } = await generateCarryInvoicePdf({
+                        invoice: modalPreviewData,
+                        companyName,
+                        companyLogoUrl,
+                        ownerMobile,
+                        ptclNumber,
+                        assignedPersonNumber,
+                        companyEmail,
+                      });
+                      downloadBlobFile(blob, fileName);
+                    } finally {
+                      setCarryPdfBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#0B42B0]/40 bg-[#EDF3FC] px-3 py-1.5 text-xs font-bold text-[#0B42B0] disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {carryPdfBusy ? 'PDF...' : 'PDF'}
+                </button>
                 <button
                   type="button"
                   onClick={() => window.print()}
                   className="keep-white-text inline-flex items-center gap-1.5 rounded-lg bg-[#0B42B0] px-3.5 py-1.5 text-xs font-bold text-white"
                 >
                   <Printer className="w-3.5 h-3.5 text-white" />
-                  {t.printDownloadPdf}
+                  {isUr ? 'پرنٹ' : 'Print'}
                 </button>
                 <button
                   type="button"

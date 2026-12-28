@@ -153,7 +153,7 @@ const RSS_FEEDS: {
   },
 ];
 
-const APP_VERSION = '1.0.12';
+const APP_VERSION = '1.0.20';
 const AUTHORIZED_EXCEL_EMAIL = 'ahmer.iqbal.khan@gmail.com';
 
 async function startServer() {

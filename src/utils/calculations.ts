@@ -3,6 +3,7 @@ import type {
   AccountType,
   CarryInvoice,
   CustomerReceivingEntry,
+  FreightMode,
   InventoryItem,
   LedgerEntry,
   MasterDataLists,
@@ -13,6 +14,8 @@ import type {
   SaleInvoice,
   SaleReturnInvoice,
   SaleReturnLineItem,
+  ShipmentPartyEntry,
+  ShipmentPartyItem,
   ShipmentRecord,
   SubCategoryItem,
   UserAccount,
@@ -95,6 +98,27 @@ export function formatAuditPKR(amount?: number | null): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
+}
+
+/**
+ * Auto 1TP (weight of 1,000 pieces in grams):
+ * 1TP = (Total Weight / Total Pcs) * 1000
+ */
+export function calcOneTpWeightGrams(totalWeightGrams: number, totalPieces: number): number {
+  const weight = Number.isFinite(totalWeightGrams) ? Math.max(0, totalWeightGrams) : 0;
+  const pcs = Number.isFinite(totalPieces) ? Math.max(0, totalPieces) : 0;
+  if (weight <= 0 || pcs <= 0) return 0;
+  const raw = (weight / pcs) * 1000;
+  return Math.round(raw * 10000) / 10000;
+}
+
+export function formatOneTpWeight(grams?: number | null): string {
+  const safe = typeof grams === 'number' && Number.isFinite(grams) && grams > 0 ? grams : 0;
+  if (safe <= 0) return '—';
+  return `${safe.toLocaleString('en-PK', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 3,
+  })} g`;
 }
 
 export function getShipmentStatus(amount: number, paid: number): 'Paid' | 'Partial' | 'Unpaid' {
@@ -212,9 +236,10 @@ export function computeDashboardMetrics(
   const saleReturns = db.saleReturns || [];
   const vendorPayments = db.vendorPayments || [];
   const customerReceivings = db.customerReceivings || [];
+  const carryInvoices = db.carryInvoices || [];
   const activeSales = db.sales.filter((s) => !s.returned);
 
-  // Total Payment Due reflects real customer udhaar (opening + billed - returns - invoice paid - customer receiving)
+  // Total Payment Due reflects real customer udhaar (opening + billed + carry invoices - returns - paid - customer receiving)
   const customerParties = db.parties.filter((p) => p.type === 'customer');
   const knownCustomerNames = new Set(
     customerParties.map((p) => p.name.trim().toLowerCase()),
@@ -227,6 +252,7 @@ export function computeDashboardMetrics(
       saleReturns,
       vendorPayments,
       customerReceivings,
+      carryInvoices,
     );
     return sum + Math.max(0, bal.balance);
   }, 0);
@@ -237,7 +263,13 @@ export function computeDashboardMetrics(
       const netTotal = Math.max(0, s.grandTotal - returnedAmt);
       return sum + Math.max(0, netTotal - s.paidAmount);
     }, 0);
-  const paymentDue = partyDue + unlistedInvoiceDue;
+  const unlistedCarryDue = carryInvoices
+    .filter((ci) => {
+      const nm = (ci.customerName || '').trim().toLowerCase();
+      return nm && !knownCustomerNames.has(nm);
+    })
+    .reduce((sum, ci) => sum + Math.max(0, (Number(ci.amount) || 0) - (Number(ci.paidAmount) || 0)), 0);
+  const paymentDue = partyDue + unlistedInvoiceDue + unlistedCarryDue;
 
   const pendingSaleCount = activeSales.filter((s) => {
     const returnedAmt = getTotalReturnedAmountForInvoice(s.id, s.invoiceNo, saleReturns);
@@ -386,6 +418,7 @@ export function computePartyBalance(
   saleReturns: SaleReturnInvoice[] = [],
   vendorPayments: VendorPaymentEntry[] = [],
   customerReceivings: CustomerReceivingEntry[] = [],
+  carryInvoices: CarryInvoice[] = [],
 ): {
   totalBilled: number;
   totalPaid: number;
@@ -406,7 +439,12 @@ export function computePartyBalance(
         (r.customerId && r.customerId === party.id) ||
         r.customerName.trim().toLowerCase() === cleanName,
     );
-    const totalBilled = partySales
+    const partyCarryInvoices = carryInvoices.filter(
+      (ci) =>
+        (ci.customerId && ci.customerId === party.id) ||
+        (ci.customerName || '').trim().toLowerCase() === cleanName,
+    );
+    const salesBilled = partySales
       .filter(
         (s) =>
           !s.returned ||
@@ -417,6 +455,11 @@ export function computePartyBalance(
           ),
       )
       .reduce((sum, s) => sum + s.grandTotal, 0);
+    const carryBilled = partyCarryInvoices.reduce(
+      (sum, ci) => sum + Math.max(0, Number(ci.amount) || 0),
+      0,
+    );
+    const totalBilled = salesBilled + carryBilled;
     const invoicePaid = partySales
       .filter(
         (s) =>
@@ -428,8 +471,12 @@ export function computePartyBalance(
           ),
       )
       .reduce((sum, s) => sum + s.paidAmount, 0);
+    const carryPaid = partyCarryInvoices.reduce(
+      (sum, ci) => sum + Math.max(0, Number(ci.paidAmount) || 0),
+      0,
+    );
     const totalEntryPaid = partyReceivings.reduce((sum, r) => sum + Math.max(0, r.amount), 0);
-    const totalPaid = invoicePaid + totalEntryPaid;
+    const totalPaid = invoicePaid + carryPaid + totalEntryPaid;
     const totalReturned = partyReturns.reduce((sum, sr) => sum + sr.totalReturnAmount, 0);
     return {
       totalBilled,
@@ -874,11 +921,26 @@ export function applyUpdateInvoiceDeliveryDate(
   return { ok: true, db: { ...db, sales: nextSales } };
 }
 
+export function getSaleReturnBreakdown(sr: Pick<SaleReturnInvoice, 'subtotalReturnAmount' | 'courierCharges' | 'totalReturnAmount'>): {
+  subtotal: number;
+  courierCharges: number;
+  total: number;
+} {
+  const total = Math.max(0, Math.round(Number(sr.totalReturnAmount) || 0));
+  const courierCharges = Math.max(0, Math.round(Number(sr.courierCharges) || 0));
+  const subtotal =
+    sr.subtotalReturnAmount !== undefined
+      ? Math.max(0, Math.round(Number(sr.subtotalReturnAmount) || 0))
+      : Math.max(0, total - courierCharges);
+  return { subtotal, courierCharges, total };
+}
+
 export function applyCreateSaleReturn(
   db: ABMSDatabase,
   input: {
     invoiceId: string;
     items: { itemId: string; sku: string; qty: number }[];
+    courierCharges?: number;
     reason?: string;
     actor: UserAccount;
     nowDate?: string;
@@ -892,6 +954,7 @@ export function applyCreateSaleReturn(
   db: ABMSDatabase;
 } {
   const { actor, invoiceId, items, reason } = input;
+  const cleanCourierCharges = Math.max(0, Math.round(Number(input.courierCharges) || 0));
   const nowDate = input.nowDate || formatDateDDMMYYYY();
   const nowDateTime = input.nowDateTime || formatPKTDateTime();
 
@@ -974,7 +1037,8 @@ export function applyCreateSaleReturn(
     };
   }
 
-  const totalReturnAmount = returnLines.reduce((sum, l) => sum + l.amountPkr, 0);
+  const subtotalReturnAmount = returnLines.reduce((sum, l) => sum + l.amountPkr, 0);
+  const totalReturnAmount = subtotalReturnAmount + cleanCourierCharges;
   const returnNo = generateNextReturnNo(existingReturns);
   const returnInvoice: SaleReturnInvoice = {
     id: input.existingReturnId || `sr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -990,6 +1054,8 @@ export function applyCreateSaleReturn(
     billingAddress: invoice.billingAddress || '',
     city: invoice.city,
     items: returnLines,
+    subtotalReturnAmount,
+    courierCharges: cleanCourierCharges,
     totalReturnAmount,
     reason: (reason || '').trim(),
     stockRestored: true,
@@ -1500,8 +1566,639 @@ export function resolveCarryInvoiceCustomer(
   };
 }
 
-export function getShipmentCode(shipment: Pick<ShipmentRecord, 'id'>): string {
+export function getShipmentModePrefix(mode: FreightMode): 'BS' | 'BA' {
+  return mode === 'By Air' ? 'BA' : 'BS';
+}
+
+export function formatDateForShipmentNo(dateStr: string): string {
+  const clean = (dateStr || '').trim();
+  const dmyMatch = clean.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+  if (dmyMatch) {
+    return `${dmyMatch[1].padStart(2, '0')}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[3]}`;
+  }
+  const isoMatch = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoMatch) {
+    return `${isoMatch[3]}-${isoMatch[2]}-${isoMatch[1]}`;
+  }
+  const fallback = formatDateDDMMYYYY();
+  return fallback.replace(/\./g, '-');
+}
+
+export function isStandardShipmentNumber(value?: string): boolean {
+  if (!value) return false;
+  return /^(BS|BA)-\d{2}-\d{2}-\d{4}-\d{3,}$/.test(value.trim().toUpperCase());
+}
+
+export function generateNextShipmentNumber(
+  shipments: ShipmentRecord[],
+  mode: FreightMode,
+  dateDDMMYYYY: string,
+  excludeShipmentId?: string,
+): string {
+  const modePrefix = getShipmentModePrefix(mode);
+  const datePart = formatDateForShipmentNo(dateDDMMYYYY);
+  const prefix = `${modePrefix}-${datePart}-`;
+  let maxSeq = 0;
+  for (const s of shipments) {
+    if (excludeShipmentId && s.id === excludeShipmentId) continue;
+    const candidate = (s.shipmentNumber || '').trim().toUpperCase();
+    if (!candidate.startsWith(prefix)) continue;
+    const seqNum = parseInt(candidate.slice(prefix.length), 10);
+    if (Number.isFinite(seqNum) && seqNum > maxSeq) {
+      maxSeq = seqNum;
+    }
+  }
+  return `${prefix}${String(maxSeq + 1).padStart(3, '0')}`;
+}
+
+export function migrateLegacyShipmentNumbers(
+  shipments: ShipmentRecord[],
+): { shipments: ShipmentRecord[]; changed: boolean } {
+  if (!Array.isArray(shipments) || shipments.length === 0) {
+    return { shipments: [], changed: false };
+  }
+  let changed = false;
+  const used = new Set<string>();
+  const cloned = shipments.map((s) => ({ ...s }));
+
+  // First pass: record already-valid unique shipment numbers
+  for (const s of cloned) {
+    const num = (s.shipmentNumber || '').trim().toUpperCase();
+    if (isStandardShipmentNumber(num) && !used.has(num)) {
+      s.shipmentNumber = num;
+      used.add(num);
+    }
+  }
+
+  // Second pass: assign sequential BS/BA-DD-MM-YYYY-NNN oldest-first for missing/duplicate ones
+  const pendingIndices = cloned
+    .map((s, idx) => ({ s, idx }))
+    .filter(({ s }) => {
+      const num = (s.shipmentNumber || '').trim().toUpperCase();
+      return !isStandardShipmentNumber(num) || !used.has(num);
+    })
+    .sort((a, b) => {
+      const ta = parseDDMMYYYY(a.s.date)?.getTime() || 0;
+      const tb = parseDDMMYYYY(b.s.date)?.getTime() || 0;
+      if (ta !== tb) return ta - tb;
+      return a.idx - b.idx;
+    });
+
+  // Track duplicates separately so first owner keeps its number and second gets a fresh one
+  const assignedCountByNum = new Map<string, number>();
+  for (const s of cloned) {
+    const num = (s.shipmentNumber || '').trim().toUpperCase();
+    if (isStandardShipmentNumber(num)) {
+      assignedCountByNum.set(num, (assignedCountByNum.get(num) || 0) + 1);
+    }
+  }
+
+  const assignedTracker: ShipmentRecord[] = cloned.filter((s) =>
+    isStandardShipmentNumber(s.shipmentNumber),
+  );
+
+  for (const { idx } of pendingIndices) {
+    const target = cloned[idx];
+    const modePrefix = getShipmentModePrefix(target.mode);
+    const datePart = formatDateForShipmentNo(target.date);
+    const prefix = `${modePrefix}-${datePart}-`;
+    let seq = 1;
+    let candidate = `${prefix}${String(seq).padStart(3, '0')}`;
+    while (used.has(candidate)) {
+      seq += 1;
+      candidate = `${prefix}${String(seq).padStart(3, '0')}`;
+    }
+    target.shipmentNumber = candidate;
+    used.add(candidate);
+    assignedTracker.push(target);
+    changed = true;
+  }
+
+  // Also fix any exact duplicate numbers that appeared more than once
+  const seenAfter = new Set<string>();
+  for (const s of cloned) {
+    const num = (s.shipmentNumber || '').trim().toUpperCase();
+    if (seenAfter.has(num)) {
+      const nextNo = generateNextShipmentNumber(cloned, s.mode, s.date, s.id);
+      s.shipmentNumber = nextNo;
+      seenAfter.add(nextNo);
+      changed = true;
+    } else {
+      seenAfter.add(num);
+    }
+  }
+
+  return { shipments: cloned, changed };
+}
+
+export function getShipmentCode(
+  shipment: Pick<ShipmentRecord, 'id' | 'shipmentNumber'>,
+): string {
+  const custom = (shipment.shipmentNumber || '').trim();
+  if (custom) return custom.toUpperCase();
   return `SHP-${shipment.id.slice(-5).toUpperCase()}`;
+}
+
+export function computeShipmentPartyTotal(party: Pick<ShipmentPartyEntry, 'items'>): number {
+  return (party.items || []).reduce(
+    (sum, item) => sum + (Number(item.amount) || (Number(item.qty) || 0) * (Number(item.rate) || 0)),
+    0,
+  );
+}
+
+export function computeShipmentGrandTotal(parties: ShipmentPartyEntry[] = []): number {
+  return parties.reduce((sum, p) => sum + computeShipmentPartyTotal(p), 0);
+}
+
+export function parseBoxAndWeightFromText(text?: string): { box: number; weightKg: number } {
+  if (!text || !text.trim()) return { box: 0, weightKg: 0 };
+  let box = 0;
+  let weightKg = 0;
+  const boxRegex = /(\d+(?:\.\d+)?)\s*(?:boxes|box|balls|ball|bales|bale|cartons|carton|ctn|pkts?|packets?)\b/gi;
+  const kgRegex = /(\d+(?:\.\d+)?)\s*(?:kgs?|kilos?)\b/gi;
+
+  let m: RegExpExecArray | null;
+  while ((m = boxRegex.exec(text)) !== null) {
+    const val = parseFloat(m[1]);
+    if (Number.isFinite(val) && val > 0) box += val;
+  }
+  while ((m = kgRegex.exec(text)) !== null) {
+    const val = parseFloat(m[1]);
+    if (Number.isFinite(val) && val > 0) weightKg += val;
+  }
+
+  return {
+    box: Math.round(box * 100) / 100,
+    weightKg: Math.round(weightKg * 100) / 100,
+  };
+}
+
+export function resolveShipmentPartyItemBoxWeight(
+  item: Pick<ShipmentPartyItem, 'box' | 'weightKg' | 'qty' | 'detail'>,
+): { box: number; weightKg: number } {
+  const parsed = parseBoxAndWeightFromText(item.detail);
+  const rawBox = Number(item.box);
+  const rawWeight = Number(item.weightKg);
+  const rawQty = Number(item.qty);
+
+  const box =
+    Number.isFinite(rawBox) && rawBox > 0
+      ? rawBox
+      : parsed.box > 0
+      ? parsed.box
+      : 0;
+
+  const weightKg =
+    Number.isFinite(rawWeight) && rawWeight > 0
+      ? rawWeight
+      : parsed.weightKg > 0
+      ? parsed.weightKg
+      : Number.isFinite(rawQty) && rawQty > 0
+      ? rawQty
+      : 0;
+
+  return {
+    box: Math.round(box * 100) / 100,
+    weightKg: Math.round(weightKg * 100) / 100,
+  };
+}
+
+export function computeShipmentPartyBoxWeight(
+  party: Pick<ShipmentPartyEntry, 'items'>,
+): { totalBox: number; totalWeightKg: number } {
+  let totalBox = 0;
+  let totalWeightKg = 0;
+  for (const item of party.items || []) {
+    const bw = resolveShipmentPartyItemBoxWeight(item);
+    totalBox += bw.box;
+    totalWeightKg += bw.weightKg;
+  }
+  return {
+    totalBox: Math.round(totalBox * 100) / 100,
+    totalWeightKg: Math.round(totalWeightKg * 100) / 100,
+  };
+}
+
+export function computeShipmentTotalBoxWeight(
+  parties: ShipmentPartyEntry[] = [],
+): { totalBox: number; totalWeightKg: number } {
+  let totalBox = 0;
+  let totalWeightKg = 0;
+  for (const party of parties) {
+    const bw = computeShipmentPartyBoxWeight(party);
+    totalBox += bw.totalBox;
+    totalWeightKg += bw.totalWeightKg;
+  }
+  return {
+    totalBox: Math.round(totalBox * 100) / 100,
+    totalWeightKg: Math.round(totalWeightKg * 100) / 100,
+  };
+}
+
+export function migrateLegacyShipmentPartyDetails(
+  shipments: ShipmentRecord[],
+): { shipments: ShipmentRecord[]; changed: boolean } {
+  if (!Array.isArray(shipments) || shipments.length === 0) {
+    return { shipments: [], changed: false };
+  }
+  let changed = false;
+  const next = shipments.map((sh) => {
+    if (sh.parties && sh.parties.length > 0) {
+      let shChanged = false;
+      const upgradedParties = sh.parties.map((p) => {
+        const upgradedItems = (p.items || []).map((it) => {
+          const bw = resolveShipmentPartyItemBoxWeight(it);
+          const curBox = Number(it.box) || 0;
+          const curWeight = Number(it.weightKg) || 0;
+          const curQty = Number(it.qty) || 0;
+          const needsUpdate =
+            curBox !== bw.box || curWeight !== bw.weightKg || (bw.weightKg > 0 && curQty !== bw.weightKg);
+          if (needsUpdate) shChanged = true;
+          return {
+            ...it,
+            box: bw.box,
+            weightKg: bw.weightKg,
+            qty: bw.weightKg > 0 ? bw.weightKg : curQty,
+          };
+        });
+        const totals = computeShipmentPartyBoxWeight({ items: upgradedItems });
+        if ((Number(p.totalBox) || 0) !== totals.totalBox || (Number(p.totalWeightKg) || 0) !== totals.totalWeightKg) {
+          shChanged = true;
+        }
+        return {
+          ...p,
+          items: upgradedItems,
+          totalBox: totals.totalBox,
+          totalWeightKg: totals.totalWeightKg,
+        };
+      });
+
+      const grand = computeShipmentTotalBoxWeight(upgradedParties);
+      const nextBox = grand.totalBox > 0 ? grand.totalBox : sh.box;
+      const nextWeight = grand.totalWeightKg > 0 ? grand.totalWeightKg : sh.weight;
+      const carrierRate = Number(sh.rate) || 0;
+      const nextAmount =
+        carrierRate > 0 && nextWeight > 0
+          ? Math.round(nextWeight * carrierRate * 100) / 100
+          : sh.amount;
+
+      if (
+        shChanged ||
+        nextBox !== sh.box ||
+        nextWeight !== sh.weight ||
+        (carrierRate > 0 && nextWeight > 0 && nextAmount !== sh.amount)
+      ) {
+        changed = true;
+        return {
+          ...sh,
+          parties: upgradedParties,
+          box: nextBox,
+          weight: nextWeight,
+          amount: nextAmount,
+        };
+      }
+      return sh;
+    }
+
+    // Legacy shipment without structured parties: parse Box/KG if missing or clearly outdated
+    const parsed = parseBoxAndWeightFromText(sh.detail);
+    const nextBox = parsed.box > 0 && (Number(sh.box) || 0) !== parsed.box ? parsed.box : sh.box;
+    const nextWeight =
+      parsed.weightKg > 0 && (Number(sh.weight) || 0) <= 0 ? parsed.weightKg : sh.weight;
+    if (nextBox !== sh.box || nextWeight !== sh.weight) {
+      changed = true;
+      return {
+        ...sh,
+        box: nextBox,
+        weight: nextWeight,
+      };
+    }
+    return sh;
+  });
+
+  return { shipments: next, changed };
+}
+
+export function migrateLegacyCarryInvoices(
+  carryInvoices: CarryInvoice[] = [],
+  shipments: ShipmentRecord[] = [],
+): { carryInvoices: CarryInvoice[]; changed: boolean } {
+  if (!Array.isArray(carryInvoices) || carryInvoices.length === 0) {
+    return { carryInvoices: [], changed: false };
+  }
+  let changed = false;
+  const next = carryInvoices.map((inv) => {
+    const curWeight = Number(inv.totalWeightKg) || 0;
+    const curBoxes = Number(inv.boxCount) || 0;
+    const curRate = Number(inv.ratePerKg) || 0;
+    const curAmt = Number(inv.amount) || 0;
+    const hasLineItems = Array.isArray(inv.lineItems) && inv.lineItems.length > 0;
+    const hasZeroWeightLine =
+      hasLineItems &&
+      inv.lineItems!.some(
+        (li) => li.received !== false && (Number(li.totalWeightKg) || 0) <= 0,
+      );
+    const hasMissingLineAmount =
+      hasLineItems &&
+      inv.lineItems!.some(
+        (li) =>
+          li.received !== false &&
+          (Number(li.totalWeightKg) || 0) > 0 &&
+          (Number(li.ratePerKg) || 0) > 0 &&
+          (Number(li.amount) || 0) <= 0,
+      );
+    const needsAmountRecalc = curWeight > 0 && curRate > 0 && curAmt <= 0;
+
+    if (
+      curWeight > 0 &&
+      curBoxes > 0 &&
+      !hasZeroWeightLine &&
+      !hasMissingLineAmount &&
+      !needsAmountRecalc
+    ) {
+      return inv;
+    }
+
+    // Try matching linked shipment & party
+    const resolved = resolveCarryInvoiceShipment(inv, shipments);
+    const matchedParty = resolved?.shipment?.parties?.find(
+      (p) =>
+        (inv.linkedShipmentPartyId && p.id === inv.linkedShipmentPartyId) ||
+        (inv.linkedShipmentPartyName &&
+          p.partyName.trim().toLowerCase() === inv.linkedShipmentPartyName.trim().toLowerCase()) ||
+        (inv.customerName &&
+          p.partyName.trim().toLowerCase() === inv.customerName.trim().toLowerCase()),
+    );
+
+    let recoveredBoxes = curBoxes;
+    let recoveredWeight = curWeight;
+    let updatedLineItems = inv.lineItems;
+    let itemChanged = false;
+
+    if (matchedParty) {
+      const partyTotals = computeShipmentPartyBoxWeight(matchedParty);
+      if (recoveredBoxes <= 0 && partyTotals.totalBox > 0) recoveredBoxes = partyTotals.totalBox;
+      if (recoveredWeight <= 0 && partyTotals.totalWeightKg > 0) {
+        recoveredWeight = partyTotals.totalWeightKg;
+      }
+      if ((!hasLineItems || hasZeroWeightLine) && matchedParty.items.length > 0) {
+        itemChanged = true;
+        updatedLineItems = matchedParty.items.map((it, idx) => {
+          const bw = resolveShipmentPartyItemBoxWeight(it);
+          const existingLi = inv.lineItems?.[idx];
+          const liRate = Number(existingLi?.ratePerKg) || curRate;
+          const liWeight =
+            (Number(existingLi?.totalWeightKg) || 0) > 0
+              ? Number(existingLi!.totalWeightKg)
+              : bw.weightKg;
+          const liBoxes =
+            (Number(existingLi?.boxCount) || 0) > 0
+              ? Number(existingLi!.boxCount)
+              : bw.box || 1;
+          const amt = liWeight > 0 && liRate > 0 ? Math.round(liWeight * liRate * 100) / 100 : 0;
+          return {
+            id: existingLi?.id || `ci_item_mig_${inv.id}_${idx}`,
+            source: 'shipment' as const,
+            invoiceNumber: existingLi?.invoiceNumber || inv.linkedInvoiceNo || '',
+            description:
+              existingLi?.description ||
+              (it.remarks ? `${it.detail} (${it.remarks})` : it.detail || 'Box / Ball (Packets)'),
+            boxCount: liBoxes,
+            totalWeightKg: liWeight,
+            qty: liWeight,
+            ratePerKg: liRate,
+            amount: amt,
+            received: existingLi?.received !== false,
+            remarks: existingLi?.remarks ?? it.remarks,
+            itemId: existingLi?.itemId ?? it.itemId,
+            sku: existingLi?.sku ?? it.sku,
+          };
+        });
+        if (recoveredBoxes <= 0) {
+          recoveredBoxes = updatedLineItems.reduce((s, li) => s + (Number(li.boxCount) || 0), 0);
+        }
+        if (recoveredWeight <= 0) {
+          recoveredWeight =
+            Math.round(
+              updatedLineItems.reduce((s, li) => s + (Number(li.totalWeightKg) || 0), 0) * 100,
+            ) / 100;
+        }
+      }
+    } else if (hasLineItems) {
+      let sumB = 0;
+      let sumW = 0;
+      updatedLineItems = inv.lineItems!.map((li) => {
+        const parsed = parseBoxAndWeightFromText(li.description);
+        const boxCount = (Number(li.boxCount) || 0) > 0 ? Number(li.boxCount) : parsed.box || 1;
+        const totalWeightKg =
+          (Number(li.totalWeightKg) || 0) > 0 ? Number(li.totalWeightKg) : parsed.weightKg;
+        const rate = Number(li.ratePerKg) || curRate;
+        const amount =
+          totalWeightKg > 0 && rate > 0
+            ? Math.round(totalWeightKg * rate * 100) / 100
+            : Number(li.amount) || 0;
+        if (
+          boxCount !== (Number(li.boxCount) || 0) ||
+          totalWeightKg !== (Number(li.totalWeightKg) || 0) ||
+          totalWeightKg !== (Number(li.qty) || 0) ||
+          amount !== (Number(li.amount) || 0)
+        ) {
+          itemChanged = true;
+        }
+        sumB += boxCount;
+        sumW += totalWeightKg;
+        return { ...li, boxCount, totalWeightKg, qty: totalWeightKg, ratePerKg: rate, amount };
+      });
+      if (recoveredBoxes <= 0 && sumB > 0) recoveredBoxes = sumB;
+      if (recoveredWeight <= 0 && sumW > 0) recoveredWeight = Math.round(sumW * 100) / 100;
+    }
+
+    if (recoveredBoxes !== curBoxes || recoveredWeight !== curWeight || itemChanged || needsAmountRecalc) {
+      changed = true;
+      const recalcSub =
+        updatedLineItems && updatedLineItems.length > 0
+          ? updatedLineItems.reduce((s, li) => s + (Number(li.amount) || 0), 0)
+          : recoveredWeight > 0 && curRate > 0
+          ? Math.round(recoveredWeight * curRate * 100) / 100
+          : inv.subTotal ?? inv.amount;
+      const freight = Number(inv.cargoFreightCharges) || 0;
+      const nextAmt = curAmt <= 0 && recalcSub > 0 ? Math.round((recalcSub + freight) * 100) / 100 : inv.amount;
+      return {
+        ...inv,
+        boxCount: recoveredBoxes,
+        totalWeightKg: recoveredWeight,
+        lineItems: updatedLineItems,
+        subTotal: (Number(inv.subTotal) || 0) <= 0 ? recalcSub : inv.subTotal,
+        amount: nextAmt,
+      };
+    }
+
+    return inv;
+  });
+
+  return { carryInvoices: next, changed };
+}
+
+export function buildCarryInvoiceQrUrl(
+  origin: string,
+  inv: Pick<CarryInvoice, 'invoiceNo' | 'customerName' | 'amount' | 'shipmentNumber'>,
+): string {
+  const base = origin || 'https://abms.local';
+  const params = new URLSearchParams({
+    carry: inv.invoiceNo,
+    cust: inv.customerName || '',
+    amt: String(Math.round(Number(inv.amount) || 0)),
+  });
+  if (inv.shipmentNumber) params.set('shp', inv.shipmentNumber);
+  return `${base}/?${params.toString()}`;
+}
+
+export function parseScannedInvoiceCode(
+  raw: string,
+): { kind: 'sale' | 'carry' | 'sale_return' | 'unknown'; invoiceNo: string } {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return { kind: 'unknown', invoiceNo: '' };
+  try {
+    const url = new URL(trimmed);
+    const carryParam = url.searchParams.get('carry') || url.searchParams.get('ci');
+    if (carryParam) return { kind: 'carry', invoiceNo: carryParam.trim() };
+    const returnParam = url.searchParams.get('sr') || url.searchParams.get('return');
+    if (returnParam) return { kind: 'sale_return', invoiceNo: returnParam.trim() };
+    const saleParam = url.searchParams.get('inv') || url.searchParams.get('sale');
+    if (saleParam) return { kind: 'sale', invoiceNo: saleParam.trim() };
+  } catch {
+    // Plain invoice number string
+  }
+  const upper = trimmed.toUpperCase();
+  if (upper.startsWith('CI-') || upper.startsWith('CARRY-')) {
+    return { kind: 'carry', invoiceNo: trimmed };
+  }
+  if (upper.startsWith('SR-') || upper.startsWith('RET-')) {
+    return { kind: 'sale_return', invoiceNo: trimmed };
+  }
+  if (upper.startsWith('NA-') || upper.startsWith('INV-') || upper.startsWith('SALE-')) {
+    return { kind: 'sale', invoiceNo: trimmed };
+  }
+  return { kind: 'unknown', invoiceNo: trimmed };
+}
+
+export function buildShipmentDetailSummary(parties: ShipmentPartyEntry[] = []): string {
+  return parties
+    .filter((p) => p.partyName.trim() || p.items.some((i) => i.detail.trim() || (Number(i.box) || 0) > 0 || (Number(i.weightKg) || 0) > 0))
+    .map((p) => {
+      const itemText = p.items
+        .filter((i) => i.detail.trim() || (Number(i.box) || 0) > 0 || (Number(i.weightKg) || 0) > 0)
+        .map((i) => {
+          const bw = resolveShipmentPartyItemBoxWeight(i);
+          const parts: string[] = [];
+          if (i.detail.trim()) parts.push(i.detail.trim());
+          if (bw.box > 0) parts.push(`${bw.box} Box`);
+          if (bw.weightKg > 0) parts.push(`${bw.weightKg} kg`);
+          return parts.join(' ');
+        })
+        .join(', ');
+      return itemText ? `${p.partyName.trim()}: ${itemText}` : p.partyName.trim();
+    })
+    .filter(Boolean)
+    .join(' | ');
+}
+
+export function getCarryInvoiceForShipmentParty(
+  carryInvoices: CarryInvoice[] = [],
+  shipment: Pick<ShipmentRecord, 'id' | 'shipmentNumber'>,
+  party: Pick<ShipmentPartyEntry, 'id' | 'partyName'>,
+): CarryInvoice | null {
+  const targetShipId = shipment.id;
+  const targetShipNo = getShipmentCode(shipment).trim().toUpperCase();
+  const targetPartyId = (party.id || '').trim();
+  const targetPartyName = (party.partyName || '').trim().toLowerCase();
+
+  for (const inv of carryInvoices) {
+    const invShipNo = (inv.shipmentNumber || '').trim().toUpperCase();
+    const matchesShipment =
+      (inv.linkedShipmentId && inv.linkedShipmentId === targetShipId) ||
+      (targetShipNo && invShipNo === targetShipNo);
+    if (!matchesShipment) continue;
+
+    if (targetPartyId && inv.linkedShipmentPartyId && inv.linkedShipmentPartyId === targetPartyId) {
+      return inv;
+    }
+    const invPartyName = (inv.linkedShipmentPartyName || inv.customerName || '')
+      .trim()
+      .toLowerCase();
+    if (targetPartyName && invPartyName === targetPartyName) {
+      return inv;
+    }
+  }
+  return null;
+}
+
+export function deductInventoryForCarryInvoice(
+  inventory: InventoryItem[],
+  invoice: CarryInvoice,
+): { inventory: InventoryItem[]; deductedItems: { itemId: string; qty: number }[] } {
+  if (invoice.stockDeducted) {
+    return { inventory, deductedItems: invoice.deductedItems || [] };
+  }
+  const sourceItems = (invoice.lineItems || []).filter((li) => li.received !== false);
+  const qtyByItemId = new Map<string, number>();
+
+  for (const li of sourceItems) {
+    const qty = Number(li.qty ?? li.totalWeightKg ?? 0);
+    if (qty <= 0) continue;
+    let matched: InventoryItem | undefined;
+    if (li.itemId) {
+      matched = inventory.find((it) => it.id === li.itemId);
+    }
+    if (!matched && li.sku) {
+      const cleanSku = li.sku.trim().toLowerCase();
+      matched = inventory.find((it) => it.sku.trim().toLowerCase() === cleanSku);
+    }
+    if (matched) {
+      qtyByItemId.set(matched.id, (qtyByItemId.get(matched.id) || 0) + qty);
+    }
+  }
+
+  if (qtyByItemId.size === 0) {
+    return { inventory, deductedItems: [] };
+  }
+
+  const deductedItems: { itemId: string; qty: number }[] = [];
+  const nextInventory = inventory.map((it) => {
+    const dec = qtyByItemId.get(it.id);
+    if (!dec) return it;
+    const actualDec = Math.min(Math.max(0, it.inHand), dec);
+    deductedItems.push({ itemId: it.id, qty: actualDec });
+    return {
+      ...it,
+      inHand: Math.max(0, Number((it.inHand - actualDec).toFixed(4))),
+    };
+  });
+
+  return { inventory: nextInventory, deductedItems };
+}
+
+export function restoreInventoryForCarryInvoice(
+  inventory: InventoryItem[],
+  invoice: CarryInvoice | undefined | null,
+): InventoryItem[] {
+  if (!invoice || !invoice.stockDeducted || !invoice.deductedItems?.length) {
+    return inventory;
+  }
+  const restoreMap = new Map<string, number>();
+  for (const entry of invoice.deductedItems) {
+    if (!entry.itemId || entry.qty <= 0) continue;
+    restoreMap.set(entry.itemId, (restoreMap.get(entry.itemId) || 0) + entry.qty);
+  }
+  if (restoreMap.size === 0) return inventory;
+  return inventory.map((it) => {
+    const add = restoreMap.get(it.id);
+    if (!add) return it;
+    return {
+      ...it,
+      inHand: Number((it.inHand + add).toFixed(4)),
+    };
+  });
 }
 
 export function getShipmentEffectiveRate(shipment: Pick<ShipmentRecord, 'rate' | 'amount' | 'weight'>): number {
@@ -1542,7 +2239,11 @@ export function resolveCarryInvoiceShipment(
   }
   if (!matched && inv.shipmentNumber) {
     const cleanCode = inv.shipmentNumber.trim().toUpperCase();
-    matched = shipments.find((s) => getShipmentCode(s) === cleanCode);
+    matched = shipments.find(
+      (s) =>
+        getShipmentCode(s).toUpperCase() === cleanCode ||
+        (s.shipmentNumber || '').trim().toUpperCase() === cleanCode,
+    );
   }
 
   if (matched) {

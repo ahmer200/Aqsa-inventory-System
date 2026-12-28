@@ -345,7 +345,7 @@ const EN: Translations = {
   expense: 'Expense',
   dashboard: 'Dashboard',
   rozanaEntry: 'Quick Entry',
-  carryInvoice: 'Carry Invoice',
+  carryInvoice: 'Carry',
   todaysAccount: "Today's Account",
   customer: 'Customer',
   vendor: 'Vendor',
@@ -671,7 +671,7 @@ const UR: Translations = {
   expense: 'اخراجات',
   dashboard: 'ڈیش بورڈ',
   rozanaEntry: 'فوری اندراج',
-  carryInvoice: 'کیری انوائس',
+  carryInvoice: 'کیری',
   todaysAccount: 'آج کا حساب',
   customer: 'کسٹمر',
   vendor: 'وینڈر',
@@ -1043,6 +1043,7 @@ export function translateScreenLabel(id: ScreenId, lang: LanguageOption): string
     case 'dashboard': return t.dashboard;
     case 'rozana_entry': return t.rozanaEntry;
     case 'carry_invoice': return t.carryInvoice;
+    case 'invoice_panel': return lang === 'ur' ? 'انوائسز' : 'Invoices';
     case 'sale': return t.navSale;
     case 'sale_return': return t.navSaleReturn;
     case 'purchase': return t.navPurchase;

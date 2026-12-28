@@ -276,7 +276,8 @@ html[data-theme="light"] .keep-white-text .text-white {
   }
 
   .abms-print-surface {
-    position: static !important;
+    position: relative !important;
+    overflow: hidden !important;
     inset: auto !important;
     background: #ffffff !important;
     color: #000000 !important;
@@ -286,5 +287,13 @@ html[data-theme="light"] .keep-white-text .text-white {
     margin: 0 !important;
     width: 100% !important;
     max-width: 100% !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .invoice-watermark,
+  .abms-print-surface * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 }
