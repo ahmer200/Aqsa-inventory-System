@@ -20,7 +20,10 @@ import type {
 } from '../types/abms';
 import {
   formatPKR,
+  getSaleBalanceDue,
+  getSaleGrandTotal,
   getTotalReturnedAmountForInvoice,
+  isSaleFullyReturned,
   parseScannedInvoiceCode,
   resolveCarryInvoiceCustomer,
   resolveCarryInvoiceShipment,
@@ -118,10 +121,12 @@ export const InvoicePanelScreen: React.FC<InvoicePanelScreenProps> = ({
     const saleReturns = db.saleReturns || [];
     const saleRows: UnifiedInvoiceRow[] = (db.sales || []).map((s) => {
       const returnedAmt = getTotalReturnedAmountForInvoice(s.id, s.invoiceNo, saleReturns);
-      const netTotal = Math.max(0, Math.round(((Number(s.grandTotal) || 0) - returnedAmt) * 100) / 100);
+      const grandTotal = getSaleGrandTotal(s);
+      const netTotal = Math.max(0, Math.round((grandTotal - returnedAmt) * 100) / 100);
       const paid = Math.max(0, Number(s.paidAmount) || 0);
-      const due = Math.max(0, Math.round((netTotal - paid) * 100) / 100);
-      const isPaid = !s.returned && netTotal > 0 && due <= 0;
+      const due = getSaleBalanceDue(s, returnedAmt);
+      const fullyReturned = isSaleFullyReturned(s, saleReturns);
+      const isPaid = !fullyReturned && netTotal > 0 && due <= 0;
       const parsedDate = parseDDMMYYYY(s.date);
       return {
         key: `sale_${s.id}`,
@@ -136,7 +141,7 @@ export const InvoicePanelScreen: React.FC<InvoicePanelScreenProps> = ({
         paid,
         due,
         status: isPaid ? 'Paid' : 'Unpaid',
-        returned: Boolean(s.returned),
+        returned: fullyReturned,
         sale: s,
       };
     });

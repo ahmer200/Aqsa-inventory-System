@@ -1,5 +1,5 @@
 import type { ABMSDatabase, PartyRecord } from '../types/abms';
-import { computePartyBalance } from './calculations';
+import { computePartyBalance, isSaleFullyReturned } from './calculations';
 import { parseDDMMYYYY } from './dateUtils';
 
 export const HIGH_BALANCE_THRESHOLD_PKR = 50000;
@@ -104,7 +104,7 @@ export function computePartyAnalysis(
     );
 
     const partySales = db.sales
-      .filter((s) => !s.returned && s.customerName.trim().toLowerCase() === cleanName)
+      .filter((s) => !isSaleFullyReturned(s, saleReturns) && s.customerName.trim().toLowerCase() === cleanName)
       .sort((a, b) => {
         const da = parseDDMMYYYY(a.date)?.getTime() || 0;
         const dbDate = parseDDMMYYYY(b.date)?.getTime() || 0;
@@ -266,7 +266,7 @@ export function computeOrderSuggestions(
   };
 
   for (const sale of db.sales) {
-    if (sale.returned || !isWithinLast30Days(sale.date)) continue;
+    if (isSaleFullyReturned(sale, db.saleReturns || []) || !isWithinLast30Days(sale.date)) continue;
     for (const line of sale.items) {
       addQty(line.itemId, line.sku, Math.max(0, Number(line.qty) || 0));
     }

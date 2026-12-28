@@ -1,11 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
   BookOpen,
   Boxes,
+  Building2,
   CalendarCheck,
   Check,
+  ChevronDown,
   Copy,
   FileText,
   Gem,
@@ -26,6 +28,7 @@ import {
   Sparkles,
   Star,
   UserCheck,
+  UserCircle2,
   Users,
   Wallet,
   Wrench,
@@ -107,10 +110,35 @@ export const AppShell: React.FC<AppShellProps> = ({
   children,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [showCompanyProfile, setShowCompanyProfile] = useState(false);
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
   usePopupBackGuard('mobile_menu_drawer', mobileMenuOpen, () => setMobileMenuOpen(false));
+  usePopupBackGuard('header_profile_menu', profileMenuOpen, () => setProfileMenuOpen(false));
+  usePopupBackGuard('company_profile_modal', showCompanyProfile, () => setShowCompanyProfile(false));
   usePopupBackGuard('share_app_modal', shareModalOpen, () => setShareModalOpen(false));
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setProfileMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [profileMenuOpen]);
   const isOwner = currentUser.role === 'Owner';
   const t = getTranslations(language);
 
@@ -286,22 +314,6 @@ export const AppShell: React.FC<AppShellProps> = ({
             <LanguageToggle language={language} onChange={onLanguageChange} />
             <ThemeToggle theme={theme} language={language} onToggle={onToggleTheme} />
           </div>
-
-          <div className="text-xs">
-            <p className="font-bold text-white truncate">{currentUser.name}</p>
-            <p className="text-[#D4AF37] font-semibold">{roleLabel}</p>
-            <p className="text-slate-400 truncate" dir="ltr">
-              {currentUser.email}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onLogout}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs font-semibold text-slate-200 hover:border-[#D4AF37] min-h-[40px]"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            {t.logout}
-          </button>
         </div>
       </aside>
 
@@ -365,15 +377,103 @@ export const AppShell: React.FC<AppShellProps> = ({
               <option value="medium">{t.fontMedium}</option>
               <option value="large">{t.fontLarge}</option>
             </select>
-            <button
-              type="button"
-              onClick={onLogout}
-              title={t.logout}
-              className="inline-flex items-center gap-1 rounded-lg border border-[#243B61] bg-[#13233F] px-2.5 py-1 text-xs font-semibold text-slate-200 hover:border-[#D4AF37] min-h-[34px] whitespace-nowrap"
-            >
-              <LogOut className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline">{t.logout}</span>
-            </button>
+            <div className="relative" ref={profileMenuRef}>
+              <button
+                type="button"
+                aria-label={t.companyProfile}
+                aria-expanded={profileMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setProfileMenuOpen((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border bg-[#13233F] px-1.5 py-1 text-xs font-semibold text-slate-200 hover:border-[#D4AF37] min-h-[34px] whitespace-nowrap transition-colors ${
+                  profileMenuOpen ? 'border-[#D4AF37]' : 'border-[#243B61]'
+                }`}
+              >
+                {companySettings.logoUrl ? (
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white p-0.5 border border-[#D4AF37]/50 overflow-hidden">
+                    <img
+                      src={companySettings.logoUrl}
+                      alt={companySettings.companyName || t.companyProfile}
+                      className="max-h-full max-w-full object-contain"
+                    />
+                  </span>
+                ) : (
+                  <UserCircle2 className="w-5 h-5 shrink-0 text-[#D4AF37]" />
+                )}
+                <ChevronDown
+                  className={`w-3.5 h-3.5 shrink-0 text-slate-300 transition-transform ${
+                    profileMenuOpen ? 'rotate-180 text-[#D4AF37]' : ''
+                  }`}
+                />
+              </button>
+
+              {profileMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label={t.companyProfile}
+                  className={`absolute ${
+                    language === 'ur' ? 'left-0' : 'right-0'
+                  } mt-2 w-72 sm:w-80 rounded-xl border border-[#D4AF37]/60 bg-[#13233F] p-4 shadow-2xl space-y-3 z-50`}
+                >
+                  <div className="flex items-start gap-3">
+                    {companySettings.logoUrl ? (
+                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-white p-1 border border-[#D4AF37]/60 shadow-sm overflow-hidden">
+                        <img
+                          src={companySettings.logoUrl}
+                          alt={companySettings.companyName || t.companyProfile}
+                          className="max-h-full max-w-full object-contain"
+                        />
+                      </div>
+                    ) : (
+                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-[#D4AF37]/50 bg-[#0A1628] text-[#D4AF37]">
+                        <UserCircle2 className="w-6 h-6" />
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="text-xs font-bold text-[#D4AF37] truncate">
+                        {companySettings.companyName || t.companyProfile}
+                      </p>
+                      <p className="text-sm font-bold text-white leading-snug">
+                        {t.welcome}, {currentUser.name}
+                      </p>
+                      <p className="text-xs text-slate-300">
+                        {t.role}: <span className="font-semibold text-white">{roleLabel}</span>
+                      </p>
+                      <p className="text-[11px] text-slate-300 break-all" dir="ltr">
+                        {t.email}: {currentUser.email}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="border-t border-[#243B61] pt-3 space-y-2">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        setShowCompanyProfile(true);
+                      }}
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs font-semibold text-slate-100 hover:border-[#D4AF37] min-h-[40px]"
+                    >
+                      <Building2 className="w-4 h-4 text-[#D4AF37] shrink-0" />
+                      {t.companyProfile}
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        onLogout();
+                      }}
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-red-500/50 bg-red-950/50 px-3 py-2 text-xs font-bold text-red-100 hover:border-red-400 min-h-[40px]"
+                    >
+                      <LogOut className="w-4 h-4 shrink-0" />
+                      {t.logout}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
@@ -596,6 +696,85 @@ export const AppShell: React.FC<AppShellProps> = ({
                 type="button"
                 onClick={() => setShareModalOpen(false)}
                 className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-4 py-2 text-xs font-semibold text-slate-200 hover:border-[#D4AF37] min-h-[40px]"
+              >
+                {t.close}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Read-only Company Profile Modal (accessible from any screen via header profile menu) */}
+      {showCompanyProfile && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.companyProfile}
+          className="no-print fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4"
+          onClick={() => setShowCompanyProfile(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-xl border border-[#243B61] bg-[#13233F] p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                {companySettings.logoUrl && (
+                  <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl bg-white p-1 border border-[#D4AF37]/60 overflow-hidden">
+                    <img
+                      src={companySettings.logoUrl}
+                      alt={companySettings.companyName}
+                      className="max-h-full max-w-full object-contain"
+                    />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <h3 className="text-lg font-bold text-white truncate">
+                    {companySettings.companyName || t.companyProfile}
+                  </h3>
+                  <p className="text-xs font-semibold text-[#D4AF37] truncate">
+                    {t.owner}: {companySettings.ownerName || '—'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label={t.close}
+                onClick={() => setShowCompanyProfile(false)}
+                className="p-1.5 text-slate-300 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-3.5 space-y-2 text-xs text-slate-200">
+              <p>
+                <span className="text-slate-400">{t.address}:</span>{' '}
+                <span className="whitespace-pre-line">{companySettings.address || '—'}</span>
+              </p>
+              <p>
+                <span className="text-slate-400">{t.city}:</span> {companySettings.city || '—'}
+              </p>
+              <p>
+                <span className="text-slate-400">{t.phoneWhatsapp}:</span>{' '}
+                <span dir="ltr">{companySettings.phone || '—'}</span>
+              </p>
+              <p>
+                <span className="text-slate-400">{t.email}:</span>{' '}
+                <span dir="ltr">{companySettings.email || '—'}</span>
+              </p>
+              {companySettings.ntnGst && (
+                <p>
+                  <span className="text-slate-400">{t.ntnGst}:</span> {companySettings.ntnGst}
+                </p>
+              )}
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] text-slate-400">
+                {isOwner ? t.editInSettings : t.viewOnlyOwnerEdit}
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowCompanyProfile(false)}
+                className="rounded-lg bg-[#D4AF37] px-4 py-2 text-xs font-bold text-[#0A1628]"
               >
                 {t.close}
               </button>

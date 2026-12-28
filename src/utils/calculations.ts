@@ -201,16 +201,125 @@ export function canAddQuantityToCart(
   return { ok: true };
 }
 
+export function getSaleSubtotal(
+  sale: Pick<SaleInvoice, 'subtotal' | 'items'>,
+): number {
+  const rawSub = Number(sale.subtotal);
+  if (Number.isFinite(rawSub) && rawSub > 0) return rawSub;
+  if (Array.isArray(sale.items) && sale.items.length > 0) {
+    return sale.items.reduce((sum, it) => sum + (Number(it.amountPkr) || 0), 0);
+  }
+  return Math.max(0, Number.isFinite(rawSub) ? rawSub : 0);
+}
+
+export function getSaleCourierCharges(
+  sale: Pick<SaleInvoice, 'courierCharges'>,
+): number {
+  return Math.max(0, Number(sale.courierCharges) || 0);
+}
+
+/**
+ * Canonical Sale Grand Total formula used everywhere:
+ * Grand Total = Total (subtotal) + Courier Charges.
+ * Always includes Courier Charges even if a saved record has a stale grandTotal.
+ */
+export function getSaleGrandTotal(
+  sale: Partial<Pick<SaleInvoice, 'subtotal' | 'courierCharges' | 'grandTotal' | 'items'>>,
+): number {
+  const subtotal = getSaleSubtotal({
+    subtotal: Number(sale.subtotal) || 0,
+    items: Array.isArray(sale.items) ? sale.items : [],
+  });
+  const courier = getSaleCourierCharges({
+    courierCharges: Number(sale.courierCharges) || 0,
+  });
+  const computed = Math.round((subtotal + courier) * 100) / 100;
+  if (computed > 0) return computed;
+  return Math.max(0, Number(sale.grandTotal) || 0);
+}
+
+/**
+ * Canonical Sale Balance Due formula used everywhere:
+ * Balance Due = Total + Courier Charges - Sale Return Credit - Paid.
+ */
+export function getSaleBalanceDue(
+  sale: Partial<
+    Pick<SaleInvoice, 'subtotal' | 'courierCharges' | 'grandTotal' | 'items' | 'paidAmount'>
+  >,
+  returnedAmount: number = 0,
+): number {
+  const grandTotal = getSaleGrandTotal(sale);
+  const ret = Math.max(0, Number(returnedAmount) || 0);
+  const paid = Math.max(0, Number(sale.paidAmount) || 0);
+  return Math.max(0, Math.round((grandTotal - ret - paid) * 100) / 100);
+}
+
+export function hasStructuredSaleReturn(
+  sale: Pick<SaleInvoice, 'id' | 'invoiceNo'>,
+  saleReturns: SaleReturnInvoice[] = [],
+): boolean {
+  const invNoLower = (sale.invoiceNo || '').trim().toLowerCase();
+  return saleReturns.some(
+    (sr) =>
+      sr.originalInvoiceId === sale.id ||
+      (invNoLower && (sr.originalInvoiceNo || '').trim().toLowerCase() === invNoLower),
+  );
+}
+
+export function isSaleFullyReturned(
+  sale: SaleInvoice,
+  saleReturns: SaleReturnInvoice[] = [],
+): boolean {
+  if (hasStructuredSaleReturn(sale, saleReturns)) {
+    return getInvoiceReturnSummary(sale, saleReturns).isFullyReturned;
+  }
+  return Boolean(sale.returned);
+}
+
+export function normalizeSaleInvoice(
+  sale: SaleInvoice,
+  saleReturns: SaleReturnInvoice[] = [],
+): { sale: SaleInvoice; changed: boolean } {
+  const subtotal = getSaleSubtotal(sale);
+  const courierCharges = getSaleCourierCharges(sale);
+  const grandTotal = getSaleGrandTotal({ ...sale, subtotal, courierCharges });
+  const stockDeducted =
+    typeof sale.stockDeducted === 'boolean' ? sale.stockDeducted : Boolean(sale.dispatched);
+  const returned = hasStructuredSaleReturn(sale, saleReturns)
+    ? getInvoiceReturnSummary(sale, saleReturns).isFullyReturned
+    : Boolean(sale.returned);
+  const changed =
+    sale.subtotal !== subtotal ||
+    sale.courierCharges !== courierCharges ||
+    sale.grandTotal !== grandTotal ||
+    sale.stockDeducted !== stockDeducted ||
+    Boolean(sale.returned) !== returned;
+  return {
+    sale: changed
+      ? {
+          ...sale,
+          subtotal,
+          courierCharges,
+          grandTotal,
+          stockDeducted,
+          returned,
+        }
+      : sale,
+    changed,
+  };
+}
+
 export function buildInvoiceQrUrl(
   appOrigin: string,
-  sale: Pick<SaleInvoice, 'invoiceNo' | 'customerName' | 'city' | 'grandTotal' | 'date'>,
+  sale: Pick<SaleInvoice, 'invoiceNo' | 'customerName' | 'city' | 'grandTotal' | 'date'> &
+    Partial<Pick<SaleInvoice, 'subtotal' | 'courierCharges' | 'items'>>,
 ): string {
   const cleanOrigin = appOrigin.replace(/\/+$/, '');
   const params = new URLSearchParams({
     inv: sale.invoiceNo,
     cust: sale.customerName,
     city: sale.city,
-    amt: String(Math.round(sale.grandTotal)),
+    amt: String(Math.round(getSaleGrandTotal(sale))),
     date: sale.date,
   });
   return `${cleanOrigin}/?${params.toString()}`;
@@ -237,9 +346,9 @@ export function computeDashboardMetrics(
   const vendorPayments = db.vendorPayments || [];
   const customerReceivings = db.customerReceivings || [];
   const carryInvoices = db.carryInvoices || [];
-  const activeSales = db.sales.filter((s) => !s.returned);
+  const activeSales = db.sales.filter((s) => !isSaleFullyReturned(s, saleReturns));
 
-  // Total Payment Due reflects real customer udhaar (opening + billed + carry invoices - returns - paid - customer receiving)
+  // Total Payment Due reflects real customer udhaar (opening + billed [Total + Courier] + carry invoices - returns - paid - customer receiving)
   const customerParties = db.parties.filter((p) => p.type === 'customer');
   const knownCustomerNames = new Set(
     customerParties.map((p) => p.name.trim().toLowerCase()),
@@ -260,8 +369,7 @@ export function computeDashboardMetrics(
     .filter((s) => !knownCustomerNames.has(s.customerName.trim().toLowerCase()))
     .reduce((sum, s) => {
       const returnedAmt = getTotalReturnedAmountForInvoice(s.id, s.invoiceNo, saleReturns);
-      const netTotal = Math.max(0, s.grandTotal - returnedAmt);
-      return sum + Math.max(0, netTotal - s.paidAmount);
+      return sum + getSaleBalanceDue(s, returnedAmt);
     }, 0);
   const unlistedCarryDue = carryInvoices
     .filter((ci) => {
@@ -273,10 +381,11 @@ export function computeDashboardMetrics(
 
   const pendingSaleCount = activeSales.filter((s) => {
     const returnedAmt = getTotalReturnedAmountForInvoice(s.id, s.invoiceNo, saleReturns);
-    const netTotal = Math.max(0, s.grandTotal - returnedAmt);
-    return netTotal - s.paidAmount > 0;
+    return getSaleBalanceDue(s, returnedAmt) > 0;
   }).length;
-  const notDispatchedCount = db.sales.filter((s) => !s.dispatched && !s.returned).length;
+  const notDispatchedCount = db.sales.filter(
+    (s) => !s.dispatched && !isSaleFullyReturned(s, saleReturns),
+  ).length;
   const lowStockCount = db.inventory.filter(
     (item) => item.inHand <= db.settings.lowStockLimit,
   ).length;
@@ -334,14 +443,19 @@ export function computeDailyClosing(
   db: ABMSDatabase,
   targetDate: string = formatDateDDMMYYYY(),
 ): DailyClosingSummary {
-  const daySales = db.sales.filter((s) => s.date === targetDate && !s.returned);
+  const allSaleReturns = db.saleReturns || [];
+  const daySales = db.sales.filter(
+    (s) => s.date === targetDate && !isSaleFullyReturned(s, allSaleReturns),
+  );
   const dayCashSales = (db.cashSales || []).filter((cs) => cs.date === targetDate);
-  const dayLegacyReturns = db.sales.filter((s) => s.date === targetDate && s.returned);
-  const daySaleReturns = (db.saleReturns || []).filter((sr) => sr.date === targetDate);
+  const dayLegacyReturns = db.sales.filter(
+    (s) => s.date === targetDate && isSaleFullyReturned(s, allSaleReturns),
+  );
+  const daySaleReturns = allSaleReturns.filter((sr) => sr.date === targetDate);
   const dayReceivings = (db.customerReceivings || []).filter((r) => r.date === targetDate);
   const dayVendorPayments = (db.vendorPayments || []).filter((v) => v.date === targetDate);
   const todayCashSale = dayCashSales.reduce((sum, cs) => sum + Math.max(0, cs.total), 0);
-  const todaySale = daySales.reduce((sum, s) => sum + s.grandTotal, 0) + todayCashSale;
+  const todaySale = daySales.reduce((sum, s) => sum + getSaleGrandTotal(s), 0) + todayCashSale;
   const returnsTotal =
     daySaleReturns.reduce((sum, sr) => sum + sr.totalReturnAmount, 0) +
     dayLegacyReturns
@@ -351,7 +465,7 @@ export function computeDailyClosing(
             (sr) => sr.originalInvoiceId === s.id || sr.originalInvoiceNo === s.invoiceNo,
           ),
       )
-      .reduce((sum, s) => sum + s.grandTotal, 0);
+      .reduce((sum, s) => sum + getSaleGrandTotal(s), 0);
 
   const onlineSale = db.onlineState.active
     ? db.onlineState.orders
@@ -454,7 +568,7 @@ export function computePartyBalance(
               sr.originalInvoiceNo.toLowerCase() === s.invoiceNo.toLowerCase(),
           ),
       )
-      .reduce((sum, s) => sum + s.grandTotal, 0);
+      .reduce((sum, s) => sum + getSaleGrandTotal(s), 0);
     const carryBilled = partyCarryInvoices.reduce(
       (sum, ci) => sum + Math.max(0, Number(ci.amount) || 0),
       0,

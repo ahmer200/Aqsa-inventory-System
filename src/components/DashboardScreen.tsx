@@ -5,7 +5,6 @@ import {
   BarChart3,
   BookOpen,
   Boxes,
-  Building2,
   CalendarCheck,
   Camera,
   CheckSquare,
@@ -30,7 +29,6 @@ import {
   UserCheck,
   Users,
   Wallet,
-  X,
 } from 'lucide-react';
 import type { ABMSDatabase, RozanaTabId, ScreenId, UserAccount } from '../types/abms';
 import {
@@ -38,7 +36,7 @@ import {
   computeDashboardMetrics,
   formatPKR,
 } from '../utils/calculations';
-import { translateScreenLabel, usePopupBackGuard, useUI } from '../utils/i18n';
+import { translateScreenLabel, useUI } from '../utils/i18n';
 
 interface DashboardScreenProps {
   db: ABMSDatabase;
@@ -93,14 +91,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   const [cameraOpen, setCameraOpen] = useState(false);
   const [taskText, setTaskText] = useState('');
   const [excelBusy, setExcelBusy] = useState(false);
-  const [showCompanyProfile, setShowCompanyProfile] = useState(false);
-  usePopupBackGuard('dashboard_company_profile', showCompanyProfile, () => setShowCompanyProfile(false));
   const scannerRef = useRef<{ stop: () => Promise<void>; clear: () => void } | null>(null);
 
   const isOwner = currentUser.role === 'Owner';
   const canDownloadExcel = Boolean(currentUser.email);
   const metrics = computeDashboardMetrics(db);
-  const roleLabel = currentUser.role === 'Owner' ? t.owner : t.staff;
 
   const visibleScreens = SCREEN_CARDS.filter((sc) => {
     if (sc.id === 'online' && !db.onlineState.active) return false;
@@ -217,56 +212,23 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Welcome & Owner Full Excel CTA */}
-      <div className="rounded-xl border border-[#243B61] bg-[#13233F] p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div className="flex items-start sm:items-center gap-4 min-w-0">
-          {db.settings.logoUrl && (
-            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl bg-white p-1.5 border border-[#D4AF37]/60 shadow-sm overflow-hidden">
-              <img
-                src={db.settings.logoUrl}
-                alt={db.settings.companyName}
-                className="max-h-full max-w-full object-contain"
-              />
-            </div>
-          )}
-          <div className="min-w-0">
-            <p className="text-xs font-semibold text-[#D4AF37] truncate">
-              {db.settings.companyName} · {db.settings.ownerName || db.settings.subtitle}
-            </p>
-            <h2 className="mt-1 text-xl sm:text-2xl font-bold text-white">
-              {t.welcome}, {currentUser.name}
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-300">
-              {t.role}: <span className="font-semibold text-white">{roleLabel}</span> ·{' '}
-              <span dir="ltr">{currentUser.email}</span>
-            </p>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowCompanyProfile(true)}
-                className="inline-flex items-center gap-1 rounded-md border border-[#243B61] bg-[#0A1628] px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-[#D4AF37]"
-              >
-                <Building2 className="w-3.5 h-3.5 text-[#D4AF37]" />
-                {t.companyProfile}
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('news_rates')}
-                className="inline-flex items-center gap-1 rounded-md border border-[#D4AF37]/50 bg-[#0A1628] px-2.5 py-1 text-[11px] font-semibold text-[#D4AF37] hover:bg-[#D4AF37]/10"
-              >
-                <Newspaper className="w-3.5 h-3.5" />
-                {t.liveRatesNews}
-              </button>
-            </div>
-          </div>
-        </div>
+      {/* Dashboard Actions: Live Rates & News + Full Excel Download */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={() => onNavigate('news_rates')}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/50 bg-[#13233F] px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-[#D4AF37] hover:bg-[#D4AF37]/10 min-h-[42px] whitespace-nowrap shrink-0"
+        >
+          <Newspaper className="w-4 h-4 shrink-0" />
+          {t.liveRatesNews}
+        </button>
 
         {canDownloadExcel && (
           <button
             type="button"
             disabled={excelBusy}
             onClick={handleExcelClick}
-            className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#D4AF37] px-5 py-3 text-xs sm:text-sm font-bold text-[#0A1628] hover:bg-[#c5a02e] disabled:opacity-60 transition-colors min-h-[46px] whitespace-nowrap shrink-0 shadow-md"
+            className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#D4AF37] px-5 py-2.5 text-xs sm:text-sm font-bold text-[#0A1628] hover:bg-[#c5a02e] disabled:opacity-60 transition-colors min-h-[42px] whitespace-nowrap shrink-0 shadow-md"
           >
             <Download className="w-4 h-4" />
             {excelBusy ? t.buildingWorkbook : t.downloadFullExcel}
@@ -274,39 +236,43 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         )}
       </div>
 
-      {/* Rozana Entry — 4 Big Quick-Action Buttons */}
-      <div className="rounded-xl border border-[#D4AF37]/50 bg-[#13233F] p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-base font-bold text-white flex items-center gap-2">
-              <Wallet className="w-5 h-5 text-[#D4AF37]" />
-              {t.rozanaEntry}
+      {/* Rozana Entry — Compact 2x2 Quick-Action Buttons */}
+      <div className="rounded-xl border border-[#D4AF37]/50 bg-[#13233F] p-3.5 sm:p-4 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="text-sm sm:text-base font-bold text-white flex items-center gap-1.5 leading-tight">
+              <Wallet className="w-4 h-4 text-[#D4AF37] shrink-0" />
+              <span className="truncate">{t.rozanaEntry}</span>
             </h3>
-            <p className="text-xs text-slate-400">{t.rozanaEntryDesc}</p>
+            <p className="text-[11px] text-slate-400 truncate">{t.rozanaEntryDesc}</p>
           </div>
           <button
             type="button"
             onClick={() => openRozana('aaj_ka_hisab')}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#0A1628] px-3.5 py-2 text-xs font-semibold text-[#D4AF37] hover:bg-[#D4AF37]/10 min-h-[38px] whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#0A1628] px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-[#D4AF37] hover:bg-[#D4AF37]/10 min-h-[34px] whitespace-nowrap shrink-0"
           >
-            <BookOpen className="w-4 h-4" />
+            <BookOpen className="w-3.5 h-3.5 shrink-0" />
             {t.todaysAccount}
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5">
           {/* 1. Received Payment */}
           <button
             type="button"
             onClick={() => openRozana('customer_receiving')}
-            className="flex items-center gap-3 rounded-xl border border-emerald-500/40 bg-emerald-950/35 px-4 py-4 text-start hover:border-emerald-400 transition-colors min-h-[82px]"
+            className="flex items-center gap-2 sm:gap-2.5 rounded-xl border border-emerald-500/40 bg-emerald-950/35 px-2.5 py-2 sm:px-3 sm:py-2.5 text-start hover:border-emerald-400 transition-colors h-full min-h-[54px] overflow-hidden"
           >
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300">
-              <ArrowDownLeft className="w-6 h-6" />
+            <div className="flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/20 text-emerald-300">
+              <ArrowDownLeft className="w-4 h-4" />
             </div>
-            <div className="min-w-0">
-              <span className="block text-base font-bold text-white">{t.customerReceiving}</span>
-              <span className="block text-[11px] text-emerald-200/80">{t.customerReceivingHint}</span>
+            <div className="min-w-0 flex-1">
+              <span className="block text-xs sm:text-sm font-bold text-white leading-tight truncate">
+                {t.customerReceiving}
+              </span>
+              <span className="block text-[10px] sm:text-[11px] text-emerald-200/80 leading-tight truncate whitespace-nowrap">
+                {t.customerReceivingHint}
+              </span>
             </div>
           </button>
 
@@ -314,14 +280,18 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           <button
             type="button"
             onClick={() => openRozana('vendor_payment')}
-            className="flex items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-950/35 px-4 py-4 text-start hover:border-amber-400 transition-colors min-h-[82px]"
+            className="flex items-center gap-2 sm:gap-2.5 rounded-xl border border-amber-500/40 bg-amber-950/35 px-2.5 py-2 sm:px-3 sm:py-2.5 text-start hover:border-amber-400 transition-colors h-full min-h-[54px] overflow-hidden"
           >
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300">
-              <ArrowUpRight className="w-6 h-6" />
+            <div className="flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg bg-amber-500/20 text-amber-300">
+              <ArrowUpRight className="w-4 h-4" />
             </div>
-            <div className="min-w-0">
-              <span className="block text-base font-bold text-white">{t.vendorPayment}</span>
-              <span className="block text-[11px] text-amber-200/80">{t.vendorPaymentHint}</span>
+            <div className="min-w-0 flex-1">
+              <span className="block text-xs sm:text-sm font-bold text-white leading-tight truncate">
+                {t.vendorPayment}
+              </span>
+              <span className="block text-[10px] sm:text-[11px] text-amber-200/80 leading-tight truncate whitespace-nowrap">
+                {t.vendorPaymentHint}
+              </span>
             </div>
           </button>
 
@@ -329,82 +299,89 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           <button
             type="button"
             onClick={() => openRozana('expense')}
-            className="flex items-center gap-3 rounded-xl border border-red-500/40 bg-red-950/35 px-4 py-4 text-start hover:border-red-400 transition-colors min-h-[82px]"
+            className="flex items-center gap-2 sm:gap-2.5 rounded-xl border border-red-500/40 bg-red-950/35 px-2.5 py-2 sm:px-3 sm:py-2.5 text-start hover:border-red-400 transition-colors h-full min-h-[54px] overflow-hidden"
           >
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-red-500/20 text-red-300">
-              <Receipt className="w-6 h-6" />
+            <div className="flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg bg-red-500/20 text-red-300">
+              <Receipt className="w-4 h-4" />
             </div>
-            <div className="min-w-0">
-              <span className="block text-base font-bold text-white">{t.expense}</span>
-              <span className="block text-[11px] text-red-200/80">{t.expenseHint}</span>
+            <div className="min-w-0 flex-1">
+              <span className="block text-xs sm:text-sm font-bold text-white leading-tight truncate">
+                {t.expense}
+              </span>
+              <span className="block text-[10px] sm:text-[11px] text-red-200/80 leading-tight truncate whitespace-nowrap">
+                {t.expenseHint}
+              </span>
             </div>
           </button>
 
-          {/* Carry Invoice (separate feature shortcut) */}
+          {/* 4. Carry */}
           <button
             type="button"
             onClick={() => onNavigate('carry_invoice')}
-            className="flex items-center gap-3 rounded-xl border border-[#D4AF37]/50 bg-[#0A1628] px-4 py-4 text-start hover:border-[#D4AF37] transition-colors min-h-[82px]"
+            className="flex items-center gap-2 sm:gap-2.5 rounded-xl border border-[#D4AF37]/50 bg-[#0A1628] px-2.5 py-2 sm:px-3 sm:py-2.5 text-start hover:border-[#D4AF37] transition-colors h-full min-h-[54px] overflow-hidden"
           >
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#D4AF37]/20 text-[#D4AF37]">
-              <FileText className="w-6 h-6" />
+            <div className="flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg bg-[#D4AF37]/20 text-[#D4AF37]">
+              <FileText className="w-4 h-4" />
             </div>
-            <div className="min-w-0">
-              <span className="block text-base font-bold text-white">{t.carryInvoice}</span>
-              <span className="block text-[11px] text-slate-300">{t.carryInvoiceStockNote}</span>
+            <div className="min-w-0 flex-1">
+              <span className="block text-xs sm:text-sm font-bold text-white leading-tight truncate">
+                {t.carryInvoice}
+              </span>
+              <span className="block text-[10px] sm:text-[11px] text-slate-300 leading-tight truncate whitespace-nowrap">
+                {t.carryInvoiceStockNote}
+              </span>
             </div>
           </button>
         </div>
 
-        {/* Daily Summary Cards */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
-
+        {/* Daily Summary Cards — pulled up compactly so visible without scrolling */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 pt-0.5">
           <button
             type="button"
             onClick={() => openRozana('aaj_ka_hisab')}
-            className="text-start rounded-xl border border-emerald-500/40 bg-[#0A1628] p-3.5 hover:border-emerald-400 transition-colors"
+            className="text-start rounded-xl border border-emerald-500/40 bg-[#0A1628] p-2.5 sm:p-3 hover:border-emerald-400 transition-colors overflow-hidden"
           >
-            <span className="block text-xs font-bold text-emerald-300">{t.todaysReceiving}</span>
-            <span className="mt-1.5 block font-mono-num text-lg font-bold text-emerald-100">
+            <span className="block text-[11px] font-bold text-emerald-300 truncate">{t.todaysReceiving}</span>
+            <span className="mt-0.5 block font-mono-num text-sm sm:text-base font-bold text-emerald-100 truncate">
               {formatPKR(metrics.todayReceiving)}
             </span>
-            <span className="mt-0.5 block text-[11px] text-slate-400">{t.receivingsTodayDesc}</span>
+            <span className="block text-[10px] text-slate-400 truncate">{t.receivingsTodayDesc}</span>
           </button>
 
           <button
             type="button"
             onClick={() => openRozana('aaj_ka_hisab')}
-            className="text-start rounded-xl border border-amber-500/40 bg-[#0A1628] p-3.5 hover:border-amber-400 transition-colors"
+            className="text-start rounded-xl border border-amber-500/40 bg-[#0A1628] p-2.5 sm:p-3 hover:border-amber-400 transition-colors overflow-hidden"
           >
-            <span className="block text-xs font-bold text-amber-300">{t.todaysVendorPayment}</span>
-            <span className="mt-1.5 block font-mono-num text-lg font-bold text-amber-100">
+            <span className="block text-[11px] font-bold text-amber-300 truncate">{t.todaysVendorPayment}</span>
+            <span className="mt-0.5 block font-mono-num text-sm sm:text-base font-bold text-amber-100 truncate">
               {formatPKR(metrics.todayVendorPayment)}
             </span>
-            <span className="mt-0.5 block text-[11px] text-slate-400">{t.vendorPaymentsTodayDesc}</span>
+            <span className="block text-[10px] text-slate-400 truncate">{t.vendorPaymentsTodayDesc}</span>
           </button>
 
           <button
             type="button"
             onClick={() => openRozana('aaj_ka_hisab')}
-            className="text-start rounded-xl border border-red-500/40 bg-[#0A1628] p-3.5 hover:border-red-400 transition-colors"
+            className="text-start rounded-xl border border-red-500/40 bg-[#0A1628] p-2.5 sm:p-3 hover:border-red-400 transition-colors overflow-hidden"
           >
-            <span className="block text-xs font-bold text-red-300">{t.todaysExpense}</span>
-            <span className="mt-1.5 block font-mono-num text-lg font-bold text-red-100">
+            <span className="block text-[11px] font-bold text-red-300 truncate">{t.todaysExpense}</span>
+            <span className="mt-0.5 block font-mono-num text-sm sm:text-base font-bold text-red-100 truncate">
               {formatPKR(metrics.todayExpense)}
             </span>
-            <span className="mt-0.5 block text-[11px] text-slate-400">{t.expensesTodayDesc}</span>
+            <span className="block text-[10px] text-slate-400 truncate">{t.expensesTodayDesc}</span>
           </button>
 
           <button
             type="button"
             onClick={() => onNavigate('customer')}
-            className="text-start rounded-xl border border-[#D4AF37]/40 bg-[#0A1628] p-3.5 hover:border-[#D4AF37] transition-colors col-span-2 lg:col-span-1"
+            className="text-start rounded-xl border border-[#D4AF37]/40 bg-[#0A1628] p-2.5 sm:p-3 hover:border-[#D4AF37] transition-colors overflow-hidden"
           >
-            <span className="block text-xs font-bold text-[#D4AF37]">{t.totalPaymentDue}</span>
-            <span className="mt-1.5 block font-mono-num text-lg font-bold text-white">
+            <span className="block text-[11px] font-bold text-[#D4AF37] truncate">{t.totalPaymentDue}</span>
+            <span className="mt-0.5 block font-mono-num text-sm sm:text-base font-bold text-white truncate">
               {formatPKR(metrics.totalPaymentDue)}
             </span>
-            <span className="mt-0.5 block text-[11px] text-slate-400">{t.netCustomerReceivable}</span>
+            <span className="block text-[10px] text-slate-400 truncate">{t.netCustomerReceivable}</span>
           </button>
         </div>
       </div>
@@ -631,81 +608,6 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         </div>
       </div>
 
-      {/* Read-only Company Profile Modal */}
-      {showCompanyProfile && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={t.companyProfile}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
-        >
-          <div className="w-full max-w-md rounded-xl border border-[#243B61] bg-[#13233F] p-5 space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                {db.settings.logoUrl && (
-                  <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl bg-white p-1 border border-[#D4AF37]/60 overflow-hidden">
-                    <img
-                      src={db.settings.logoUrl}
-                      alt={db.settings.companyName}
-                      className="max-h-full max-w-full object-contain"
-                    />
-                  </div>
-                )}
-                <div className="min-w-0">
-                  <h3 className="text-lg font-bold text-white truncate">
-                    {db.settings.companyName}
-                  </h3>
-                  <p className="text-xs font-semibold text-[#D4AF37] truncate">
-                    {t.owner}: {db.settings.ownerName}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                aria-label={t.close}
-                onClick={() => setShowCompanyProfile(false)}
-                className="p-1.5 text-slate-300 hover:text-white"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-3.5 space-y-2 text-xs text-slate-200">
-              <p>
-                <span className="text-slate-400">{t.address}:</span>{' '}
-                <span className="whitespace-pre-line">{db.settings.address || '—'}</span>
-              </p>
-              <p>
-                <span className="text-slate-400">{t.city}:</span> {db.settings.city || '—'}
-              </p>
-              <p>
-                <span className="text-slate-400">{t.phoneWhatsapp}:</span>{' '}
-                <span dir="ltr">{db.settings.phone || '—'}</span>
-              </p>
-              <p>
-                <span className="text-slate-400">{t.email}:</span>{' '}
-                <span dir="ltr">{db.settings.email || '—'}</span>
-              </p>
-              {db.settings.ntnGst && (
-                <p>
-                  <span className="text-slate-400">{t.ntnGst}:</span> {db.settings.ntnGst}
-                </p>
-              )}
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-[11px] text-slate-400">
-                {isOwner ? t.editInSettings : t.viewOnlyOwnerEdit}
-              </p>
-              <button
-                type="button"
-                onClick={() => setShowCompanyProfile(false)}
-                className="rounded-lg bg-[#D4AF37] px-4 py-2 text-xs font-bold text-[#0A1628]"
-              >
-                {t.close}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

@@ -9,7 +9,11 @@ import {
   buildCarryInvoiceQrUrl,
   buildInvoiceQrUrl,
   formatPKR,
+  getSaleBalanceDue,
+  getSaleCourierCharges,
+  getSaleGrandTotal,
   getSaleReturnBreakdown,
+  getSaleSubtotal,
 } from './calculations';
 
 interface LoadedImage {
@@ -375,19 +379,21 @@ export async function generateSaleInvoicePdf(params: {
     }
   });
 
-  // Totals Box
+  // Totals Box — Balance Due = Total + Courier Charges - Sale Return Credit - Paid
   const returnedAmt = Math.max(0, Number(params.totalReturnedAmount) || 0);
-  const netGrand = Math.max(0, invoice.grandTotal - returnedAmt);
-  const balance = Math.max(0, netGrand - invoice.paidAmount);
+  const saleSubtotal = getSaleSubtotal(invoice);
+  const saleCourier = getSaleCourierCharges(invoice);
+  const saleGrandTotal = getSaleGrandTotal(invoice);
+  const balance = getSaleBalanceDue(invoice, returnedAmt);
 
   y += 4;
   const tx = pageW - margin - 72;
   doc.setFontSize(9);
   doc.text('Total:', tx, y);
-  doc.text(formatPKR(invoice.subtotal), pageW - margin - 2, y, { align: 'right' });
+  doc.text(formatPKR(saleSubtotal), pageW - margin - 2, y, { align: 'right' });
   y += 5;
   doc.text('Courier Charges:', tx, y);
-  doc.text(formatPKR(invoice.courierCharges), pageW - margin - 2, y, { align: 'right' });
+  doc.text(formatPKR(saleCourier), pageW - margin - 2, y, { align: 'right' });
   y += 3;
   doc.setFillColor(0, 0, 0);
   doc.rect(tx - 2, y, 76, 8, 'F');
@@ -395,7 +401,7 @@ export async function generateSaleInvoicePdf(params: {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.text('Grand Total:', tx, y + 5.5);
-  doc.text(formatPKR(invoice.grandTotal), pageW - margin - 2, y + 5.5, { align: 'right' });
+  doc.text(formatPKR(saleGrandTotal), pageW - margin - 2, y + 5.5, { align: 'right' });
   y += 12;
 
   doc.setTextColor(0, 0, 0);

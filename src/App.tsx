@@ -105,6 +105,7 @@ import {
   canUserViewSaleReturn,
   deductInventoryForCarryInvoice,
   generateNextInvoiceNo,
+  getSaleGrandTotal,
   restoreInventoryForCarryInvoice,
 } from './utils/calculations';
 import { formatDateDDMMYYYY, formatPKTDateTime } from './utils/dateUtils';
@@ -530,7 +531,7 @@ function ABMSAppContent() {
       );
       if (found) {
         setQrBanner(
-          `Invoice Found! Invoice No: ${found.invoiceNo}, Customer: ${found.customerName}, Amount: Rs ${found.grandTotal.toLocaleString('en-PK')}`,
+          `Invoice Found! Invoice No: ${found.invoiceNo}, Customer: ${found.customerName}, Amount: Rs ${Math.round(getSaleGrandTotal(found)).toLocaleString('en-PK')}`,
         );
         setOpenInvoiceId(found.id);
       } else {
@@ -1136,7 +1137,7 @@ function ABMSAppContent() {
     const foundSale = db.sales.find((s) => s.invoiceNo.toLowerCase() === cleaned);
     if (foundSale) {
       setQrBanner(
-        `Invoice Found! Invoice No: ${foundSale.invoiceNo}, Customer: ${foundSale.customerName}, Amount: Rs ${foundSale.grandTotal.toLocaleString('en-PK')}`,
+        `Invoice Found! Invoice No: ${foundSale.invoiceNo}, Customer: ${foundSale.customerName}, Amount: Rs ${Math.round(getSaleGrandTotal(foundSale)).toLocaleString('en-PK')}`,
       );
       setOpenInvoiceId(foundSale.id);
       return;
@@ -1222,7 +1223,7 @@ function ABMSAppContent() {
         sales: [committedSale, ...prev.sales],
         parties: nextParties,
       };
-    }, `Sale created: ${committedSale.invoiceNo} (${committedSale.customerName}, Rs ${committedSale.grandTotal}, ${effectiveDispatched ? 'Dispatched' : 'Not Dispatched — Stock Reserved'})`);
+    }, `Sale created: ${committedSale.invoiceNo} (${committedSale.customerName}, Rs ${Math.round(getSaleGrandTotal(committedSale))}, ${effectiveDispatched ? 'Dispatched' : 'Not Dispatched — Stock Reserved'})`);
     setOpenInvoiceId(committedSale.id);
   };
 

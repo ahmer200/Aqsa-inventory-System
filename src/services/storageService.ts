@@ -26,6 +26,7 @@ import {
   migrateLegacyCarryInvoices,
   migrateLegacyShipmentNumbers,
   migrateLegacyShipmentPartyDetails,
+  normalizeSaleInvoice,
 } from '../utils/calculations';
 import { formatDateDDMMYYYY } from '../utils/dateUtils';
 import {
@@ -180,7 +181,15 @@ function hydrateDatabaseShape(
     migratedShipments,
   );
   const migratedCarryInvoices = carryMig.carryInvoices;
-  const didMigrate = numMig.changed || partyMig.changed || carryMig.changed;
+  const rawSaleReturns = Array.isArray(rawParsed.saleReturns) ? rawParsed.saleReturns : [];
+  const rawSales = Array.isArray(rawParsed.sales) ? rawParsed.sales : base.sales;
+  let salesNormalizedChanged = false;
+  const normalizedSales = rawSales.map((s) => {
+    const res = normalizeSaleInvoice(s, rawSaleReturns);
+    if (res.changed) salesNormalizedChanged = true;
+    return res.sale;
+  });
+  const didMigrate = numMig.changed || partyMig.changed || carryMig.changed || salesNormalizedChanged;
 
   const result: ABMSDatabase = {
     ...base,
@@ -228,13 +237,9 @@ function hydrateDatabaseShape(
           u.role === 'Owner' ? true : Boolean(u.permissions?.canCreateSaleReturn),
       },
     })),
-    sales: (Array.isArray(rawParsed.sales) ? rawParsed.sales : base.sales).map((s) => ({
-      ...s,
-      stockDeducted:
-        typeof s.stockDeducted === 'boolean' ? s.stockDeducted : Boolean(s.dispatched),
-    })),
+    sales: normalizedSales,
     shipments: migratedShipments,
-    saleReturns: Array.isArray(rawParsed.saleReturns) ? rawParsed.saleReturns : [],
+    saleReturns: rawSaleReturns,
     onlineState: {
       active: Boolean(rawParsed.onlineState?.active),
       platforms: {
@@ -536,11 +541,10 @@ export async function syncDatabaseFromFirestore(): Promise<ABMSDatabase | null> 
         };
       })(),
       inventory: inventory.length > 0 ? inventory : local.inventory,
-      sales: (sales.length > 0 ? sales : local.sales).map((s) => ({
-        ...s,
-        stockDeducted:
-          typeof s.stockDeducted === 'boolean' ? s.stockDeducted : Boolean(s.dispatched),
-      })),
+      sales: (sales.length > 0 ? sales : local.sales).map(
+        (s) =>
+          normalizeSaleInvoice(s, saleReturns.length > 0 ? saleReturns : local.saleReturns).sale,
+      ),
       saleReturns: saleReturns.length > 0 ? saleReturns : local.saleReturns,
       purchases,
       shipments: migratedRemoteShipments,

@@ -12,6 +12,11 @@ import {
   buildUnifiedDailyEntries,
   computeAccountBalances,
   computeAajKaHisabTotals,
+  getSaleBalanceDue,
+  getSaleCourierCharges,
+  getSaleGrandTotal,
+  getSaleSubtotal,
+  getTotalReturnedAmountForInvoice,
   resolveCarryInvoiceCustomer,
 } from '../utils/calculations';
 import { formatDateDDMMYYYY } from '../utils/dateUtils';
@@ -213,7 +218,12 @@ export async function buildFullSoftwareWorkbookBuffer(
     if (s.returned && !hasStructuredReturn) continue;
     const itemSummary = s.items.map((i) => `${i.detail} (${i.qty})`).join(', ');
     const totalQty = s.items.reduce((sum, i) => sum + i.qty, 0);
-    const avgRate = totalQty > 0 ? Math.round(s.subtotal / totalQty) : 0;
+    const saleSubtotal = getSaleSubtotal(s);
+    const saleCourier = getSaleCourierCharges(s);
+    const saleGrandTotal = getSaleGrandTotal(s);
+    const returnedAmt = getTotalReturnedAmountForInvoice(s.id, s.invoiceNo, db.saleReturns || []);
+    const saleBalance = getSaleBalanceDue(s, returnedAmt);
+    const avgRate = totalQty > 0 ? Math.round(saleSubtotal / totalQty) : 0;
     saleDataRows.push([
       s.invoiceNo,
       s.date,
@@ -222,11 +232,11 @@ export async function buildFullSoftwareWorkbookBuffer(
       itemSummary,
       totalQty,
       avgRate,
-      s.subtotal,
-      s.courierCharges,
-      s.grandTotal,
+      saleSubtotal,
+      saleCourier,
+      saleGrandTotal,
       s.paidAmount,
-      Math.max(0, s.grandTotal - s.paidAmount),
+      saleBalance,
       s.paymentMethod,
       s.dispatched ? 'Yes' : 'No',
       s.shippingAddress || '',
@@ -251,7 +261,7 @@ export async function buildFullSoftwareWorkbookBuffer(
   for (let r = FORMULA_ROW_START; r <= FORMULA_ROW_END; r++) {
     setFormulaCell(wsSale, `H${r}`, `IF(OR(F${r}="",G${r}=""),0,F${r}*G${r})`, 'n', undefined, '#,##0');
     setFormulaCell(wsSale, `J${r}`, `IF(A${r}="",0,H${r}+I${r})`, 'n', undefined, '#,##0');
-    setFormulaCell(wsSale, `L${r}`, `IF(A${r}="",0,MAX(0,J${r}-K${r}-SUMIF(Sale_Return!$B$4:$B$503,A${r},Sale_Return!$J$4:$J$503)))`, 'n', undefined, '#,##0.#');
+    setFormulaCell(wsSale, `L${r}`, `IF(A${r}="",0,MAX(0,J${r}-K${r}-SUMIF(Sale_Return!$B$4:$B$503,A${r},Sale_Return!$L$4:$L$503)))`, 'n', undefined, '#,##0.#');
   }
   wsSale['!ref'] = `A1:Q${FORMULA_ROW_END}`;
   XLSX.utils.book_append_sheet(wb, wsSale, 'Sale');
@@ -321,7 +331,7 @@ export async function buildFullSoftwareWorkbookBuffer(
   setFormulaCell(wsInv, 'E15', 'IFERROR(VLOOKUP($F$3,Sale!$A$4:$Q$503,9,FALSE),0)', 'n', undefined, '#,##0');
   setFormulaCell(wsInv, 'E16', 'E14+E15', 'n', undefined, '#,##0');
   setFormulaCell(wsInv, 'E17', 'IFERROR(VLOOKUP($F$3,Sale!$A$4:$Q$503,11,FALSE),0)', 'n', undefined, '#,##0');
-  setFormulaCell(wsInv, 'E18', 'SUMIF(Sale_Return!$B$4:$B$503,$F$3,Sale_Return!$J$4:$J$503)', 'n', undefined, '#,##0.#');
+  setFormulaCell(wsInv, 'E18', 'SUMIF(Sale_Return!$B$4:$B$503,$F$3,Sale_Return!$L$4:$L$503)', 'n', undefined, '#,##0.#');
   setFormulaCell(wsInv, 'E19', 'MAX(0,E16-E17-E18)', 'n', undefined, '#,##0.#');
   wsInv['!ref'] = 'A1:F22';
   XLSX.utils.book_append_sheet(wb, wsInv, 'Invoice_Print');
@@ -738,7 +748,7 @@ export async function buildFullSoftwareWorkbookBuffer(
   for (let r = FORMULA_ROW_START; r <= FORMULA_ROW_END; r++) {
     setFormulaCell(wsCust, `E${r}`, `IF(A${r}="",0,SUMIF(Sale!$C$4:$C$503,A${r},Sale!$J$4:$J$503))`, 'n', undefined, '#,##0');
     setFormulaCell(wsCust, `F${r}`, `IF(A${r}="",0,SUMIF(Sale!$C$4:$C$503,A${r},Sale!$K$4:$K$503)+SUMIF('Received Payment'!$C$4:$C$503,A${r},'Received Payment'!$D$4:$D$503))`, 'n', undefined, '#,##0');
-    setFormulaCell(wsCust, `G${r}`, `IF(A${r}="",0,SUMIF(Sale_Return!$D$4:$D$503,A${r},Sale_Return!$J$4:$J$503))`, 'n', undefined, '#,##0.#');
+    setFormulaCell(wsCust, `G${r}`, `IF(A${r}="",0,SUMIF(Sale_Return!$D$4:$D$503,A${r},Sale_Return!$L$4:$L$503))`, 'n', undefined, '#,##0.#');
     setFormulaCell(wsCust, `H${r}`, `IF(A${r}="",0,D${r}+E${r}-F${r}-G${r})`, 'n', undefined, '#,##0.#');
   }
   wsCust['!ref'] = `A1:K${FORMULA_ROW_END}`;

@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { MessageCircle, Pencil, Plus, Printer, Search, Trash2, X } from 'lucide-react';
 import type { ABMSDatabase, PartyRecord, UserAccount } from '../types/abms';
-import { computePartyBalance, formatPKR } from '../utils/calculations';
+import { computePartyBalance, formatPKR, getSaleGrandTotal } from '../utils/calculations';
 import { translatePaymentMethod, useUI } from '../utils/i18n';
 import { sortPartiesAZ } from '../utils/itemSort';
 
@@ -476,7 +476,7 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
                           <tr key={s.id} className="border-b border-neutral-300">
                             <td className="py-2 px-2">{s.date}</td>
                             <td className="py-2 px-2">{s.invoiceNo}</td>
-                            <td className="py-2 px-2 text-right">{formatPKR(s.grandTotal)}</td>
+                            <td className="py-2 px-2 text-right">{formatPKR(getSaleGrandTotal(s))}</td>
                             <td className="py-2 px-2 text-right">{formatPKR(s.paidAmount)}</td>
                           </tr>
                         ))}

@@ -32,6 +32,8 @@ import {
   generateNextInvoiceNo,
   getAvailableStockForItem,
   getInvoiceReturnSummary,
+  getSaleBalanceDue,
+  getSaleGrandTotal,
   resolveCheckoutShippingAddress,
 } from '../utils/calculations';
 import { formatDateDDMMYYYY, fromInputDateValue } from '../utils/dateUtils';
@@ -1038,8 +1040,8 @@ export const SaleScreen: React.FC<SaleScreenProps> = ({
               ) : (
                 filteredPastSales.map((sale) => {
                   const retSummary = getInvoiceReturnSummary(sale, saleReturns);
-                  const netTotal = Math.max(0, sale.grandTotal - retSummary.totalReturnedAmount);
-                  const due = Math.max(0, netTotal - sale.paidAmount);
+                  const saleGrandTotal = getSaleGrandTotal(sale);
+                  const due = getSaleBalanceDue(sale, retSummary.totalReturnedAmount);
                   return (
                     <tr key={sale.id} className="border-b border-[#243B61]/60 hover:bg-[#0A1628]/60">
                       <td className="py-1.5 px-2 font-mono-num font-bold text-[#D4AF37] whitespace-nowrap">
@@ -1057,7 +1059,7 @@ export const SaleScreen: React.FC<SaleScreenProps> = ({
                       </td>
                       <td className="py-1.5 px-2 whitespace-nowrap">{sale.city || '—'}</td>
                       <td className="py-1.5 px-2 text-right font-mono-num font-semibold text-white whitespace-nowrap">
-                        {formatPKR(sale.grandTotal)}
+                        {formatPKR(saleGrandTotal)}
                       </td>
                       <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap">
                         {formatPKR(sale.paidAmount)}

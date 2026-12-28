@@ -28,6 +28,7 @@ import {
   formatCategoryWithSub,
   formatCostPerGram,
   formatOneTpWeight,
+  formatPKR,
   generateNextInvoiceNo,
   generateNextReturnNo,
   generateNextShipmentNumber,
@@ -35,15 +36,19 @@ import {
   getAvailableStockForItem,
   getCarryInvoiceForShipmentParty,
   getInvoiceReturnSummary,
+  getSaleBalanceDue,
+  getSaleGrandTotal,
   getSaleReturnBreakdown,
   getShipmentCode,
   getShipmentEffectiveRate,
   getShipmentStatus,
   getSubCategoriesForCategory,
+  isSaleFullyReturned,
   buildCarryInvoiceQrUrl,
   migrateLegacyCarryInvoices,
   migrateLegacyShipmentNumbers,
   migrateLegacyShipmentPartyDetails,
+  normalizeSaleInvoice,
   parseBoxAndWeightFromText,
   parseScannedInvoiceCode,
   resolveCarryInvoiceCustomer,
@@ -1130,3 +1135,94 @@ test('isAppUpdateRequired triggers only when remote version differs from current
   assert.equal(isAppUpdateRequired(null, '1.0.18'), false);
 });
 
+test('Balance Due always adds Courier Charges across NA-1215 (stale grandTotal) and every sale invoice', () => {
+  const base = createInitialDatabase();
+  const inv = base.sales[0];
+  // Simulate stale/corrupted saved record missing courier charges in grandTotal & wrong returned:true on partial return
+  const staleSale = {
+    ...inv,
+    subtotal: 106880,
+    courierCharges: 2890,
+    grandTotal: 106880, // intentionally missing 2890 courier!
+    paidAmount: 0,
+    returned: true, // intentionally wrong flag for partial return
+  };
+  const partialReturn = {
+    id: 'sr_na_1215_test',
+    returnNo: 'SR-1001',
+    originalInvoiceId: staleSale.id,
+    originalInvoiceNo: staleSale.invoiceNo,
+    date: '25.12.2026',
+    createdAt: '25.12.2026 12:00 PKT',
+    createdBy: 'Owner',
+    createdByEmail: 'ahmer.iqbal.khan@gmail.com',
+    customerName: staleSale.customerName,
+    city: staleSale.city,
+    items: [
+      {
+        itemId: staleSale.items[0].itemId,
+        sku: staleSale.items[0].sku,
+        detail: staleSale.items[0].detail,
+        qtySold: 6.68,
+        qtyReturned: 0.5137,
+        unit: 'KG' as const,
+        ratePkr: 16000,
+        amountPkr: 8219.2,
+      },
+    ],
+    subtotalReturnAmount: 8219.2,
+    courierCharges: 0,
+    totalReturnAmount: 8219.2,
+    reason: 'Return via TCS (513.7g)',
+    stockRestored: true,
+    ledgerCredited: true,
+  };
+
+  // Canonical helpers always compute Total + Courier - Return Credit - Paid
+  assert.equal(getSaleGrandTotal(staleSale), 109770);
+  assert.equal(getSaleBalanceDue(staleSale, 8219.2), 101550.8);
+  assert.equal(formatPKR(getSaleBalanceDue(staleSale, 8219.2)), 'Rs 101,551');
+  assert.equal(isSaleFullyReturned(staleSale, [partialReturn]), false);
+
+  // Normalization heals stale grandTotal & partial return flag without deleting data
+  const norm = normalizeSaleInvoice(staleSale, [partialReturn]);
+  assert.equal(norm.changed, true);
+  assert.equal(norm.sale.grandTotal, 109770);
+  assert.equal(norm.sale.returned, false);
+
+  // Dashboard, Customer Ledger, Daily Closing, and QR URL all match Rs 101,551 / Rs 109,770
+  const staleDb = {
+    ...base,
+    sales: [staleSale],
+    saleReturns: [partialReturn],
+  };
+  const metrics = computeDashboardMetrics(staleDb, '15.12.2026');
+  assert.equal(formatPKR(metrics.paymentDue), 'Rs 101,551');
+  assert.equal(metrics.pendingSaleCount, 1);
+
+  const cust = staleDb.parties.find((p) => p.type === 'customer')!;
+  const ledger = computePartyBalance(cust, staleDb.sales, staleDb.purchases, staleDb.saleReturns);
+  assert.equal(ledger.totalBilled, 109770);
+  assert.equal(ledger.totalReturned, 8219.2);
+  assert.equal(formatPKR(ledger.balance), 'Rs 101,551');
+
+  const closing = computeDailyClosing(staleDb, '15.12.2026');
+  assert.equal(closing.todaySale, 109770);
+
+  const qrUrl = buildInvoiceQrUrl('https://abms.local', staleSale);
+  assert.match(qrUrl, /amt=109770/);
+
+  // Works identically for any other sale invoice with courier + partial payment + return
+  const anotherSale = {
+    ...staleSale,
+    id: 'sale_other',
+    invoiceNo: 'NA-2001',
+    subtotal: 50000,
+    courierCharges: 1500,
+    grandTotal: 50000, // stale
+    paidAmount: 10000,
+    returned: false,
+  };
+  assert.equal(getSaleGrandTotal(anotherSale), 51500);
+  assert.equal(getSaleBalanceDue(anotherSale, 5000), 36500);
+});

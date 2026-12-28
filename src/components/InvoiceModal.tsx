@@ -14,6 +14,10 @@ import {
   canUserDispatch,
   formatPKR,
   getInvoiceReturnSummary,
+  getSaleBalanceDue,
+  getSaleCourierCharges,
+  getSaleGrandTotal,
+  getSaleSubtotal,
   resolveInvoiceAddresses,
 } from '../utils/calculations';
 import { fromInputDateValue, toInputDateValue } from '../utils/dateUtils';
@@ -101,8 +105,10 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     currentUser.role === 'Owner' || currentUser.permissions.canEdit || canDispatch;
 
   const returnSummary = getInvoiceReturnSummary(invoice, saleReturns);
-  const netGrandTotal = Math.max(0, invoice.grandTotal - returnSummary.totalReturnedAmount);
-  const balance = Math.max(0, netGrandTotal - invoice.paidAmount);
+  const saleSubtotal = getSaleSubtotal(invoice);
+  const saleCourier = getSaleCourierCharges(invoice);
+  const saleGrandTotal = getSaleGrandTotal(invoice);
+  const balance = getSaleBalanceDue(invoice, returnSummary.totalReturnedAmount);
   const addr = resolveInvoiceAddresses(invoice, parties);
 
   const handlePrint = () => {
@@ -186,13 +192,13 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
         (it, idx) =>
           `${idx + 1}. ${it.detail} | ${formatInvoiceWeight(it.qty, it.unit)} x Rs ${it.ratePkr.toLocaleString('en-PK')} = Rs ${it.amountPkr.toLocaleString('en-PK')}`,
       ),
-      `Courier: Rs ${invoice.courierCharges.toLocaleString('en-PK')}`,
-      `*Grand Total: Rs ${invoice.grandTotal.toLocaleString('en-PK')}*`,
+      `Courier: ${formatPKR(saleCourier)}`,
+      `*Grand Total: ${formatPKR(saleGrandTotal)}*`,
       ...(returnSummary.totalReturnedAmount > 0
-        ? [`Sale Return Credit: -Rs ${returnSummary.totalReturnedAmount.toLocaleString('en-PK')}`]
+        ? [`Sale Return Credit: -${formatPKR(returnSummary.totalReturnedAmount)}`]
         : []),
-      `Paid: Rs ${invoice.paidAmount.toLocaleString('en-PK')} (${invoice.paymentMethod})`,
-      `Balance Due: Rs ${balance.toLocaleString('en-PK')}`,
+      `Paid: ${formatPKR(invoice.paidAmount)} (${invoice.paymentMethod})`,
+      `Balance Due: ${formatPKR(balance)}`,
       `Verify Invoice: ${qrLink}`,
       ...(isOwnerWs
         ? [
@@ -594,33 +600,29 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
           <div className="mt-5 flex flex-col items-end gap-1.5 text-xs">
             <div className="flex w-full sm:w-72 justify-between px-2 py-1">
               <span>Total:</span>
-              <span className="font-semibold">
-                Rs {invoice.subtotal.toLocaleString('en-PK')}
-              </span>
+              <span className="font-semibold">{formatPKR(saleSubtotal)}</span>
             </div>
             <div className="flex w-full sm:w-72 justify-between px-2 py-1">
               <span>Courier Charges:</span>
-              <span className="font-semibold">
-                Rs {invoice.courierCharges.toLocaleString('en-PK')}
-              </span>
+              <span className="font-semibold">{formatPKR(saleCourier)}</span>
             </div>
             <div className="flex w-full sm:w-72 justify-between bg-black text-white px-3 py-2.5 text-sm font-bold rounded-sm">
               <span>Grand Total:</span>
-              <span>Rs {invoice.grandTotal.toLocaleString('en-PK')}</span>
+              <span>{formatPKR(saleGrandTotal)}</span>
             </div>
             {returnSummary.totalReturnedAmount > 0 && (
               <div className="flex w-full sm:w-72 justify-between px-2 pt-1 text-neutral-800 font-semibold">
                 <span>Sale Return Credit:</span>
-                <span>-Rs {returnSummary.totalReturnedAmount.toLocaleString('en-PK')}</span>
+                <span>-{formatPKR(returnSummary.totalReturnedAmount)}</span>
               </div>
             )}
             <div className="flex w-full sm:w-72 justify-between px-2 pt-1 text-neutral-700">
               <span>Paid ({invoice.paymentMethod}):</span>
-              <span>Rs {invoice.paidAmount.toLocaleString('en-PK')}</span>
+              <span>{formatPKR(invoice.paidAmount)}</span>
             </div>
             <div className="flex w-full sm:w-72 justify-between px-2 font-bold text-neutral-900">
               <span>Balance Due:</span>
-              <span>Rs {balance.toLocaleString('en-PK')}</span>
+              <span>{formatPKR(balance)}</span>
             </div>
           </div>
 
