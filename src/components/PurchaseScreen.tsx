@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, QrCode } from 'lucide-react';
+import { Plus, QrCode, RotateCcw } from 'lucide-react';
 import type {
   ABMSDatabase,
   CostAuditRecord,
@@ -39,6 +39,7 @@ interface PurchaseScreenProps {
   onAddMasterAttribute: (field: 'sizes' | 'colours' | 'shapes', value: string) => void;
   onAddCategory: (name: string) => void;
   onAddSubCategory: (category: string, name: string) => void;
+  onOpenGoodsReturn?: () => void;
 }
 
 export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
@@ -49,6 +50,7 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
   onAddMasterAttribute,
   onAddCategory,
   onAddSubCategory,
+  onOpenGoodsReturn,
 }) => {
   const { language } = useUI();
   const isUr = language === 'ur';
@@ -299,16 +301,28 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
               Automatically assigns next SKU ({generateNextSku(db.inventory)}) and adds stock to Inventory.
             </p>
           </div>
-          {lastCreatedItem && (
-            <button
-              type="button"
-              onClick={() => onOpenSticker(lastCreatedItem)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37] bg-[#D4AF37]/15 px-3.5 py-2 text-xs font-bold text-[#D4AF37] min-h-[40px]"
-            >
-              <QrCode className="w-4 h-4" />
-              Print QR Sticker ({lastCreatedItem.sku})
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenGoodsReturn && (
+              <button
+                type="button"
+                onClick={onOpenGoodsReturn}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#0A1628] px-3.5 py-2 text-xs font-bold text-[#D4AF37] hover:bg-[#D4AF37]/15 min-h-[40px]"
+              >
+                <RotateCcw className="w-4 h-4" />
+                {isUr ? 'گڈز ریٹرن (GR)' : 'Goods Return (GR)'}
+              </button>
+            )}
+            {lastCreatedItem && (
+              <button
+                type="button"
+                onClick={() => onOpenSticker(lastCreatedItem)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37] bg-[#D4AF37]/15 px-3.5 py-2 text-xs font-bold text-[#D4AF37] min-h-[40px]"
+              >
+                <QrCode className="w-4 h-4" />
+                Print QR Sticker ({lastCreatedItem.sku})
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -751,7 +765,11 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
                     <td className="py-1.5 px-2 whitespace-nowrap">{p.supplier}</td>
                     <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap">{p.qty} {p.unit}</td>
                     <td className="py-1.5 px-2 text-right font-mono-num text-white whitespace-nowrap">
-                      {p.costPerGramPkr ? formatPKR(p.totalCostPkr) : '—'}
+                      {p.currency === 'RMB'
+                        ? `${(p.amountRmb ?? Number((p.qty * p.centRmb).toFixed(2))).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} RMB`
+                        : p.costPerGramPkr
+                        ? formatPKR(p.totalCostPkr)
+                        : '—'}
                     </td>
                     <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap">{formatPKR(p.paidAmount)}</td>
                   </tr>

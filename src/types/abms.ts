@@ -193,6 +193,64 @@ export interface SaleReturnInvoice {
   ledgerCredited: boolean;
 }
 
+export interface GoodsReturnRecord {
+  id: string;
+  returnNo: string; // e.g. GR-1, GR-2
+  date: string; // DD.MM.YYYY
+  vendorId: string;
+  vendorName: string;
+  batch: string;
+  itemId: string;
+  sku: string;
+  itemName: string;
+  unit: string;
+  qty: number;
+  rateRmb: number; // Auto-locked from item's Batch purchase rate (6 decimals preserved)
+  amountRmb: number; // qty * rateRmb (exact RMB)
+  reason: string;
+  createdAt: string; // DD.MM.YYYY HH:MM PKT
+  createdAtMs: number;
+  createdBy: string;
+  createdByEmail: string;
+}
+
+export interface DamageEntryRecord {
+  id: string;
+  damageNo: string; // e.g. DMG-1, DMG-2
+  date: string; // DD.MM.YYYY
+  batch: string;
+  itemId: string;
+  sku: string;
+  itemName: string;
+  unit: string;
+  qty: number;
+  reason: string;
+  createdAt: string; // DD.MM.YYYY HH:MM PKT
+  createdAtMs: number;
+  createdBy: string;
+  createdByEmail: string;
+}
+
+export interface StockAdjustmentRecord {
+  id: string;
+  adjNo: string; // e.g. ADJ-1, ADJ-2
+  date: string; // DD.MM.YYYY
+  batch: string;
+  itemId: string;
+  sku: string;
+  itemName: string;
+  unit: string;
+  direction: 'increase' | 'decrease';
+  qty: number;
+  previousQty: number;
+  newQty: number;
+  reason: string;
+  createdAt: string; // DD.MM.YYYY HH:MM PKT
+  createdAtMs: number;
+  createdBy: string;
+  createdByEmail: string;
+}
+
 export interface PurchaseRecord {
   id: string;
   date: string; // DD.MM.YYYY
@@ -218,6 +276,9 @@ export interface PurchaseRecord {
   paymentMethod: PaymentMethod;
   paidAmount: number;
   remarks: string;
+  /** Purchase currency metadata (RMB purchases are NOT converted to PKR) */
+  currency?: 'PKR' | 'RMB';
+  amountRmb?: number;
   /** Gram-based Cost Audit fields ONLY (never auto-sets salePricePkr or invoice rate) */
   pieces?: number;
   totalWeightGrams?: number;
@@ -617,7 +678,11 @@ export interface ABMSDatabase {
   inventory: InventoryItem[];
   sales: SaleInvoice[];
   saleReturns: SaleReturnInvoice[];
+  cancelledSaleReturnIds?: string[];
   purchases: PurchaseRecord[];
+  goodsReturns?: GoodsReturnRecord[];
+  damageEntries?: DamageEntryRecord[];
+  stockAdjustments?: StockAdjustmentRecord[];
   shipments: ShipmentRecord[];
   parties: PartyRecord[];
   expenses: LedgerEntry[];

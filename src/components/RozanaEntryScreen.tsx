@@ -41,6 +41,7 @@ import {
   type UnifiedDailyEntry,
   type UnifiedDailyEntryType,
 } from '../utils/calculations';
+import { getActiveSaleReturns } from '../utils/stockMovements';
 import {
   formatDateDDMMYYYY,
   formatPKTDateTime,
@@ -307,7 +308,7 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
       selectedCustomer,
       db.sales,
       db.purchases,
-      db.saleReturns || [],
+      getActiveSaleReturns(db.saleReturns, db.cancelledSaleReturnIds),
       db.vendorPayments || [],
       db.customerReceivings || [],
       db.carryInvoices || [],
@@ -401,7 +402,7 @@ export const RozanaEntryScreen: React.FC<RozanaEntryScreenProps> = ({
       selectedVendor,
       db.sales,
       db.purchases,
-      db.saleReturns || [],
+      getActiveSaleReturns(db.saleReturns, db.cancelledSaleReturnIds),
       db.vendorPayments || [],
       db.customerReceivings || [],
       db.carryInvoices || [],

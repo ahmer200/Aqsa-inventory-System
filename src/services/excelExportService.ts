@@ -338,7 +338,7 @@ export async function buildFullSoftwareWorkbookBuffer(
 
   // 4) Purchase (with Pieces, Total Weight (Grams), LIVE 1TP auto formula = Total Weight / Total Pcs * 1000, and LIVE Audit Cost / Gram!)
   const purchHeaders = isUr
-    ? ['تاریخ', 'SKU', 'نام', 'قسم', 'ذیلی قسم', 'رنگ', 'سائز', 'شکل', '1TP', 'اکائی', 'بیچ نمبر', 'سینٹ (RMB)', 'کرایہ', 'ذریعہ ترسیل', 'تعداد', 'آڈٹ لاگت / گرام (روپے)', 'کل لاٹ لاگت (روپے)', 'قیمت فروخت روپے', 'سپلائر', 'طریقہ ادائیگی', 'ادا شدہ', 'تفصیل', 'کل پیسز', 'کل وزن (گرام)', 'آٹو 1TP (1000 پیس گرام)']
+    ? ['تاریخ', 'SKU', 'نام', 'قسم', 'ذیلی قسم', 'رنگ', 'سائز', 'شکل', '1TP', 'اکائی', 'بیچ نمبر', 'سینٹ (RMB)', 'کرایہ', 'ذریعہ ترسیل', 'تعداد', 'آڈٹ لاگت / گرام (روپے)', 'کل لاٹ لاگت (روپے)', 'قیمت فروخت روپے', 'سپلائر', 'طریقہ ادائیگی', 'ادا شدہ', 'تفصیل', 'کل پیسز', 'کل وزن (گرام)', 'آٹو 1TP (1000 پیس گرام)', 'رقم (RMB)']
     : [
         'Date',
         'SKU',
@@ -365,8 +365,9 @@ export async function buildFullSoftwareWorkbookBuffer(
         'Total Pcs',
         'Total Weight (g)',
         'Auto 1TP (1000 pcs g)',
+        'Amount (RMB)',
       ];
-  const purchTotals = [isUr ? 'کل ->' : 'TOTALS ->', '', '', '', '', '', '', '', '', '', '', '', '', '', 0, '', 0, '', '', '', 0, '', 0, 0, ''];
+  const purchTotals = [isUr ? 'کل ->' : 'TOTALS ->', '', '', '', '', '', '', '', '', '', '', '', '', '', 0, '', 0, '', '', '', 0, '', 0, 0, '', 0];
   const purchRows = db.purchases.map((p) => [
     p.date,
     p.sku,
@@ -393,37 +394,45 @@ export async function buildFullSoftwareWorkbookBuffer(
     p.pieces || 0,
     p.totalWeightGrams || 0,
     0,
+    p.currency === 'RMB' ? p.amountRmb ?? Number((p.qty * p.centRmb).toFixed(2)) : 0,
   ]);
   const wsPurch = makeSheetFromRows(
     isUr
-      ? 'ہدایت: آٹو 1TP فارمولا = کل وزن / کل پیسز × 1000۔ آڈٹ لاگت / گرام فارمولا = ((سینٹ × پیسز + کرایہ) × RMB_Rate / وزن گرام) × 1.01۔ فروخت قیمت خودکار تبدیل نہیں ہوتی۔'
-      : 'Hidayat: Auto 1TP formula (Col Y) = (Total Weight / Total Pcs) × 1000. Audit Cost/Gram (Col P) = ((Cent*Pcs + Freight)*RMB_Rate / Weight_g)*1.01. Sale Price manually lock rehti hai.',
+      ? 'ہدایت: آٹو 1TP فارمولا = کل وزن / کل پیسز × 1000۔ آڈٹ لاگت / گرام فارمولا = ((سینٹ × پیسز + کرایہ) × RMB_Rate / وزن گرام) × 1.01۔ فروخت قیمت خودکار تبدیل نہیں ہوتی۔ RMB خریداری PKR میں تبدیل نہیں ہوتی۔'
+      : 'Hidayat: Auto 1TP formula (Col Y) = (Total Weight / Total Pcs) × 1000. Audit Cost/Gram (Col P) = ((Cent*Pcs + Freight)*RMB_Rate / Weight_g)*1.01. Amount (RMB) (Col Z) = Qty × Rate RMB (PKR me convert nahi hota).',
     purchHeaders,
     [purchTotals, ...purchRows],
-    [13, 12, 26, 14, 15, 13, 14, 12, 10, 10, 12, 12, 11, 13, 10, 21, 17, 14, 22, 15, 14, 24, 12, 14, 20],
+    [13, 12, 26, 14, 15, 13, 14, 12, 10, 10, 12, 12, 11, 13, 10, 21, 17, 14, 22, 15, 14, 24, 12, 14, 20, 16],
   );
   setFormulaCell(wsPurch, 'O3', 'SUM(O4:O503)', 'n', undefined, '#,##0.##');
   setFormulaCell(wsPurch, 'Q3', 'SUM(Q4:Q503)', 'n', undefined, '#,##0');
   setFormulaCell(wsPurch, 'U3', 'SUM(U4:U503)', 'n', undefined, '#,##0');
   setFormulaCell(wsPurch, 'W3', 'SUM(W4:W503)', 'n', undefined, '#,##0');
   setFormulaCell(wsPurch, 'X3', 'SUM(X4:X503)', 'n', undefined, '#,##0.##');
+  setFormulaCell(wsPurch, 'Z3', 'SUM(Z4:Z503)', 'n', undefined, '#,##0.##');
   for (let r = FORMULA_ROW_START; r <= FORMULA_ROW_END; r++) {
+    const purEntry = db.purchases[r - 4];
+    const isRmbOnly = purEntry?.currency === 'RMB';
     // Live Audit Cost / Gram (PKR) using exact locked formula with 1.01 multiplier & named RMB_Rate
     setFormulaCell(
       wsPurch,
       `P${r}`,
-      `IF(OR(X${r}="",X${r}=0,RMB_Rate=0),0,((L${r}*W${r}+M${r})*RMB_Rate/X${r})*1.01)`,
+      isRmbOnly
+        ? '0'
+        : `IF(OR(X${r}="",X${r}=0,RMB_Rate=0),0,((L${r}*W${r}+M${r})*RMB_Rate/X${r})*1.01)`,
       'n',
-      db.purchases[r - 4]?.costPerGramPkr || 0,
+      isRmbOnly ? 0 : purEntry?.costPerGramPkr || 0,
       '#,##0.####',
     );
-    // Live Total Lot Cost (PKR)
+    // Live Total Lot Cost (PKR) — stays 0 for RMB-only purchases so PKR vendor ledgers stay clean
     setFormulaCell(
       wsPurch,
       `Q${r}`,
-      `IF(A${r}="",0,IF(AND(W${r}>0,X${r}>0),(L${r}*W${r}+M${r})*RMB_Rate*1.01,IF(O${r}>0,(L${r}*O${r}+M${r})*RMB_Rate*1.01,0)))`,
+      isRmbOnly
+        ? '0'
+        : `IF(A${r}="",0,IF(AND(W${r}>0,X${r}>0),(L${r}*W${r}+M${r})*RMB_Rate*1.01,IF(O${r}>0,(L${r}*O${r}+M${r})*RMB_Rate*1.01,0)))`,
       'n',
-      db.purchases[r - 4]?.totalCostPkr || 0,
+      isRmbOnly ? 0 : purEntry?.totalCostPkr || 0,
       '#,##0',
     );
     // Live Auto 1TP (Weight of 1,000 pcs in grams) = (Total Weight / Total Pcs) * 1000
@@ -435,8 +444,17 @@ export async function buildFullSoftwareWorkbookBuffer(
       undefined,
       '#,##0.##',
     );
+    // Live Amount (RMB) = Qty * Rate RMB (never converted to PKR)
+    setFormulaCell(
+      wsPurch,
+      `Z${r}`,
+      `IF(OR(O${r}="",O${r}=0,L${r}="",L${r}=0),0,O${r}*L${r})`,
+      'n',
+      isRmbOnly ? purEntry?.amountRmb ?? Number(((purEntry?.qty || 0) * (purEntry?.centRmb || 0)).toFixed(2)) : 0,
+      '#,##0.##',
+    );
   }
-  wsPurch['!ref'] = `A1:Y${FORMULA_ROW_END}`;
+  wsPurch['!ref'] = `A1:Z${FORMULA_ROW_END}`;
   XLSX.utils.book_append_sheet(wb, wsPurch, 'Purchase');
 
   // 5) Inventory (with live RMB Total, Audit Cost/Gram, Sale Stock Value, and Auto 1TP Weight)

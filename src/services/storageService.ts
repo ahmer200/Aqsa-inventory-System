@@ -18,8 +18,15 @@ import type {
   ConsignmentService,
   CostAuditRecord,
   CustomerReceivingEntry,
+  DamageEntryRecord,
+  GoodsReturnRecord,
+  InventoryItem,
   LedgerEntry,
+  PartyRecord,
   PaymentAccount,
+  PurchaseRecord,
+  SaleInvoice,
+  StockAdjustmentRecord,
   VendorPaymentEntry,
 } from '../types/abms';
 import {
@@ -27,8 +34,12 @@ import {
   migrateLegacyShipmentNumbers,
   migrateLegacyShipmentPartyDetails,
   normalizeSaleInvoice,
+  repairMisplacedCourierInPaid,
 } from '../utils/calculations';
 import { formatDateDDMMYYYY } from '../utils/dateUtils';
+import { upsertNaGemsParties } from '../utils/naGemsParties';
+import { upsertNaGemsPurchaseBatchAam } from '../utils/naGemsPurchaseBatchAam';
+import { upsertNaGemsPurchaseBatchIm } from '../utils/naGemsPurchaseBatchIm';
 import {
   buildOneTimeResetNa1215,
   markOneTimeNa1215ResetDone,
@@ -151,7 +162,28 @@ function hydrateDatabaseShape(
     : createEmptyWorkspaceDatabase(fallbackEmail, fallbackName);
 
   if (!rawParsed) {
-    return { db: base, didMigrate: false };
+    if (!isOwnerWorkspace) {
+      return { db: base, didMigrate: false };
+    }
+    const partyInit = upsertNaGemsParties(base.parties, true);
+    const batchAamInit = upsertNaGemsPurchaseBatchAam(base.inventory, base.purchases, true);
+    const batchImInit = upsertNaGemsPurchaseBatchIm(
+      batchAamInit.inventory,
+      batchAamInit.purchases,
+      true,
+    );
+    const anyInitChanged = partyInit.changed || batchAamInit.changed || batchImInit.changed;
+    return {
+      db: anyInitChanged
+        ? {
+            ...base,
+            parties: partyInit.parties,
+            inventory: batchImInit.inventory,
+            purchases: batchImInit.purchases,
+          }
+        : base,
+      didMigrate: anyInitChanged,
+    };
   }
 
   const rawSettings = rawParsed.settings;
@@ -225,6 +257,12 @@ function hydrateDatabaseShape(
       : { amount: 0, date: formatDateDDMMYYYY() },
     paymentAccounts: Array.isArray(rawParsed.paymentAccounts) ? rawParsed.paymentAccounts : [],
     costAuditHistory: Array.isArray(rawParsed.costAuditHistory) ? rawParsed.costAuditHistory : [],
+    goodsReturns: Array.isArray(rawParsed.goodsReturns) ? rawParsed.goodsReturns : [],
+    damageEntries: Array.isArray(rawParsed.damageEntries) ? rawParsed.damageEntries : [],
+    stockAdjustments: Array.isArray(rawParsed.stockAdjustments) ? rawParsed.stockAdjustments : [],
+    cancelledSaleReturnIds: Array.isArray(rawParsed.cancelledSaleReturnIds)
+      ? rawParsed.cancelledSaleReturnIds
+      : [],
     consignmentServices: getConsignmentServices(rawParsed.consignmentServices),
     users: (rawParsed.users && rawParsed.users.length > 0 ? rawParsed.users : base.users).map((u) => ({
       ...u,
@@ -250,7 +288,31 @@ function hydrateDatabaseShape(
     },
   };
 
-  return { db: result, didMigrate };
+  const repaired = repairMisplacedCourierInPaid(result, isOwnerWorkspace);
+  const partyUpsert = upsertNaGemsParties(repaired.db.parties, isOwnerWorkspace);
+  const batchAamUpsert = upsertNaGemsPurchaseBatchAam(
+    repaired.db.inventory,
+    repaired.db.purchases,
+    isOwnerWorkspace,
+  );
+  const batchImUpsert = upsertNaGemsPurchaseBatchIm(
+    batchAamUpsert.inventory,
+    batchAamUpsert.purchases,
+    isOwnerWorkspace,
+  );
+  const anyBatchOrPartyChanged =
+    partyUpsert.changed || batchAamUpsert.changed || batchImUpsert.changed;
+  return {
+    db: anyBatchOrPartyChanged
+      ? {
+          ...repaired.db,
+          parties: partyUpsert.parties,
+          inventory: batchImUpsert.inventory,
+          purchases: batchImUpsert.purchases,
+        }
+      : repaired.db,
+    didMigrate: didMigrate || repaired.changed || anyBatchOrPartyChanged,
+  };
 }
 
 export function loadDatabaseForAccount(
@@ -592,6 +654,29 @@ export async function syncDatabaseFromFirestore(): Promise<ABMSDatabase | null> 
           ? (ledgerEntries.filter((e) => e.kind === 'inventory_cost_audit') as unknown as CostAuditRecord[])
               .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
           : local.costAuditHistory || [],
+      goodsReturns:
+        ledgerEntries.filter((e) => e.kind === 'goods_return').length > 0
+          ? (ledgerEntries.filter((e) => e.kind === 'goods_return') as unknown as GoodsReturnRecord[])
+              .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+          : local.goodsReturns || [],
+      damageEntries:
+        ledgerEntries.filter((e) => e.kind === 'damage_entry').length > 0
+          ? (ledgerEntries.filter((e) => e.kind === 'damage_entry') as unknown as DamageEntryRecord[])
+              .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+          : local.damageEntries || [],
+      stockAdjustments:
+        ledgerEntries.filter((e) => e.kind === 'stock_adjustment').length > 0
+          ? (ledgerEntries.filter((e) => e.kind === 'stock_adjustment') as unknown as StockAdjustmentRecord[])
+              .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+          : local.stockAdjustments || [],
+      cancelledSaleReturnIds: Array.from(
+        new Set([
+          ...(local.cancelledSaleReturnIds || []),
+          ...ledgerEntries
+            .filter((e) => e.kind === 'cancelled_sale_return' && typeof e.saleReturnId === 'string')
+            .map((e) => e.saleReturnId as string),
+        ]),
+      ),
       consignmentServices: getConsignmentServices([
         ...(local.consignmentServices || []),
         ...(ledgerEntries.filter((e) => e.kind === 'consignment_service') as unknown as ConsignmentService[]),
@@ -609,6 +694,161 @@ export async function syncDatabaseFromFirestore(): Promise<ABMSDatabase | null> 
     console.warn('Firestore sync skipped or waiting for permissions:', error);
     void uid;
     return null;
+  }
+}
+
+const ALLOWED_SALE_FIRESTORE_KEYS = new Set([
+  'id',
+  'invoiceNo',
+  'date',
+  'customerName',
+  'customerPhone',
+  'billingAddress',
+  'city',
+  'shippingAddress',
+  'consignmentNo',
+  'expectedDelivery',
+  'items',
+  'subtotal',
+  'courierCharges',
+  'grandTotal',
+  'paidAmount',
+  'paymentMethod',
+  'dispatched',
+  'stockDeducted',
+  'dispatchedBy',
+  'dispatchedByEmail',
+  'dispatchedAt',
+  'returned',
+  'createdBy',
+  'ownerUid',
+  'updatedAt',
+]);
+
+export async function syncSaleInvoiceToFirestore(sale: SaleInvoice): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
+  const wsId = getActiveWorkspaceId();
+  const userEmail = auth.currentUser.email?.toLowerCase();
+  if (!isOwnerEmail(userEmail) && wsId !== getWorkspaceIdForUser(auth.currentUser.uid, userEmail)) {
+    return;
+  }
+  const cleanPayload: Record<string, unknown> = { ownerUid: auth.currentUser.uid };
+  for (const [key, value] of Object.entries(sale)) {
+    if (ALLOWED_SALE_FIRESTORE_KEYS.has(key) && value !== undefined) {
+      cleanPayload[key] = value;
+    }
+  }
+  const colPath = `workspaces/${wsId}/sales/${sale.id}`;
+  try {
+    await setDoc(doc(db, 'workspaces', wsId, 'sales', sale.id), cleanPayload, { merge: true });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
+export async function syncPartyToFirestore(party: PartyRecord): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
+  const wsId = getActiveWorkspaceId();
+  const userEmail = auth.currentUser.email?.toLowerCase();
+  if (!isOwnerEmail(userEmail) && wsId !== getWorkspaceIdForUser(auth.currentUser.uid, userEmail)) {
+    return;
+  }
+  const cleanPayload: Record<string, unknown> = {
+    ownerUid: auth.currentUser.uid,
+    updatedAt: new Date().toISOString(),
+  };
+  for (const [key, value] of Object.entries(party)) {
+    if (value !== undefined) {
+      cleanPayload[key] = value;
+    }
+  }
+  const colPath = `workspaces/${wsId}/parties/${party.id}`;
+  try {
+    await setDoc(doc(db, 'workspaces', wsId, 'parties', party.id), cleanPayload, { merge: true });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
+const ALLOWED_INVENTORY_FIRESTORE_KEYS = new Set([
+  'id',
+  'sku',
+  'name',
+  'category',
+  'subCategory',
+  'colour',
+  'size',
+  'shape',
+  'oneTp',
+  'unit',
+  'batch',
+  'centRmb',
+  'freight',
+  'freightMode',
+  'inHand',
+  'salePricePkr',
+  'supplier',
+  'remarks',
+  'ownerUid',
+  'updatedAt',
+]);
+
+export async function syncInventoryItemToFirestore(item: InventoryItem): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
+  const wsId = getActiveWorkspaceId();
+  const userEmail = auth.currentUser.email?.toLowerCase();
+  if (!isOwnerEmail(userEmail) && wsId !== getWorkspaceIdForUser(auth.currentUser.uid, userEmail)) {
+    return;
+  }
+  const cleanPayload: Record<string, unknown> = {
+    ownerUid: auth.currentUser.uid,
+    updatedAt: item.updatedAt || new Date().toISOString(),
+  };
+  for (const [key, value] of Object.entries(item)) {
+    if (ALLOWED_INVENTORY_FIRESTORE_KEYS.has(key) && value !== undefined) {
+      cleanPayload[key] = value;
+    }
+  }
+  const colPath = `workspaces/${wsId}/inventory/${item.id}`;
+  try {
+    await setDoc(doc(db, 'workspaces', wsId, 'inventory', item.id), cleanPayload, { merge: true });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
+export async function syncPurchaseToFirestore(purchase: PurchaseRecord): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
+  const wsId = getActiveWorkspaceId();
+  const userEmail = auth.currentUser.email?.toLowerCase();
+  if (!isOwnerEmail(userEmail) && wsId !== getWorkspaceIdForUser(auth.currentUser.uid, userEmail)) {
+    return;
+  }
+  const cleanPayload: Record<string, unknown> = {
+    ownerUid: auth.currentUser.uid,
+    updatedAt: new Date().toISOString(),
+  };
+  for (const [key, value] of Object.entries(purchase)) {
+    if (value !== undefined) {
+      cleanPayload[key] = value;
+    }
+  }
+  const colPath = `workspaces/${wsId}/purchases/${purchase.id}`;
+  try {
+    await setDoc(doc(db, 'workspaces', wsId, 'purchases', purchase.id), cleanPayload, { merge: true });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
+export async function syncItemsInChunks<T>(
+  items: readonly T[],
+  fn: (item: T) => Promise<void>,
+  chunkSize = 20,
+): Promise<void> {
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const chunk = items.slice(i, i + chunkSize);
+    await Promise.all(chunk.map((item) => fn(item).catch(() => {})));
   }
 }
 
@@ -806,6 +1046,85 @@ export async function syncCostAuditToFirestore(record: CostAuditRecord): Promise
       {
         ...record,
         kind: 'inventory_cost_audit',
+        ownerUid: auth.currentUser.uid,
+      },
+      { merge: true },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
+export async function syncGoodsReturnToFirestore(record: GoodsReturnRecord): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
+  const wsId = getActiveWorkspaceId();
+  const colPath = `workspaces/${wsId}/ledgerEntries/${record.id}`;
+  try {
+    await setDoc(
+      doc(db, 'workspaces', wsId, 'ledgerEntries', record.id),
+      {
+        ...record,
+        kind: 'goods_return',
+        ownerUid: auth.currentUser.uid,
+      },
+      { merge: true },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
+export async function syncDamageEntryToFirestore(record: DamageEntryRecord): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
+  const wsId = getActiveWorkspaceId();
+  const colPath = `workspaces/${wsId}/ledgerEntries/${record.id}`;
+  try {
+    await setDoc(
+      doc(db, 'workspaces', wsId, 'ledgerEntries', record.id),
+      {
+        ...record,
+        kind: 'damage_entry',
+        ownerUid: auth.currentUser.uid,
+      },
+      { merge: true },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
+export async function syncStockAdjustmentToFirestore(record: StockAdjustmentRecord): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
+  const wsId = getActiveWorkspaceId();
+  const colPath = `workspaces/${wsId}/ledgerEntries/${record.id}`;
+  try {
+    await setDoc(
+      doc(db, 'workspaces', wsId, 'ledgerEntries', record.id),
+      {
+        ...record,
+        kind: 'stock_adjustment',
+        ownerUid: auth.currentUser.uid,
+      },
+      { merge: true },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
+export async function syncCancelledSaleReturnToFirestore(saleReturnId: string): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
+  const wsId = getActiveWorkspaceId();
+  const docId = `cancel_sr_${saleReturnId}`;
+  const colPath = `workspaces/${wsId}/ledgerEntries/${docId}`;
+  try {
+    await setDoc(
+      doc(db, 'workspaces', wsId, 'ledgerEntries', docId),
+      {
+        id: docId,
+        kind: 'cancelled_sale_return',
+        saleReturnId,
+        cancelledAt: new Date().toISOString(),
         ownerUid: auth.currentUser.uid,
       },
       { merge: true },

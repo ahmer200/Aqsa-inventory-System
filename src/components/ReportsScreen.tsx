@@ -42,6 +42,7 @@ import {
   translatePaymentMethod,
   useUI,
 } from '../utils/i18n';
+import { getActiveSaleReturns } from '../utils/stockMovements';
 import {
   sortItemList,
   sortPartiesAZ,
@@ -400,7 +401,11 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
           formatCategoryWithSub(p.category, p.subCategory),
           p.supplier,
           p.qty,
-          p.costPerGramPkr ? formatPKR(p.totalCostPkr) : '—',
+          p.currency === 'RMB'
+            ? `${(p.amountRmb ?? Number((p.qty * p.centRmb).toFixed(2))).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} RMB`
+            : p.costPerGramPkr
+            ? formatPKR(p.totalCostPkr)
+            : '—',
           p.paidAmount,
           p.freightMode,
         ]);
@@ -423,8 +428,9 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
           ? ['حوالہ / بل نمبر', t.date, t.customer, 'آمدن', 'اندازاً لاگت', 'منافع']
           : ['Invoice / Ref', 'Date', 'Customer', 'Revenue', 'Est. Cost', 'Profit'];
         let grossProfit = 0;
+        const activeReturns = getActiveSaleReturns(db.saleReturns, db.cancelledSaleReturnIds);
         const invRows: (string | number)[][] = sales
-          .filter((s) => !isSaleFullyReturned(s, db.saleReturns || []))
+          .filter((s) => !isSaleFullyReturned(s, activeReturns))
           .map((s) => {
             const cost = s.items.reduce((sum, it) => sum + it.qty * it.costPkrAtSale, 0);
             const prof = Math.round(s.subtotal - cost);
@@ -464,7 +470,7 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
         rows = shipments.map((sh) => [sh.shipmentNumber || sh.id, sh.date, sh.mode, sh.box, sh.weight, sh.detail, sh.supplier, sh.amount, sh.paid, getShipmentStatus(sh.amount, sh.paid)]);
         break;
       case 6: { // Payment Due
-        const returns = db.saleReturns || [];
+        const returns = getActiveSaleReturns(db.saleReturns, db.cancelledSaleReturnIds);
         headers = ['Invoice No', 'Date', 'Customer', 'City', 'Grand Total', 'Returns', 'Paid', 'Due'];
         rows = sales
           .filter((s) => {
@@ -487,7 +493,7 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
             v,
             db.sales,
             db.purchases,
-            db.saleReturns || [],
+            getActiveSaleReturns(db.saleReturns, db.cancelledSaleReturnIds),
             db.vendorPayments || [],
             db.customerReceivings || [],
             db.carryInvoices || [],
@@ -502,7 +508,7 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
             c,
             db.sales,
             db.purchases,
-            db.saleReturns || [],
+            getActiveSaleReturns(db.saleReturns, db.cancelledSaleReturnIds),
             db.vendorPayments || [],
             db.customerReceivings || [],
             db.carryInvoices || [],
@@ -544,7 +550,8 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
       case 13: // Bank & Digital
         headers = ['Payment Method', 'Invoices Count', 'Total Collected (PKR)'];
         rows = (['Cash', 'Bank', 'JazzCash', 'EasyPaisa'] as PaymentMethod[]).map((m) => {
-          const matched = sales.filter((s) => !isSaleFullyReturned(s, db.saleReturns || []) && s.paymentMethod === m);
+          const activeReturns = getActiveSaleReturns(db.saleReturns, db.cancelledSaleReturnIds);
+          const matched = sales.filter((s) => !isSaleFullyReturned(s, activeReturns) && s.paymentMethod === m);
           return [m, matched.length, matched.reduce((sum, s) => sum + s.paidAmount, 0)];
         });
         break;

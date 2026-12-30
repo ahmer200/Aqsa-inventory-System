@@ -38,6 +38,7 @@ import {
 } from '../utils/calculations';
 import { formatDateDDMMYYYY, fromInputDateValue } from '../utils/dateUtils';
 import { useUI } from '../utils/i18n';
+import { getActiveSaleReturns } from '../utils/stockMovements';
 import {
   ITEM_SORT_OPTIONS,
   groupItemsByCategory,
@@ -108,7 +109,7 @@ export const SaleScreen: React.FC<SaleScreenProps> = ({
   const canDispatch = canUserDispatch(currentUser);
   const canViewReturn = canUserViewSaleReturn(currentUser);
   const reservedByItem = useMemo(() => computeReservedStockByItem(db.sales), [db.sales]);
-  const saleReturns = db.saleReturns || [];
+  const saleReturns = getActiveSaleReturns(db.saleReturns, db.cancelledSaleReturnIds);
 
   const orderSuggestionByItemId = useMemo(() => {
     const map = new Map<string, OrderSuggestionRow>();
@@ -849,6 +850,11 @@ export const SaleScreen: React.FC<SaleScreenProps> = ({
                 onChange={(e) => setCourierCharges(e.target.value)}
                 className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[40px]"
               />
+              <p className="mt-1 text-[10px] text-slate-400">
+                {isUr
+                  ? 'صرف کل رقم (Grand Total) میں جمع ہوگا — ادائیگی (Paid) میں نہیں۔'
+                  : 'Added to Grand Total only — never counted as Paid.'}
+              </p>
             </div>
             <div className="sm:col-span-2 space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -924,6 +930,18 @@ export const SaleScreen: React.FC<SaleScreenProps> = ({
                 onChange={(e) => setPaidAmount(e.target.value)}
                 className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[40px]"
               />
+              <p className="mt-1 text-[10px] text-slate-400">
+                {isUr
+                  ? 'صرف کسٹمر سے موصول شدہ رقم درج کریں (کورئیر چارجز نہیں)۔'
+                  : 'Enter only payment received from customer (keep 0 if unpaid).'}
+              </p>
+              {courierNum > 0 && Math.round(Number(paidAmount) || 0) === Math.round(courierNum) && (
+                <p className="mt-1 text-[10px] font-semibold text-amber-300">
+                  {isUr
+                    ? 'احتیاط: Paid رقم Courier Charges کے برابر ہے۔ اگر ادائیگی نہیں ملی تو Paid 0 رکھیں۔'
+                    : 'Note: Paid equals Courier Charges. Courier Charges are NOT Paid — keep Paid at 0 if customer has not paid.'}
+                </p>
+              )}
             </div>
           </div>
 
@@ -955,9 +973,29 @@ export const SaleScreen: React.FC<SaleScreenProps> = ({
             </label>
           )}
 
-          <div className="rounded-lg bg-[#0A1628] border border-[#243B61] p-3 flex items-center justify-between text-sm font-bold font-mono-num">
-            <span className="text-slate-300">Grand Total:</span>
-            <span className="text-[#D4AF37]">{formatPKR(grandTotal)}</span>
+          <div className="rounded-lg bg-[#0A1628] border border-[#243B61] p-3 space-y-1.5 text-xs font-mono-num">
+            <div className="flex items-center justify-between text-slate-300">
+              <span>{isUr ? 'آئٹمز ٹوٹل:' : 'Total (Items):'}</span>
+              <span>{formatPKR(subtotal)}</span>
+            </div>
+            <div className="flex items-center justify-between text-slate-300">
+              <span>{isUr ? 'کورئیر چارجز (+):' : 'Courier Charges (+):'}</span>
+              <span>{formatPKR(courierNum)}</span>
+            </div>
+            <div className="flex items-center justify-between text-sm font-bold border-t border-[#243B61] pt-1.5">
+              <span className="text-slate-200">Grand Total:</span>
+              <span className="text-[#D4AF37]">{formatPKR(grandTotal)}</span>
+            </div>
+            <div className="flex items-center justify-between text-emerald-300">
+              <span>{isUr ? 'ادا شدہ (Paid):' : 'Paid:'}</span>
+              <span>{formatPKR(Math.max(0, Number(paidAmount) || 0))}</span>
+            </div>
+            <div className="flex items-center justify-between font-bold text-red-300">
+              <span>{isUr ? 'باقی رقم (Balance Due):' : 'Balance Due:'}</span>
+              <span>
+                {formatPKR(Math.max(0, grandTotal - Math.max(0, Number(paidAmount) || 0)))}
+              </span>
+            </div>
           </div>
 
           {errorMsg && (

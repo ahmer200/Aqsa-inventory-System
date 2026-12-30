@@ -4,6 +4,13 @@ import type { ABMSDatabase, PartyRecord, UserAccount } from '../types/abms';
 import { computePartyBalance, formatPKR, getSaleGrandTotal } from '../utils/calculations';
 import { translatePaymentMethod, useUI } from '../utils/i18n';
 import { sortPartiesAZ } from '../utils/itemSort';
+import {
+  computeVendorGoodsReturnRmb,
+  computeVendorPurchaseRmb,
+  formatRmbAmountPrecise,
+  formatRmbRateExact,
+  getActiveSaleReturns,
+} from '../utils/stockMovements';
 
 interface PartyLedgerScreenProps {
   mode: 'vendor' | 'customer';
@@ -37,6 +44,10 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
 
   const canEdit = currentUser.role === 'Owner' || currentUser.permissions.canEdit;
   const canDelete = currentUser.role === 'Owner' || currentUser.permissions.canDelete;
+  const activeSaleReturns = useMemo(
+    () => getActiveSaleReturns(db.saleReturns, db.cancelledSaleReturnIds),
+    [db.saleReturns, db.cancelledSaleReturnIds],
+  );
   const isCustomer = mode === 'customer';
   const title = isCustomer ? t.customersTitle : t.vendorsTitle;
 
@@ -110,7 +121,7 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
       party,
       db.sales,
       db.purchases,
-      db.saleReturns || [],
+      activeSaleReturns,
       db.vendorPayments || [],
       db.customerReceivings || [],
       db.carryInvoices || [],
@@ -308,7 +319,7 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
                   p,
                   db.sales,
                   db.purchases,
-                  db.saleReturns || [],
+                  activeSaleReturns,
                   db.vendorPayments || [],
                   db.customerReceivings || [],
                   db.carryInvoices || [],
@@ -465,7 +476,7 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
                             s.customerName.trim().toLowerCase() ===
                             ledgerParty.name.trim().toLowerCase();
                           if (!matchesParty) return false;
-                          const hasReturn = (db.saleReturns || []).some(
+                          const hasReturn = activeSaleReturns.some(
                             (sr) =>
                               sr.originalInvoiceId === s.id ||
                               sr.originalInvoiceNo.toLowerCase() === s.invoiceNo.toLowerCase(),
@@ -480,7 +491,7 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
                             <td className="py-2 px-2 text-right">{formatPKR(s.paidAmount)}</td>
                           </tr>
                         ))}
-                      {(db.saleReturns || [])
+                      {activeSaleReturns
                         .filter(
                           (sr) =>
                             sr.customerName.trim().toLowerCase() ===
@@ -575,23 +586,61 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
                             </td>
                           </tr>
                         ))}
+                      {(db.goodsReturns || [])
+                        .filter(
+                          (gr) =>
+                            gr.vendorId === ledgerParty.id ||
+                            gr.vendorName.trim().toLowerCase() ===
+                              ledgerParty.name.trim().toLowerCase(),
+                        )
+                        .map((gr) => (
+                          <tr key={gr.id} className="border-b border-neutral-300 bg-rose-50/70">
+                            <td className="py-2 px-2">{gr.date}</td>
+                            <td className="py-2 px-2">
+                              Goods Return {gr.returnNo} · {gr.sku} {gr.itemName} (Batch: {gr.batch}, {gr.qty} {gr.unit} × {formatRmbRateExact(gr.rateRmb)} RMB){gr.reason ? ` — ${gr.reason}` : ''}
+                            </td>
+                            <td className="py-2 px-2 text-right">—</td>
+                            <td className="py-2 px-2 text-right font-semibold text-rose-700">
+                              - {formatRmbAmountPrecise(gr.amountRmb)}
+                            </td>
+                          </tr>
+                        ))}
                     </>
                   )}
                 </tbody>
               </table>
-              <div className="mt-4 text-right text-sm font-bold">
-                {t.closingBalance}:{' '}
-                {formatPKR(
-                  computePartyBalance(
-                    ledgerParty,
-                    db.sales,
-                    db.purchases,
-                    db.saleReturns || [],
-                    db.vendorPayments || [],
-                    db.customerReceivings || [],
-                    db.carryInvoices || [],
-                  ).balance,
-                )}
+              <div className="mt-4 text-right text-sm font-bold space-y-1">
+                <div>
+                  {t.closingBalance}:{' '}
+                  {formatPKR(
+                    computePartyBalance(
+                      ledgerParty,
+                      db.sales,
+                      db.purchases,
+                      activeSaleReturns,
+                      db.vendorPayments || [],
+                      db.customerReceivings || [],
+                      db.carryInvoices || [],
+                    ).balance,
+                  )}
+                </div>
+                {mode === 'vendor' &&
+                  (() => {
+                    const purRmb = computeVendorPurchaseRmb(ledgerParty.name, db.purchases);
+                    const retRmb = computeVendorGoodsReturnRmb(
+                      ledgerParty.name,
+                      ledgerParty.id,
+                      db.goodsReturns,
+                    );
+                    if (purRmb === 0 && retRmb === 0) return null;
+                    return (
+                      <div className="text-xs font-semibold text-neutral-700">
+                        RMB Summary: Purchases {formatRmbAmountPrecise(purRmb)} · Goods Return -{' '}
+                        {formatRmbAmountPrecise(retRmb)} · Net RMB{' '}
+                        {formatRmbAmountPrecise(purRmb - retRmb)}
+                      </div>
+                    );
+                  })()}
               </div>
             </div>
           </div>

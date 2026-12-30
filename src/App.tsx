@@ -14,7 +14,7 @@ import { CarryInvoiceScreen } from './components/CarryInvoiceScreen';
 import { ChatScreen } from './components/ChatScreen';
 import { DailyClosingScreen } from './components/DailyClosingScreen';
 import { DashboardScreen } from './components/DashboardScreen';
-import { InventoryScreen } from './components/InventoryScreen';
+import { InventoryScreen, type InventoryScreenTab } from './components/InventoryScreen';
 import { InvoiceModal } from './components/InvoiceModal';
 import { InvoicePanelScreen } from './components/InvoicePanelScreen';
 import { LedgerAssistantScreen } from './components/LedgerAssistantScreen';
@@ -56,10 +56,19 @@ import {
   syncCashOpeningToFirestore,
   syncConsignmentServiceToFirestore,
   syncCostAuditToFirestore,
+  syncCancelledSaleReturnToFirestore,
+  syncDamageEntryToFirestore,
   syncDatabaseFromFirestore,
+  syncGoodsReturnToFirestore,
+  syncInventoryItemToFirestore,
   syncItemAttributeToFirestore,
+  syncItemsInChunks,
+  syncPartyToFirestore,
   syncPaymentAccountToFirestore,
+  syncPurchaseToFirestore,
   syncRozanaEntryToFirestore,
+  syncSaleInvoiceToFirestore,
+  syncStockAdjustmentToFirestore,
 } from './services/storageService';
 import type {
   ABMSDatabase,
@@ -106,16 +115,45 @@ import {
   deductInventoryForCarryInvoice,
   generateNextInvoiceNo,
   getSaleGrandTotal,
+  repairMisplacedCourierInPaid,
   restoreInventoryForCarryInvoice,
 } from './utils/calculations';
 import { formatDateDDMMYYYY, formatPKTDateTime } from './utils/dateUtils';
 import { getTranslations, UIPreferencesProvider } from './utils/i18n';
+import {
+  NA_GEMS_31_PARTIES,
+  NA_GEMS_PARTIES_SYNC_KEY,
+  upsertNaGemsParties,
+} from './utils/naGemsParties';
+import {
+  formatRmbAmount,
+  getBatchAamInventoryId,
+  getBatchAamPurchaseId,
+  NA_GEMS_BATCH_AAM,
+  NA_GEMS_BATCH_AAM_SYNC_KEY,
+  upsertNaGemsPurchaseBatchAam,
+} from './utils/naGemsPurchaseBatchAam';
+import {
+  NA_GEMS_BATCH_IM,
+  NA_GEMS_BATCH_IM_SYNC_KEY,
+  upsertNaGemsPurchaseBatchIm,
+} from './utils/naGemsPurchaseBatchIm';
 import {
   createEmptyWorkspaceDatabase,
   getExpenseCategories,
   isOwnerEmail,
   OWNER_EMAIL,
 } from './utils/seedData';
+import {
+  applyCancelCustomerSaleReturn,
+  applyCancelDamageEntry,
+  applyCancelGoodsReturn,
+  applyCancelStockAdjustment,
+  applyCreateDamageEntry,
+  applyCreateGoodsReturn,
+  applyCreateStockAdjustment,
+  getActiveSaleReturns,
+} from './utils/stockMovements';
 
 const SESSION_KEY = 'abms_active_user_email_v1';
 const PREF_FONT_KEY = 'abms_font_size_v1';
@@ -269,6 +307,7 @@ function ABMSAppContent() {
   const [pendingCarryInvoiceNo, setPendingCarryInvoiceNo] = useState<string | null>(null);
   const [openReturnInvoice, setOpenReturnInvoice] = useState<SaleReturnInvoice | null>(null);
   const [saleReturnPrefillInv, setSaleReturnPrefillInv] = useState<string>('');
+  const [inventoryTab, setInventoryTab] = useState<InventoryScreenTab>('inventory');
   const [stickerItem, setStickerItem] = useState<InventoryItem | null>(null);
   const [showAutoResolve, setShowAutoResolve] = useState(false);
   const [showManual, setShowManual] = useState(false);
@@ -350,7 +389,150 @@ function ABMSAppContent() {
       setActiveWorkspaceContext(cleanEmail, fbUser.uid);
       const localWs = loadDatabaseForAccount(cleanEmail, fbUser.displayName || '', fbUser.uid);
       const cloudDb = await syncDatabaseFromFirestore();
-      const effectiveDb = cloudDb || localWs;
+      const rawEffectiveDb = cloudDb || localWs;
+      const isOwnerOrStaff = isOwnerEmail(cleanEmail) || Boolean(findLocalOwnerUserMatch(cleanEmail));
+      const repairRes = repairMisplacedCourierInPaid(rawEffectiveDb, isOwnerOrStaff);
+      const partyUpsert = upsertNaGemsParties(repairRes.db.parties, isOwnerOrStaff);
+      const batchAamUpsert = upsertNaGemsPurchaseBatchAam(
+        repairRes.db.inventory,
+        repairRes.db.purchases,
+        isOwnerOrStaff,
+      );
+      const batchImUpsert = upsertNaGemsPurchaseBatchIm(
+        batchAamUpsert.inventory,
+        batchAamUpsert.purchases,
+        isOwnerOrStaff,
+      );
+      const nextAuditLogs = [...repairRes.db.auditLogs];
+      if (repairRes.changed) {
+        nextAuditLogs.unshift({
+          id: `audit_courier_paid_fix_${Date.now()}`,
+          time: formatPKTDateTime(),
+          user: 'System',
+          action: `Removed misplaced courier charges from Paid (${repairRes.fixedSales.length} invoice(s) reset, ${repairRes.removedReceivingIds.length} receiving entry removed)`,
+        });
+      }
+      if (partyUpsert.changed) {
+        nextAuditLogs.unshift({
+          id: `audit_na_gems_parties_${Date.now()}`,
+          time: formatPKTDateTime(),
+          user: 'System',
+          action: `N.A Gems parties sync: ${partyUpsert.addedCount} added, ${partyUpsert.updatedCount} updated (no duplicates)`,
+        });
+      }
+      if (batchAamUpsert.changed) {
+        nextAuditLogs.unshift({
+          id: `audit_na_gems_batch_aam_${Date.now()}`,
+          time: formatPKTDateTime(),
+          user: 'System',
+          action: `N.A Gems Batch # ${NA_GEMS_BATCH_AAM} RMB Purchase: ${batchAamUpsert.addedInventoryCount} added, ${batchAamUpsert.updatedInventoryCount} updated, Total ${formatRmbAmount(batchAamUpsert.totalRmb)}`,
+        });
+      }
+      if (batchImUpsert.changed) {
+        nextAuditLogs.unshift({
+          id: `audit_na_gems_batch_im_${Date.now()}`,
+          time: formatPKTDateTime(),
+          user: 'System',
+          action: `N.A Gems Batch # ${NA_GEMS_BATCH_IM} RMB Purchase: ${batchImUpsert.addedInventoryCount} added, ${batchImUpsert.updatedInventoryCount} updated, Total ${formatRmbAmount(batchImUpsert.totalRmb)}`,
+        });
+      }
+      const effectiveDb: ABMSDatabase =
+        repairRes.changed || partyUpsert.changed || batchAamUpsert.changed || batchImUpsert.changed
+          ? {
+              ...repairRes.db,
+              parties: partyUpsert.parties,
+              inventory: batchImUpsert.inventory,
+              purchases: batchImUpsert.purchases,
+              auditLogs: nextAuditLogs.slice(0, 300),
+            }
+          : rawEffectiveDb;
+      if (repairRes.changed && fbUser.emailVerified) {
+        repairRes.fixedSales.forEach((s) => {
+          syncSaleInvoiceToFirestore(s).catch(() => {});
+        });
+        repairRes.removedReceivingIds.forEach((rid) => {
+          deleteRozanaEntryFromFirestore(rid).catch(() => {});
+        });
+      }
+      if (isOwnerOrStaff && fbUser.emailVerified) {
+        const partiesToPush = partyUpsert.changed
+          ? [...partyUpsert.addedParties, ...partyUpsert.updatedParties]
+          : localStorage.getItem(NA_GEMS_PARTIES_SYNC_KEY) !== 'done'
+          ? effectiveDb.parties.filter((p) =>
+              NA_GEMS_31_PARTIES.some((t) => t.id === p.id || t.name.toLowerCase() === p.name.toLowerCase()),
+            )
+          : [];
+        if (partiesToPush.length > 0) {
+          Promise.all(partiesToPush.map((p) => syncPartyToFirestore(p).catch(() => {}))).then(() => {
+            try {
+              localStorage.setItem(NA_GEMS_PARTIES_SYNC_KEY, 'done');
+            } catch {
+              // Ignore storage quota errors
+            }
+          });
+        }
+        const needBatchPush =
+          batchAamUpsert.changed || localStorage.getItem(NA_GEMS_BATCH_AAM_SYNC_KEY) !== 'done';
+        if (needBatchPush) {
+          const invToPush = batchAamUpsert.changed
+            ? [...batchAamUpsert.addedInventory, ...batchAamUpsert.updatedInventory]
+            : effectiveDb.inventory.filter(
+                (it) =>
+                  it.batch === NA_GEMS_BATCH_AAM &&
+                  it.id.startsWith(getBatchAamInventoryId(1).slice(0, 11)),
+              );
+          const purToPush = batchAamUpsert.changed
+            ? [...batchAamUpsert.addedPurchases, ...batchAamUpsert.updatedPurchases]
+            : effectiveDb.purchases.filter((p) =>
+                p.id.startsWith(getBatchAamPurchaseId(1).slice(0, 11)),
+              );
+          Promise.all([
+            syncItemsInChunks(invToPush, syncInventoryItemToFirestore, 20),
+            syncItemsInChunks(purToPush, syncPurchaseToFirestore, 20),
+          ]).then(() => {
+            try {
+              localStorage.setItem(NA_GEMS_BATCH_AAM_SYNC_KEY, 'done');
+            } catch {
+              // Ignore storage quota errors
+            }
+          });
+        }
+        const needBatchImPush =
+          batchImUpsert.changed || localStorage.getItem(NA_GEMS_BATCH_IM_SYNC_KEY) !== 'done';
+        if (needBatchImPush) {
+          const invImToPush = batchImUpsert.changed
+            ? [...batchImUpsert.addedInventory, ...batchImUpsert.updatedInventory]
+            : effectiveDb.inventory.filter(
+                (it) => it.batch === NA_GEMS_BATCH_IM && it.id.startsWith('inv_na_im_'),
+              );
+          const purImToPush = batchImUpsert.changed
+            ? [...batchImUpsert.addedPurchases, ...batchImUpsert.updatedPurchases]
+            : effectiveDb.purchases.filter((p) => p.id.startsWith('pur_na_im_'));
+          Promise.all([
+            syncItemsInChunks(invImToPush, syncInventoryItemToFirestore, 20),
+            syncItemsInChunks(purImToPush, syncPurchaseToFirestore, 20),
+          ]).then(() => {
+            try {
+              localStorage.setItem(NA_GEMS_BATCH_IM_SYNC_KEY, 'done');
+            } catch {
+              // Ignore storage quota errors
+            }
+          });
+        }
+      }
+      if (batchImUpsert.changed) {
+        setQrBanner(
+          `N.A Gems Batch # ${NA_GEMS_BATCH_IM}: ${batchImUpsert.addedInventoryCount} added, ${batchImUpsert.updatedInventoryCount} updated • Total ${formatRmbAmount(batchImUpsert.totalRmb)}`,
+        );
+      } else if (batchAamUpsert.changed) {
+        setQrBanner(
+          `N.A Gems Batch # ${NA_GEMS_BATCH_AAM}: ${batchAamUpsert.addedInventoryCount} new added, ${batchAamUpsert.updatedInventoryCount} updated • Total ${formatRmbAmount(batchAamUpsert.totalRmb)}`,
+        );
+      } else if (partyUpsert.changed) {
+        setQrBanner(
+          `N.A Gems Parties updated: ${partyUpsert.addedCount} added, ${partyUpsert.updatedCount} updated (no duplicates).`,
+        );
+      }
       setDb(effectiveDb);
       saveLocalDatabase(effectiveDb);
       if (updateRequiredRef.current) return;
@@ -921,7 +1103,142 @@ function ABMSAppContent() {
       // every other user gets their own completely BLANK isolated workspace (`ws_<uid>`).
       const localWs = loadDatabaseForAccount(email, displayName, cred.user.uid);
       const cloudDb = await syncDatabaseFromFirestore();
-      let effectiveDb = cloudDb || localWs;
+      const rawEffectiveDb = cloudDb || localWs;
+      const belongsToOwner = isMainOwner || isOwnerStaff;
+      const repairRes = repairMisplacedCourierInPaid(rawEffectiveDb, belongsToOwner);
+      const partyUpsert = upsertNaGemsParties(repairRes.db.parties, belongsToOwner);
+      const batchAamUpsert = upsertNaGemsPurchaseBatchAam(
+        repairRes.db.inventory,
+        repairRes.db.purchases,
+        belongsToOwner,
+      );
+      const batchImUpsert = upsertNaGemsPurchaseBatchIm(
+        batchAamUpsert.inventory,
+        batchAamUpsert.purchases,
+        belongsToOwner,
+      );
+      const loginAuditLogs = [...repairRes.db.auditLogs];
+      if (partyUpsert.changed) {
+        loginAuditLogs.unshift({
+          id: `audit_na_gems_parties_${Date.now()}`,
+          time: formatPKTDateTime(),
+          user: 'System',
+          action: `N.A Gems parties sync: ${partyUpsert.addedCount} added, ${partyUpsert.updatedCount} updated (no duplicates)`,
+        });
+      }
+      if (batchAamUpsert.changed) {
+        loginAuditLogs.unshift({
+          id: `audit_na_gems_batch_aam_${Date.now()}`,
+          time: formatPKTDateTime(),
+          user: 'System',
+          action: `N.A Gems Batch # ${NA_GEMS_BATCH_AAM} RMB Purchase: ${batchAamUpsert.addedInventoryCount} added, ${batchAamUpsert.updatedInventoryCount} updated, Total ${formatRmbAmount(batchAamUpsert.totalRmb)}`,
+        });
+      }
+      if (batchImUpsert.changed) {
+        loginAuditLogs.unshift({
+          id: `audit_na_gems_batch_im_${Date.now()}`,
+          time: formatPKTDateTime(),
+          user: 'System',
+          action: `N.A Gems Batch # ${NA_GEMS_BATCH_IM} RMB Purchase: ${batchImUpsert.addedInventoryCount} added, ${batchImUpsert.updatedInventoryCount} updated, Total ${formatRmbAmount(batchImUpsert.totalRmb)}`,
+        });
+      }
+      let effectiveDb: ABMSDatabase =
+        partyUpsert.changed || batchAamUpsert.changed || batchImUpsert.changed
+          ? {
+              ...repairRes.db,
+              parties: partyUpsert.parties,
+              inventory: batchImUpsert.inventory,
+              purchases: batchImUpsert.purchases,
+              auditLogs: loginAuditLogs.slice(0, 300),
+            }
+          : repairRes.db;
+      if (repairRes.changed && cred.user.emailVerified) {
+        repairRes.fixedSales.forEach((s) => {
+          syncSaleInvoiceToFirestore(s).catch(() => {});
+        });
+        repairRes.removedReceivingIds.forEach((rid) => {
+          deleteRozanaEntryFromFirestore(rid).catch(() => {});
+        });
+      }
+      if (belongsToOwner && cred.user.emailVerified) {
+        const partiesToPush = partyUpsert.changed
+          ? [...partyUpsert.addedParties, ...partyUpsert.updatedParties]
+          : localStorage.getItem(NA_GEMS_PARTIES_SYNC_KEY) !== 'done'
+          ? effectiveDb.parties.filter((p) =>
+              NA_GEMS_31_PARTIES.some((t) => t.id === p.id || t.name.toLowerCase() === p.name.toLowerCase()),
+            )
+          : [];
+        if (partiesToPush.length > 0) {
+          Promise.all(partiesToPush.map((p) => syncPartyToFirestore(p).catch(() => {}))).then(() => {
+            try {
+              localStorage.setItem(NA_GEMS_PARTIES_SYNC_KEY, 'done');
+            } catch {
+              // Ignore storage quota errors
+            }
+          });
+        }
+        const needBatchPush =
+          batchAamUpsert.changed || localStorage.getItem(NA_GEMS_BATCH_AAM_SYNC_KEY) !== 'done';
+        if (needBatchPush) {
+          const invToPush = batchAamUpsert.changed
+            ? [...batchAamUpsert.addedInventory, ...batchAamUpsert.updatedInventory]
+            : effectiveDb.inventory.filter(
+                (it) =>
+                  it.batch === NA_GEMS_BATCH_AAM &&
+                  it.id.startsWith(getBatchAamInventoryId(1).slice(0, 11)),
+              );
+          const purToPush = batchAamUpsert.changed
+            ? [...batchAamUpsert.addedPurchases, ...batchAamUpsert.updatedPurchases]
+            : effectiveDb.purchases.filter((p) =>
+                p.id.startsWith(getBatchAamPurchaseId(1).slice(0, 11)),
+              );
+          Promise.all([
+            syncItemsInChunks(invToPush, syncInventoryItemToFirestore, 20),
+            syncItemsInChunks(purToPush, syncPurchaseToFirestore, 20),
+          ]).then(() => {
+            try {
+              localStorage.setItem(NA_GEMS_BATCH_AAM_SYNC_KEY, 'done');
+            } catch {
+              // Ignore storage quota errors
+            }
+          });
+        }
+        const needBatchImPush =
+          batchImUpsert.changed || localStorage.getItem(NA_GEMS_BATCH_IM_SYNC_KEY) !== 'done';
+        if (needBatchImPush) {
+          const invImToPush = batchImUpsert.changed
+            ? [...batchImUpsert.addedInventory, ...batchImUpsert.updatedInventory]
+            : effectiveDb.inventory.filter(
+                (it) => it.batch === NA_GEMS_BATCH_IM && it.id.startsWith('inv_na_im_'),
+              );
+          const purImToPush = batchImUpsert.changed
+            ? [...batchImUpsert.addedPurchases, ...batchImUpsert.updatedPurchases]
+            : effectiveDb.purchases.filter((p) => p.id.startsWith('pur_na_im_'));
+          Promise.all([
+            syncItemsInChunks(invImToPush, syncInventoryItemToFirestore, 20),
+            syncItemsInChunks(purImToPush, syncPurchaseToFirestore, 20),
+          ]).then(() => {
+            try {
+              localStorage.setItem(NA_GEMS_BATCH_IM_SYNC_KEY, 'done');
+            } catch {
+              // Ignore storage quota errors
+            }
+          });
+        }
+      }
+      if (batchImUpsert.changed) {
+        setQrBanner(
+          `N.A Gems Batch # ${NA_GEMS_BATCH_IM}: ${batchImUpsert.addedInventoryCount} added, ${batchImUpsert.updatedInventoryCount} updated • Total ${formatRmbAmount(batchImUpsert.totalRmb)}`,
+        );
+      } else if (batchAamUpsert.changed) {
+        setQrBanner(
+          `N.A Gems Batch # ${NA_GEMS_BATCH_AAM}: ${batchAamUpsert.addedInventoryCount} new added, ${batchAamUpsert.updatedInventoryCount} updated • Total ${formatRmbAmount(batchAamUpsert.totalRmb)}`,
+        );
+      } else if (partyUpsert.changed) {
+        setQrBanner(
+          `N.A Gems Parties updated: ${partyUpsert.addedCount} added, ${partyUpsert.updatedCount} updated (no duplicates).`,
+        );
+      }
 
       const matched = effectiveDb.users.find(
         (u) => u.active && u.email.toLowerCase() === email,
@@ -1170,6 +1487,8 @@ function ABMSAppContent() {
     const nowDateTime = formatPKTDateTime();
     const committedSale: SaleInvoice = {
       ...sale,
+      grandTotal: getSaleGrandTotal(sale),
+      paidAmount: Math.max(0, Number(sale.paidAmount) || 0),
       dispatched: effectiveDispatched,
       stockDeducted: effectiveDispatched,
       ...(effectiveDispatched
@@ -1611,6 +1930,147 @@ function ABMSAppContent() {
       `Cost Audit saved: ${record.sku} (${record.itemName}) — Rs ${record.costPerGramPkr.toFixed(2)} / Gram`,
     );
     syncCostAuditToFirestore(record).catch(() => {});
+  };
+
+  // ---------------- Goods Return (GR), Damage (DMG), Stock Adjustment (ADJ) & Cancel Sale Return ----------------
+  const handleCreateGoodsReturn = (params: {
+    vendorId: string;
+    vendorName: string;
+    date: string;
+    batch: string;
+    itemId: string;
+    qty: number;
+    reason: string;
+  }) => {
+    if (!currentUser) return { ok: false, error: 'Please log in first.' };
+    const result = applyCreateGoodsReturn(db, currentUser, params);
+    if (!result.ok || !result.record) return { ok: false, error: result.error };
+    const rec = result.record;
+    const updatedItem = result.db.inventory.find((i) => i.id === rec.itemId);
+    updateDatabase(
+      () => result.db,
+      `Goods Return ${rec.returnNo}: ${rec.sku} (${rec.itemName}) Qty ${rec.qty} @ ${rec.rateRmb.toFixed(6)} RMB — ${rec.vendorName}`,
+    );
+    syncGoodsReturnToFirestore(rec).catch(() => {});
+    if (updatedItem) syncInventoryItemToFirestore(updatedItem).catch(() => {});
+    return { ok: true, record: rec };
+  };
+
+  const handleCancelGoodsReturn = (returnId: string) => {
+    if (!currentUser || (currentUser.role !== 'Owner' && !currentUser.permissions.canDelete)) {
+      return { ok: false, error: 'Permission denied.' };
+    }
+    const result = applyCancelGoodsReturn(db, returnId);
+    if (!result.ok || !result.removed) return { ok: false, error: result.error };
+    const rem = result.removed;
+    const updatedItem = result.db.inventory.find((i) => i.id === rem.itemId);
+    updateDatabase(
+      () => result.db,
+      `Goods Return ${rem.returnNo} cancelled — restored ${rem.qty} ${rem.unit} of ${rem.sku} (${rem.itemName})`,
+    );
+    deleteRozanaEntryFromFirestore(rem.id).catch(() => {});
+    if (updatedItem) syncInventoryItemToFirestore(updatedItem).catch(() => {});
+    return { ok: true };
+  };
+
+  const handleCreateDamageEntry = (params: {
+    date: string;
+    batch: string;
+    itemId: string;
+    qty: number;
+    reason: string;
+  }) => {
+    if (!currentUser) return { ok: false, error: 'Please log in first.' };
+    const result = applyCreateDamageEntry(db, currentUser, params);
+    if (!result.ok || !result.record) return { ok: false, error: result.error };
+    const rec = result.record;
+    const updatedItem = result.db.inventory.find((i) => i.id === rec.itemId);
+    updateDatabase(
+      () => result.db,
+      `Damage ${rec.damageNo}: ${rec.sku} (${rec.itemName}) Qty ${rec.qty} — ${rec.reason || 'Toot Phoot'}`,
+    );
+    syncDamageEntryToFirestore(rec).catch(() => {});
+    if (updatedItem) syncInventoryItemToFirestore(updatedItem).catch(() => {});
+    return { ok: true, record: rec };
+  };
+
+  const handleCancelDamageEntry = (damageId: string) => {
+    if (!currentUser || (currentUser.role !== 'Owner' && !currentUser.permissions.canDelete)) {
+      return { ok: false, error: 'Permission denied.' };
+    }
+    const result = applyCancelDamageEntry(db, damageId);
+    if (!result.ok || !result.removed) return { ok: false, error: result.error };
+    const rem = result.removed;
+    const updatedItem = result.db.inventory.find((i) => i.id === rem.itemId);
+    updateDatabase(
+      () => result.db,
+      `Damage ${rem.damageNo} cancelled — restored ${rem.qty} ${rem.unit} of ${rem.sku} (${rem.itemName})`,
+    );
+    deleteRozanaEntryFromFirestore(rem.id).catch(() => {});
+    if (updatedItem) syncInventoryItemToFirestore(updatedItem).catch(() => {});
+    return { ok: true };
+  };
+
+  const handleCreateStockAdjustment = (params: {
+    date: string;
+    batch: string;
+    itemId: string;
+    direction: 'increase' | 'decrease';
+    qty: number;
+    reason: string;
+  }) => {
+    if (!currentUser) return { ok: false, error: 'Please log in first.' };
+    const result = applyCreateStockAdjustment(db, currentUser, params);
+    if (!result.ok || !result.record) return { ok: false, error: result.error };
+    const rec = result.record;
+    const updatedItem = result.db.inventory.find((i) => i.id === rec.itemId);
+    updateDatabase(
+      () => result.db,
+      `Stock Adjustment ${rec.adjNo}: ${rec.sku} (${rec.itemName}) ${rec.direction === 'increase' ? '+' : '-'}${rec.qty} (${rec.previousQty} → ${rec.newQty})`,
+    );
+    syncStockAdjustmentToFirestore(rec).catch(() => {});
+    if (updatedItem) syncInventoryItemToFirestore(updatedItem).catch(() => {});
+    return { ok: true, record: rec };
+  };
+
+  const handleCancelStockAdjustment = (adjId: string) => {
+    if (!currentUser || (currentUser.role !== 'Owner' && !currentUser.permissions.canDelete)) {
+      return { ok: false, error: 'Permission denied.' };
+    }
+    const result = applyCancelStockAdjustment(db, adjId);
+    if (!result.ok || !result.removed) return { ok: false, error: result.error };
+    const rem = result.removed;
+    const updatedItem = result.db.inventory.find((i) => i.id === rem.itemId);
+    updateDatabase(
+      () => result.db,
+      `Stock Adjustment ${rem.adjNo} cancelled — reversed ${rem.direction === 'increase' ? '+' : '-'}${rem.qty} of ${rem.sku}`,
+    );
+    deleteRozanaEntryFromFirestore(rem.id).catch(() => {});
+    if (updatedItem) syncInventoryItemToFirestore(updatedItem).catch(() => {});
+    return { ok: true };
+  };
+
+  const handleCancelSaleReturn = (returnId: string) => {
+    if (!currentUser || (currentUser.role !== 'Owner' && !currentUser.permissions.canDelete)) {
+      return { ok: false, error: 'Permission denied.' };
+    }
+    const result = applyCancelCustomerSaleReturn(db, returnId);
+    if (!result.ok || !result.cancelled) return { ok: false, error: result.error };
+    const sr = result.cancelled;
+    const updatedSale = result.db.sales.find((s) => s.id === sr.originalInvoiceId);
+    const touchedIds = new Set(sr.items.map((li) => li.itemId));
+    const touchedSkus = new Set(sr.items.map((li) => li.sku));
+    const updatedItems = result.db.inventory.filter(
+      (it) => touchedIds.has(it.id) || (it.sku && touchedSkus.has(it.sku)),
+    );
+    updateDatabase(
+      () => result.db,
+      `Customer Sale Return ${sr.returnNo} cancelled (Ref ${sr.originalInvoiceNo}, ${sr.customerName}) — stock & balance reversed`,
+    );
+    syncCancelledSaleReturnToFirestore(sr.id).catch(() => {});
+    if (updatedSale) syncSaleInvoiceToFirestore(updatedSale).catch(() => {});
+    updatedItems.forEach((it) => syncInventoryItemToFirestore(it).catch(() => {}));
+    return { ok: true };
   };
 
   const handleDeleteCarryInvoice = (id: string) => {
@@ -2115,6 +2575,7 @@ function ABMSAppContent() {
             currentUser={currentUser}
             initialInvoiceNo={saleReturnPrefillInv}
             onCreateSaleReturn={handleCreateSaleReturn}
+            onCancelSaleReturn={handleCancelSaleReturn}
             onOpenReturnInvoice={(sr) => setOpenReturnInvoice(sr)}
             onOpenSaleInvoice={(inv) => setOpenInvoiceId(inv.id)}
           />
@@ -2162,6 +2623,10 @@ function ABMSAppContent() {
             onAddMasterAttribute={handleAddMasterAttribute}
             onAddCategory={handleAddCategory}
             onAddSubCategory={handleAddSubCategory}
+            onOpenGoodsReturn={() => {
+              setInventoryTab('goods_return');
+              setActiveScreen('inventory');
+            }}
           />
         )}
 
@@ -2169,6 +2634,7 @@ function ABMSAppContent() {
           <InventoryScreen
             db={db}
             currentUser={currentUser}
+            initialTab={inventoryTab}
             onUpdateRmbRate={(rate) =>
               updateDatabase(
                 (prev) => ({ ...prev, settings: { ...prev.settings, rmbRate: rate } }),
@@ -2196,6 +2662,13 @@ function ABMSAppContent() {
             onOpenSticker={(item) => setStickerItem(item)}
             onAddMasterAttribute={handleAddMasterAttribute}
             onAddCostAuditRecord={handleAddCostAuditRecord}
+            onOpenSaleReturn={() => setActiveScreen('sale_return')}
+            onCreateGoodsReturn={handleCreateGoodsReturn}
+            onCancelGoodsReturn={handleCancelGoodsReturn}
+            onCreateDamageEntry={handleCreateDamageEntry}
+            onCancelDamageEntry={handleCancelDamageEntry}
+            onCreateStockAdjustment={handleCreateStockAdjustment}
+            onCancelStockAdjustment={handleCancelStockAdjustment}
           />
         )}
 
@@ -2483,7 +2956,7 @@ function ABMSAppContent() {
         companySettings={db.settings}
         currentUser={currentUser}
         parties={db.parties}
-        saleReturns={db.saleReturns || []}
+        saleReturns={getActiveSaleReturns(db.saleReturns, db.cancelledSaleReturnIds)}
         onDispatchInvoice={handleDispatchInvoice}
         onUpdateDeliveryDate={handleUpdateDeliveryDate}
         onOpenReturnInvoice={(sr) => setOpenReturnInvoice(sr)}

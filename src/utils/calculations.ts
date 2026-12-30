@@ -309,6 +309,86 @@ export function normalizeSaleInvoice(
   };
 }
 
+export interface CourierPaidRepairResult {
+  db: ABMSDatabase;
+  changed: boolean;
+  fixedSales: SaleInvoice[];
+  removedReceivingIds: string[];
+}
+
+/**
+ * Ensures Courier Charges never sit inside Paid:
+ * - On NA-1215 (when isOwnerWorkspace is true), clears paidAmount if it equals courierCharges (Rs 2,890).
+ * - Removes any Received Payment (customerReceivings) entry created solely for courier charges:
+ *   * For Owner workspace: any Mr. Sajid Bhai (BHP) receiving of exact amount Rs 2,890 (NA-1215 courier).
+ *   * For any workspace/customer: any receiving whose note mentions "courier" and whose amount matches
+ *     a positive courierCharges value on one of that customer's Sale invoices.
+ * Never deletes any legitimate product payment or unrelated record.
+ */
+export function repairMisplacedCourierInPaid(
+  database: ABMSDatabase,
+  isOwnerWorkspace = false,
+): CourierPaidRepairResult {
+  const fixedSales: SaleInvoice[] = [];
+  const nextSales = (database.sales || []).map((s) => {
+    const invNoLower = (s.invoiceNo || '').trim().toLowerCase();
+    const courier = getSaleCourierCharges(s);
+    const paid = Math.max(0, Number(s.paidAmount) || 0);
+    const isTargetNa1215 =
+      isOwnerWorkspace && (invNoLower === 'na-1215' || s.id === 'sale_na_1215');
+    if (isTargetNa1215 && courier > 0 && Math.round(paid) === Math.round(courier)) {
+      const fixed: SaleInvoice = { ...s, paidAmount: 0 };
+      fixedSales.push(fixed);
+      return fixed;
+    }
+    return s;
+  });
+
+  // Build customer -> set of positive courierCharges amounts from Sale invoices
+  const courierByCustomer = new Map<string, Set<number>>();
+  for (const s of nextSales) {
+    const courier = Math.round(getSaleCourierCharges(s));
+    if (courier <= 0) continue;
+    const key = (s.customerName || '').trim().toLowerCase();
+    if (!key) continue;
+    if (!courierByCustomer.has(key)) courierByCustomer.set(key, new Set());
+    courierByCustomer.get(key)!.add(courier);
+  }
+
+  const removedReceivingIds: string[] = [];
+  const nextReceivings = (database.customerReceivings || []).filter((cr) => {
+    const amt = Math.round(Math.max(0, Number(cr.amount) || 0));
+    const custKey = (cr.customerName || '').trim().toLowerCase();
+    const note = (cr.note || '').trim().toLowerCase();
+    const isCourierNote = /\bcourier\b|\bkorier\b|\bdelivery\s*charges?\b/i.test(note);
+    const matchesCustomerCourierAmt = Boolean(courierByCustomer.get(custKey)?.has(amt));
+    const isNa1215SajidCourier =
+      isOwnerWorkspace &&
+      custKey === 'mr. sajid bhai (bhp)' &&
+      amt === 2890 &&
+      (matchesCustomerCourierAmt || note.includes('na-1215') || note.includes('courier') || note === '');
+    if (isNa1215SajidCourier || (isCourierNote && matchesCustomerCourierAmt)) {
+      removedReceivingIds.push(cr.id);
+      return false;
+    }
+    return true;
+  });
+
+  const changed = fixedSales.length > 0 || removedReceivingIds.length > 0;
+  return {
+    db: changed
+      ? {
+          ...database,
+          sales: nextSales,
+          customerReceivings: nextReceivings,
+        }
+      : database,
+    changed,
+    fixedSales,
+    removedReceivingIds,
+  };
+}
+
 export function buildInvoiceQrUrl(
   appOrigin: string,
   sale: Pick<SaleInvoice, 'invoiceNo' | 'customerName' | 'city' | 'grandTotal' | 'date'> &
@@ -342,7 +422,8 @@ export function computeDashboardMetrics(
   db: ABMSDatabase,
   targetDate: string = formatDateDDMMYYYY(),
 ): DashboardMetrics {
-  const saleReturns = db.saleReturns || [];
+  const cancelledReturnIds = new Set(db.cancelledSaleReturnIds || []);
+  const saleReturns = (db.saleReturns || []).filter((sr) => !cancelledReturnIds.has(sr.id));
   const vendorPayments = db.vendorPayments || [];
   const customerReceivings = db.customerReceivings || [];
   const carryInvoices = db.carryInvoices || [];
@@ -443,7 +524,8 @@ export function computeDailyClosing(
   db: ABMSDatabase,
   targetDate: string = formatDateDDMMYYYY(),
 ): DailyClosingSummary {
-  const allSaleReturns = db.saleReturns || [];
+  const cancelledReturnIds = new Set(db.cancelledSaleReturnIds || []);
+  const allSaleReturns = (db.saleReturns || []).filter((sr) => !cancelledReturnIds.has(sr.id));
   const daySales = db.sales.filter(
     (s) => s.date === targetDate && !isSaleFullyReturned(s, allSaleReturns),
   );

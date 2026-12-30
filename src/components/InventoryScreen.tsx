@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   ChevronDown,
@@ -11,7 +12,9 @@ import {
   Lock,
   Plus,
   QrCode,
+  RotateCcw,
   Search,
+  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -22,8 +25,11 @@ import {
 import type {
   ABMSDatabase,
   CostAuditRecord,
+  DamageEntryRecord,
   FreightMode,
+  GoodsReturnRecord,
   InventoryItem,
+  StockAdjustmentRecord,
   UserAccount,
 } from '../types/abms';
 import {
@@ -52,31 +58,80 @@ import {
 } from '../utils/ledgerAssistant';
 import { ItemDetailModal } from './ItemDetailModal';
 import { SearchableAttributeDropdown } from './SearchableAttributeDropdown';
+import { StockReturnsPanel } from './StockReturnsPanel';
+
+export type InventoryScreenTab =
+  | 'inventory'
+  | 'cost_audit'
+  | 'goods_return'
+  | 'damage'
+  | 'stock_adjustment';
 
 interface InventoryScreenProps {
   db: ABMSDatabase;
   currentUser: UserAccount;
+  initialTab?: InventoryScreenTab;
   onUpdateRmbRate: (rate: number) => void;
   onUpdateItem: (item: InventoryItem) => void;
   onDeleteItem: (itemId: string) => void;
   onOpenSticker: (item: InventoryItem) => void;
   onAddMasterAttribute: (field: 'sizes' | 'colours' | 'shapes', value: string) => void;
   onAddCostAuditRecord?: (record: CostAuditRecord) => void;
+  onOpenSaleReturn?: () => void;
+  onCreateGoodsReturn?: (params: {
+    vendorId: string;
+    vendorName: string;
+    date: string;
+    batch: string;
+    itemId: string;
+    qty: number;
+    reason: string;
+  }) => { ok: boolean; error?: string; record?: GoodsReturnRecord };
+  onCancelGoodsReturn?: (returnId: string) => { ok: boolean; error?: string };
+  onCreateDamageEntry?: (params: {
+    date: string;
+    batch: string;
+    itemId: string;
+    qty: number;
+    reason: string;
+  }) => { ok: boolean; error?: string; record?: DamageEntryRecord };
+  onCancelDamageEntry?: (damageId: string) => { ok: boolean; error?: string };
+  onCreateStockAdjustment?: (params: {
+    date: string;
+    batch: string;
+    itemId: string;
+    direction: 'increase' | 'decrease';
+    qty: number;
+    reason: string;
+  }) => { ok: boolean; error?: string; record?: StockAdjustmentRecord };
+  onCancelStockAdjustment?: (adjId: string) => { ok: boolean; error?: string };
 }
 
 export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   db,
   currentUser,
+  initialTab = 'inventory',
   onUpdateRmbRate,
   onUpdateItem,
   onDeleteItem,
   onOpenSticker,
   onAddMasterAttribute,
   onAddCostAuditRecord,
+  onOpenSaleReturn,
+  onCreateGoodsReturn,
+  onCancelGoodsReturn,
+  onCreateDamageEntry,
+  onCancelDamageEntry,
+  onCreateStockAdjustment,
+  onCancelStockAdjustment,
 }) => {
   const { language } = useUI();
   const isUr = language === 'ur';
-  const [activeTab, setActiveTab] = useState<'inventory' | 'cost_audit'>('inventory');
+  const [activeTab, setActiveTab] = useState<InventoryScreenTab>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [subCategoryFilter, setSubCategoryFilter] = useState('All');
@@ -416,12 +471,12 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Inventory / Cost Audit Tabs */}
+      {/* Inventory / Returns / Damage / Adjustment / Cost Audit Tabs */}
       <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#243B61] bg-[#13233F] p-2.5">
         <button
           type="button"
           onClick={() => setActiveTab('inventory')}
-          className={`rounded-lg px-4 py-2 text-xs sm:text-sm font-bold min-h-[40px] transition-colors ${
+          className={`rounded-lg px-3.5 py-2 text-xs sm:text-sm font-bold min-h-[40px] transition-colors ${
             activeTab === 'inventory'
               ? 'bg-[#D4AF37] text-[#0A1628]'
               : 'border border-[#243B61] bg-[#0A1628] text-slate-300 hover:border-[#D4AF37]'
@@ -431,8 +486,60 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         </button>
         <button
           type="button"
+          onClick={() => setActiveTab('goods_return')}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-bold min-h-[40px] transition-colors ${
+            activeTab === 'goods_return'
+              ? 'bg-[#D4AF37] text-[#0A1628]'
+              : 'border border-[#243B61] bg-[#0A1628] text-amber-200 hover:border-[#D4AF37]'
+          }`}
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+          {isUr
+            ? `مال واپسی (${(db.goodsReturns || []).length})`
+            : `Goods Return (GR) (${(db.goodsReturns || []).length})`}
+        </button>
+        {onOpenSaleReturn && (
+          <button
+            type="button"
+            onClick={onOpenSaleReturn}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B61] bg-[#0A1628] px-3.5 py-2 text-xs sm:text-sm font-bold text-sky-300 hover:border-[#D4AF37] min-h-[40px] transition-colors"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            {isUr ? 'کسٹمر سیل ریٹرن' : 'Customer Sale Return'}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setActiveTab('damage')}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-bold min-h-[40px] transition-colors ${
+            activeTab === 'damage'
+              ? 'bg-[#D4AF37] text-[#0A1628]'
+              : 'border border-[#243B61] bg-[#0A1628] text-rose-300 hover:border-[#D4AF37]'
+          }`}
+        >
+          <AlertTriangle className="w-3.5 h-3.5" />
+          {isUr
+            ? `ٹوٹ پھوٹ (${(db.damageEntries || []).length})`
+            : `Damage (${(db.damageEntries || []).length})`}
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('stock_adjustment')}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-bold min-h-[40px] transition-colors ${
+            activeTab === 'stock_adjustment'
+              ? 'bg-[#D4AF37] text-[#0A1628]'
+              : 'border border-[#243B61] bg-[#0A1628] text-emerald-300 hover:border-[#D4AF37]'
+          }`}
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" />
+          {isUr
+            ? `اسٹاک ایڈجسٹمنٹ (${(db.stockAdjustments || []).length})`
+            : `Stock Adjustment (${(db.stockAdjustments || []).length})`}
+        </button>
+        <button
+          type="button"
           onClick={() => setActiveTab('cost_audit')}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs sm:text-sm font-bold min-h-[40px] transition-colors ${
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-bold min-h-[40px] transition-colors ${
             activeTab === 'cost_audit'
               ? 'bg-[#D4AF37] text-[#0A1628]'
               : 'border border-[#D4AF37]/40 bg-[#0A1628] text-[#D4AF37] hover:border-[#D4AF37]'
@@ -445,7 +552,33 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         </button>
       </div>
 
-      {activeTab === 'cost_audit' ? (
+      {activeTab === 'goods_return' ||
+      activeTab === 'damage' ||
+      activeTab === 'stock_adjustment' ? (
+        <StockReturnsPanel
+          mode={activeTab}
+          db={db}
+          currentUser={currentUser}
+          onCreateGoodsReturn={
+            onCreateGoodsReturn || (() => ({ ok: false, error: 'Handler not connected.' }))
+          }
+          onCancelGoodsReturn={
+            onCancelGoodsReturn || (() => ({ ok: false, error: 'Handler not connected.' }))
+          }
+          onCreateDamageEntry={
+            onCreateDamageEntry || (() => ({ ok: false, error: 'Handler not connected.' }))
+          }
+          onCancelDamageEntry={
+            onCancelDamageEntry || (() => ({ ok: false, error: 'Handler not connected.' }))
+          }
+          onCreateStockAdjustment={
+            onCreateStockAdjustment || (() => ({ ok: false, error: 'Handler not connected.' }))
+          }
+          onCancelStockAdjustment={
+            onCancelStockAdjustment || (() => ({ ok: false, error: 'Handler not connected.' }))
+          }
+        />
+      ) : activeTab === 'cost_audit' ? (
         <div className="space-y-5">
           <form
             onSubmit={handleSaveCostAudit}

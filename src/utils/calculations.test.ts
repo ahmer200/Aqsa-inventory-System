@@ -51,6 +51,7 @@ import {
   normalizeSaleInvoice,
   parseBoxAndWeightFromText,
   parseScannedInvoiceCode,
+  repairMisplacedCourierInPaid,
   resolveCarryInvoiceCustomer,
   resolveCarryInvoiceShipment,
   resolveCheckoutShippingAddress,
@@ -1226,3 +1227,137 @@ test('Balance Due always adds Courier Charges across NA-1215 (stale grandTotal) 
   assert.equal(getSaleGrandTotal(anotherSale), 51500);
   assert.equal(getSaleBalanceDue(anotherSale, 5000), 36500);
 });
+
+test('repairMisplacedCourierInPaid removes Rs 2,890 courier from NA-1215 Paid and bogus courier receivings without deleting real payments', () => {
+  const base = createInitialDatabase();
+  const inv = base.sales[0];
+  const dirtyDb = {
+    ...base,
+    sales: [
+      {
+        ...inv,
+        subtotal: 106880,
+        courierCharges: 2890,
+        grandTotal: 109770,
+        paidAmount: 2890, // wrongly set to courierCharges!
+      },
+      {
+        ...inv,
+        id: 'sale_other_paid',
+        invoiceNo: 'NA-3001',
+        customerName: 'Ali Traders',
+        subtotal: 50000,
+        courierCharges: 1500,
+        grandTotal: 51500,
+        paidAmount: 20000, // legitimate partial payment — MUST stay!
+        returned: false,
+      },
+    ],
+    saleReturns: [
+      {
+        id: 'sr_na_1215_test',
+        returnNo: 'SR-1001',
+        originalInvoiceId: inv.id,
+        originalInvoiceNo: inv.invoiceNo,
+        date: '25.12.2026',
+        createdAt: '25.12.2026 12:00 PKT',
+        createdBy: 'Owner',
+        createdByEmail: 'ahmer.iqbal.khan@gmail.com',
+        customerName: inv.customerName,
+        city: inv.city,
+        items: [
+          {
+            itemId: inv.items[0].itemId,
+            sku: inv.items[0].sku,
+            detail: inv.items[0].detail,
+            qtySold: 6.68,
+            qtyReturned: 0.5137,
+            unit: 'KG' as const,
+            ratePkr: 16000,
+            amountPkr: 8219.2,
+          },
+        ],
+        subtotalReturnAmount: 8219.2,
+        courierCharges: 0,
+        totalReturnAmount: 8219.2,
+        reason: 'Return via TCS (513.7g)',
+        stockRestored: true,
+        ledgerCredited: true,
+      },
+    ],
+    customerReceivings: [
+      {
+        id: 'cr_bogus_sajid',
+        date: '15.12.2026',
+        customerId: 'cust_sajid_bhp',
+        customerName: 'Mr. Sajid Bhai (BHP)',
+        amount: 2890,
+        method: 'Bank' as const,
+        note: 'NA-1215 courier charges',
+        createdAt: '15.12.2026',
+        createdAtMs: 1,
+        createdBy: 'Owner',
+        createdByEmail: 'ahmer.iqbal.khan@gmail.com',
+      },
+      {
+        id: 'cr_bogus_ali_courier',
+        date: '16.12.2026',
+        customerId: 'cust_ali',
+        customerName: 'Ali Traders',
+        amount: 1500,
+        method: 'Cash' as const,
+        note: 'Courier charges',
+        createdAt: '16.12.2026',
+        createdAtMs: 2,
+        createdBy: 'Owner',
+        createdByEmail: 'ahmer.iqbal.khan@gmail.com',
+      },
+      {
+        id: 'cr_real_ali_payment',
+        date: '17.12.2026',
+        customerId: 'cust_ali',
+        customerName: 'Ali Traders',
+        amount: 10000,
+        method: 'Bank' as const,
+        note: 'Part payment',
+        createdAt: '17.12.2026',
+        createdAtMs: 3,
+        createdBy: 'Owner',
+        createdByEmail: 'ahmer.iqbal.khan@gmail.com',
+      },
+    ],
+  };
+
+  const res = repairMisplacedCourierInPaid(dirtyDb, true);
+  assert.equal(res.changed, true);
+  assert.equal(res.fixedSales.length, 1);
+  assert.equal(res.fixedSales[0].invoiceNo, 'NA-1215');
+  assert.equal(res.fixedSales[0].paidAmount, 0);
+  assert.deepEqual(res.removedReceivingIds.sort(), ['cr_bogus_ali_courier', 'cr_bogus_sajid']);
+  assert.equal(res.db.customerReceivings?.length, 1);
+  assert.equal(res.db.customerReceivings?.[0].id, 'cr_real_ali_payment');
+
+  // Verify Ali Traders real payment stays untouched
+  const aliSale = res.db.sales.find((s) => s.invoiceNo === 'NA-3001')!;
+  assert.equal(aliSale.paidAmount, 20000);
+
+  // Verify Mr. Sajid Bhai (BHP) Customer List & Ledger totals EXACTLY match user spec
+  const sajid = res.db.parties.find((p) => p.type === 'customer')!;
+  const bal = computePartyBalance(
+    sajid,
+    res.db.sales,
+    res.db.purchases,
+    res.db.saleReturns,
+    [],
+    res.db.customerReceivings,
+  );
+  assert.equal(bal.totalBilled, 109770);
+  assert.equal(formatPKR(bal.totalReturned), 'Rs 8,219');
+  assert.equal(bal.totalPaid, 0);
+  assert.equal(formatPKR(bal.balance), 'Rs 101,551');
+
+  // Verify Dashboard & Payment Due match too
+  const metrics = computeDashboardMetrics(res.db, '15.12.2026');
+  assert.equal(formatPKR(metrics.todayReceiving), 'Rs 0');
+});
+

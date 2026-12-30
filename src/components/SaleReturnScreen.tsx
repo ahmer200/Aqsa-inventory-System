@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { FileText, Lock, RotateCcw, Search } from 'lucide-react';
+import { FileText, Lock, RotateCcw, Search, Trash2 } from 'lucide-react';
 import type {
   ABMSDatabase,
   SaleInvoice,
@@ -12,6 +12,7 @@ import {
   getInvoiceReturnSummary,
   getSaleReturnBreakdown,
 } from '../utils/calculations';
+import { getActiveSaleReturns } from '../utils/stockMovements';
 
 interface SaleReturnScreenProps {
   db: ABMSDatabase;
@@ -23,6 +24,7 @@ interface SaleReturnScreenProps {
     courierCharges?: number;
     reason?: string;
   }) => { ok: boolean; error?: string; returnInvoice?: SaleReturnInvoice };
+  onCancelSaleReturn?: (returnId: string) => { ok: boolean; error?: string };
   onOpenReturnInvoice: (saleReturn: SaleReturnInvoice) => void;
   onOpenSaleInvoice: (invoice: SaleInvoice) => void;
 }
@@ -32,10 +34,21 @@ export const SaleReturnScreen: React.FC<SaleReturnScreenProps> = ({
   currentUser,
   initialInvoiceNo = '',
   onCreateSaleReturn,
+  onCancelSaleReturn,
   onOpenReturnInvoice,
   onOpenSaleInvoice,
 }) => {
   const canCreate = canUserCreateSaleReturn(currentUser);
+  const canCancel = currentUser.role === 'Owner' || currentUser.permissions.canDelete;
+  const [pendingCancelId, setPendingCancelId] = useState<string | null>(null);
+  const cancelledSet = useMemo(
+    () => new Set(db.cancelledSaleReturnIds || []),
+    [db.cancelledSaleReturnIds],
+  );
+  const activeSaleReturns = useMemo(
+    () => getActiveSaleReturns(db.saleReturns, db.cancelledSaleReturnIds),
+    [db.saleReturns, db.cancelledSaleReturnIds],
+  );
 
   const [invoiceSearch, setInvoiceSearch] = useState(initialInvoiceNo);
   const [loadedInvoiceId, setLoadedInvoiceId] = useState<string>(() => {
@@ -60,8 +73,8 @@ export const SaleReturnScreen: React.FC<SaleReturnScreenProps> = ({
 
   const returnSummary = useMemo(() => {
     if (!loadedInvoice) return null;
-    return getInvoiceReturnSummary(loadedInvoice, db.saleReturns || []);
-  }, [loadedInvoice, db.saleReturns]);
+    return getInvoiceReturnSummary(loadedInvoice, activeSaleReturns);
+  }, [loadedInvoice, activeSaleReturns]);
 
   const dispatchedInvoices = useMemo(
     () => db.sales.filter((s) => s.dispatched),
@@ -484,47 +497,116 @@ export const SaleReturnScreen: React.FC<SaleReturnScreenProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredReturns.map((sr) => (
-                  <tr key={sr.id} className="border-b border-[#243B61]/70">
-                    <td className="py-2.5 px-3 font-mono-num font-bold text-[#D4AF37]">
-                      {sr.returnNo}
-                    </td>
-                    <td className="py-2.5 px-3 font-mono-num">{sr.date}</td>
-                    <td className="py-2.5 px-3 font-mono-num text-sky-300 font-semibold">
-                      {sr.originalInvoiceNo}
-                    </td>
-                    <td className="py-2.5 px-3 text-white font-medium">{sr.customerName}</td>
-                    <td className="py-2.5 px-3 text-right font-mono-num">{sr.items.length}</td>
-                    <td className="py-2.5 px-3 text-right font-mono-num">
-                      <span className="font-bold text-red-400">
-                        {formatPKR(sr.totalReturnAmount)}
-                      </span>
-                      {getSaleReturnBreakdown(sr).courierCharges > 0 && (
-                        <div className="text-[10px] text-slate-400">
-                          incl. {formatPKR(getSaleReturnBreakdown(sr).courierCharges)} courier
+                filteredReturns.map((sr) => {
+                  const isCancelled = cancelledSet.has(sr.id);
+                  return (
+                    <tr
+                      key={sr.id}
+                      className={`border-b border-[#243B61]/70 ${isCancelled ? 'opacity-60' : ''}`}
+                    >
+                      <td className="py-2.5 px-3 font-mono-num font-bold text-[#D4AF37]">
+                        <span className={isCancelled ? 'line-through' : ''}>{sr.returnNo}</span>
+                        {isCancelled && (
+                          <span className="ml-2 inline-block rounded border border-red-500/50 bg-red-950/60 px-1.5 py-0.5 text-[10px] font-bold text-red-300">
+                            CANCELLED
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono-num">{sr.date}</td>
+                      <td className="py-2.5 px-3 font-mono-num text-sky-300 font-semibold">
+                        {sr.originalInvoiceNo}
+                      </td>
+                      <td className="py-2.5 px-3 text-white font-medium">{sr.customerName}</td>
+                      <td className="py-2.5 px-3 text-right font-mono-num">{sr.items.length}</td>
+                      <td className="py-2.5 px-3 text-right font-mono-num">
+                        <span
+                          className={`font-bold text-red-400 ${isCancelled ? 'line-through' : ''}`}
+                        >
+                          {formatPKR(sr.totalReturnAmount)}
+                        </span>
+                        {getSaleReturnBreakdown(sr).courierCharges > 0 && (
+                          <div className="text-[10px] text-slate-400">
+                            incl. {formatPKR(getSaleReturnBreakdown(sr).courierCharges)} courier
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-300">
+                        {sr.createdBy} · {sr.createdAt}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onOpenReturnInvoice(sr)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#D4AF37] px-3 py-1.5 text-xs font-bold text-[#0A1628] hover:bg-[#c5a02e]"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            Open / Print
+                          </button>
+                          {canCancel && onCancelSaleReturn && !isCancelled && (
+                            <button
+                              type="button"
+                              onClick={() => setPendingCancelId(sr.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-red-500/50 bg-red-950/50 px-2.5 py-1.5 text-xs font-bold text-red-200 hover:bg-red-900/60"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Cancel
+                            </button>
+                          )}
                         </div>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-300">
-                      {sr.createdBy} · {sr.createdAt}
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <button
-                        type="button"
-                        onClick={() => onOpenReturnInvoice(sr)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-[#D4AF37] px-3 py-1.5 text-xs font-bold text-[#0A1628] hover:bg-[#c5a02e]"
-                      >
-                        <FileText className="w-3.5 h-3.5" />
-                        Open / Print
-                      </button>
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
       </div>
+
+      {pendingCancelId && onCancelSaleReturn && (() => {
+        const target = (db.saleReturns || []).find((sr) => sr.id === pendingCancelId);
+        if (!target) return null;
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+            <div className="w-full max-w-md rounded-xl border border-red-500/60 bg-[#13233F] p-5 space-y-4">
+              <h4 className="text-base font-bold text-white">
+                Cancel Sale Return {target.returnNo}?
+              </h4>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                This will cancel the return for <strong className="text-white">{target.customerName}</strong> ({formatPKR(target.totalReturnAmount)}), deduct the previously restored item quantities back from inventory, and restore the customer balance on invoice <strong className="text-[#D4AF37]">{target.originalInvoiceNo}</strong>. The original invoice remains untouched.
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingCancelId(null)}
+                  className="rounded-lg border border-[#243B61] bg-[#0A1628] px-4 py-2 text-xs font-semibold text-slate-200 hover:border-[#D4AF37]"
+                >
+                  Keep Return
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = onCancelSaleReturn(target.id);
+                    setPendingCancelId(null);
+                    if (!res.ok) {
+                      setErrorMsg(res.error || 'Could not cancel Sale Return.');
+                    } else {
+                      setErrorMsg('');
+                      setSuccessMsg(
+                        `Sale Return ${target.returnNo} cancelled. Stock and customer balance reversed.`,
+                      );
+                    }
+                  }}
+                  className="rounded-lg bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-500"
+                >
+                  Confirm Cancel Return
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };
