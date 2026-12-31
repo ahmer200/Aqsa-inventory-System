@@ -19,11 +19,15 @@ import type {
   CostAuditRecord,
   CustomerReceivingEntry,
   DamageEntryRecord,
+  ExcelImportBatchRecord,
   GoodsReturnRecord,
   InventoryItem,
+  KarigarPaymentRecord,
+  KarigarRecord,
   LedgerEntry,
   PartyRecord,
   PaymentAccount,
+  ProductionOrder,
   PurchaseRecord,
   SaleInvoice,
   StockAdjustmentRecord,
@@ -37,9 +41,11 @@ import {
   repairMisplacedCourierInPaid,
 } from '../utils/calculations';
 import { formatDateDDMMYYYY } from '../utils/dateUtils';
+import { runNaGemsInventoryCleanup, STANDARD_UNITS } from '../utils/naGemsInventoryCleanup';
 import { upsertNaGemsParties } from '../utils/naGemsParties';
 import { upsertNaGemsPurchaseBatchAam } from '../utils/naGemsPurchaseBatchAam';
 import { upsertNaGemsPurchaseBatchIm } from '../utils/naGemsPurchaseBatchIm';
+import { removeDuplicateNa221 } from '../utils/purchaseDedupe';
 import {
   buildOneTimeResetNa1215,
   markOneTimeNa1215ResetDone,
@@ -172,16 +178,19 @@ function hydrateDatabaseShape(
       batchAamInit.purchases,
       true,
     );
-    const anyInitChanged = partyInit.changed || batchAamInit.changed || batchImInit.changed;
+    const cleanupInit = runNaGemsInventoryCleanup(
+      {
+        ...base,
+        parties: partyInit.parties,
+        inventory: batchImInit.inventory,
+        purchases: batchImInit.purchases,
+      },
+      true,
+    );
+    const anyInitChanged =
+      partyInit.changed || batchAamInit.changed || batchImInit.changed || cleanupInit.changed;
     return {
-      db: anyInitChanged
-        ? {
-            ...base,
-            parties: partyInit.parties,
-            inventory: batchImInit.inventory,
-            purchases: batchImInit.purchases,
-          }
-        : base,
+      db: cleanupInit.db,
       didMigrate: anyInitChanged,
     };
   }
@@ -242,6 +251,10 @@ function hydrateDatabaseShape(
       subCategories: Array.isArray(rawParsed.masterData?.subCategories)
         ? rawParsed.masterData.subCategories
         : base.masterData.subCategories,
+      deletedSubCategories: Array.isArray(rawParsed.masterData?.deletedSubCategories)
+        ? rawParsed.masterData.deletedSubCategories
+        : base.masterData.deletedSubCategories || [],
+      units: [...STANDARD_UNITS],
       expenseCategories: getExpenseCategories(rawParsed.masterData?.expenseCategories),
     },
     vendorPayments: Array.isArray(rawParsed.vendorPayments) ? rawParsed.vendorPayments : [],
@@ -300,17 +313,25 @@ function hydrateDatabaseShape(
     batchAamUpsert.purchases,
     isOwnerWorkspace,
   );
-  const anyBatchOrPartyChanged =
-    partyUpsert.changed || batchAamUpsert.changed || batchImUpsert.changed;
-  return {
-    db: anyBatchOrPartyChanged
+  const preCleanupDb: ABMSDatabase =
+    partyUpsert.changed || batchAamUpsert.changed || batchImUpsert.changed
       ? {
           ...repaired.db,
           parties: partyUpsert.parties,
           inventory: batchImUpsert.inventory,
           purchases: batchImUpsert.purchases,
         }
-      : repaired.db,
+      : repaired.db;
+  const cleanupRes = runNaGemsInventoryCleanup(preCleanupDb, isOwnerWorkspace);
+  const na221Res = removeDuplicateNa221(cleanupRes.db, isOwnerWorkspace);
+  const anyBatchOrPartyChanged =
+    partyUpsert.changed ||
+    batchAamUpsert.changed ||
+    batchImUpsert.changed ||
+    cleanupRes.changed ||
+    na221Res.deleted;
+  return {
+    db: na221Res.db,
     didMigrate: didMigrate || repaired.changed || anyBatchOrPartyChanged,
   };
 }
@@ -595,6 +616,9 @@ export async function syncDatabaseFromFirestore(): Promise<ABMSDatabase | null> 
           subCategories: Array.isArray(wsData.masterData?.subCategories)
             ? wsData.masterData.subCategories
             : local.masterData.subCategories,
+          deletedSubCategories: Array.isArray(wsData.masterData?.deletedSubCategories)
+            ? wsData.masterData.deletedSubCategories
+            : local.masterData.deletedSubCategories || [],
           expenseCategories: getExpenseCategories(
             Array.isArray(wsData.masterData?.expenseCategories)
               ? [...wsData.masterData.expenseCategories, ...(local.masterData.expenseCategories || [])]
@@ -669,6 +693,25 @@ export async function syncDatabaseFromFirestore(): Promise<ABMSDatabase | null> 
           ? (ledgerEntries.filter((e) => e.kind === 'stock_adjustment') as unknown as StockAdjustmentRecord[])
               .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
           : local.stockAdjustments || [],
+      karigars:
+        ledgerEntries.filter((e) => e.kind === 'karigar').length > 0
+          ? (ledgerEntries.filter((e) => e.kind === 'karigar') as unknown as KarigarRecord[])
+          : local.karigars || [],
+      productionOrders:
+        ledgerEntries.filter((e) => e.kind === 'production_order').length > 0
+          ? (ledgerEntries.filter((e) => e.kind === 'production_order') as unknown as ProductionOrder[])
+              .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+          : local.productionOrders || [],
+      karigarPayments:
+        ledgerEntries.filter((e) => e.kind === 'karigar_payment').length > 0
+          ? (ledgerEntries.filter((e) => e.kind === 'karigar_payment') as unknown as KarigarPaymentRecord[])
+              .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+          : local.karigarPayments || [],
+      excelImportBatches:
+        ledgerEntries.filter((e) => e.kind === 'excel_import_batch').length > 0
+          ? (ledgerEntries.filter((e) => e.kind === 'excel_import_batch') as unknown as ExcelImportBatchRecord[])
+              .sort((a, b) => (b.importedAtMs || 0) - (a.importedAtMs || 0))
+          : local.excelImportBatches || [],
       cancelledSaleReturnIds: Array.from(
         new Set([
           ...(local.cancelledSaleReturnIds || []),
@@ -838,6 +881,36 @@ export async function syncPurchaseToFirestore(purchase: PurchaseRecord): Promise
     await setDoc(doc(db, 'workspaces', wsId, 'purchases', purchase.id), cleanPayload, { merge: true });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
+export async function deleteInventoryItemFromFirestore(itemId: string): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified || !itemId) return;
+  const wsId = getActiveWorkspaceId();
+  const userEmail = auth.currentUser.email?.toLowerCase();
+  if (!isOwnerEmail(userEmail) && wsId !== getWorkspaceIdForUser(auth.currentUser.uid, userEmail)) {
+    return;
+  }
+  const colPath = `workspaces/${wsId}/inventory/${itemId}`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', wsId, 'inventory', itemId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, colPath);
+  }
+}
+
+export async function deletePurchaseFromFirestore(purchaseId: string): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified || !purchaseId) return;
+  const wsId = getActiveWorkspaceId();
+  const userEmail = auth.currentUser.email?.toLowerCase();
+  if (!isOwnerEmail(userEmail) && wsId !== getWorkspaceIdForUser(auth.currentUser.uid, userEmail)) {
+    return;
+  }
+  const colPath = `workspaces/${wsId}/purchases/${purchaseId}`;
+  try {
+    await deleteDoc(doc(db, 'workspaces', wsId, 'purchases', purchaseId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, colPath);
   }
 }
 
@@ -1112,6 +1185,63 @@ export async function syncStockAdjustmentToFirestore(record: StockAdjustmentReco
   }
 }
 
+export async function syncKarigarToFirestore(record: KarigarRecord): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
+  const wsId = getActiveWorkspaceId();
+  const colPath = `workspaces/${wsId}/ledgerEntries/${record.id}`;
+  try {
+    await setDoc(
+      doc(db, 'workspaces', wsId, 'ledgerEntries', record.id),
+      {
+        ...record,
+        kind: 'karigar',
+        ownerUid: auth.currentUser.uid,
+      },
+      { merge: true },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
+export async function syncProductionOrderToFirestore(record: ProductionOrder): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
+  const wsId = getActiveWorkspaceId();
+  const colPath = `workspaces/${wsId}/ledgerEntries/${record.id}`;
+  try {
+    await setDoc(
+      doc(db, 'workspaces', wsId, 'ledgerEntries', record.id),
+      {
+        ...record,
+        kind: 'production_order',
+        ownerUid: auth.currentUser.uid,
+      },
+      { merge: true },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
+export async function syncKarigarPaymentToFirestore(record: KarigarPaymentRecord): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
+  const wsId = getActiveWorkspaceId();
+  const colPath = `workspaces/${wsId}/ledgerEntries/${record.id}`;
+  try {
+    await setDoc(
+      doc(db, 'workspaces', wsId, 'ledgerEntries', record.id),
+      {
+        ...record,
+        kind: 'karigar_payment',
+        ownerUid: auth.currentUser.uid,
+      },
+      { merge: true },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
 export async function syncCancelledSaleReturnToFirestore(saleReturnId: string): Promise<void> {
   if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
   const wsId = getActiveWorkspaceId();
@@ -1125,6 +1255,27 @@ export async function syncCancelledSaleReturnToFirestore(saleReturnId: string): 
         kind: 'cancelled_sale_return',
         saleReturnId,
         cancelledAt: new Date().toISOString(),
+        ownerUid: auth.currentUser.uid,
+      },
+      { merge: true },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
+export async function syncExcelImportBatchToFirestore(
+  batch: ExcelImportBatchRecord,
+): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
+  const wsId = getActiveWorkspaceId();
+  const colPath = `workspaces/${wsId}/ledgerEntries/${batch.id}`;
+  try {
+    await setDoc(
+      doc(db, 'workspaces', wsId, 'ledgerEntries', batch.id),
+      {
+        ...batch,
+        kind: 'excel_import_batch',
         ownerUid: auth.currentUser.uid,
       },
       { merge: true },

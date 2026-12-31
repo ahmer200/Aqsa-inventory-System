@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.0.28';
+export const APP_VERSION = '1.0.32';
 export const AUTHORIZED_EXCEL_EMAIL = 'ahmer.iqbal.khan@gmail.com';
 export const UPDATE_JUST_INSTALLED_KEY = 'abms_update_just_installed_v1';
 export const UPDATE_RELOAD_GUARD_KEY = 'abms_update_reload_guard_v1';
@@ -8,10 +8,8 @@ export function isAuthorizedExcelUser(email?: string | null): boolean {
   return email.trim().toLowerCase() === AUTHORIZED_EXCEL_EMAIL.toLowerCase();
 }
 
-export function getUnauthorizedExcelMessage(language: 'en' | 'ur'): string {
-  return language === 'ur'
-    ? 'ایکسل ڈاؤن لوڈ صرف مجاز آئی ڈی سے ہو سکتا ہے'
-    : 'Excel download sirf authorized id se ho sakta hai';
+export function getUnauthorizedExcelMessage(_language: 'en' | 'ur'): string {
+  return 'Aap ko is ki ijazat nahi hai.';
 }
 
 /** Fetches the latest deployed version with cache-busting, checking /version.json then /api/version. */

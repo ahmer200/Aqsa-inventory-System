@@ -25,6 +25,7 @@ import { OnlineOrdersScreen } from './components/OnlineOrdersScreen';
 import { PartyLedgerScreen } from './components/PartyLedgerScreen';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { PostLoginSplash } from './components/PostLoginSplash';
+import { ProductionScreen } from './components/ProductionScreen';
 import { PurchaseScreen } from './components/PurchaseScreen';
 import { QRStickerModal } from './components/QRStickerModal';
 import { ReportsScreen } from './components/ReportsScreen';
@@ -45,7 +46,9 @@ import {
 import { downloadFullSoftwareExcel } from './services/excelExportService';
 import {
   clearWorkspaceDataInFirestore,
+  deleteInventoryItemFromFirestore,
   deletePaymentAccountFromFirestore,
+  deletePurchaseFromFirestore,
   deleteRozanaEntryFromFirestore,
   findLocalOwnerUserMatch,
   loadDatabaseForAccount,
@@ -59,12 +62,16 @@ import {
   syncCancelledSaleReturnToFirestore,
   syncDamageEntryToFirestore,
   syncDatabaseFromFirestore,
+  syncExcelImportBatchToFirestore,
   syncGoodsReturnToFirestore,
   syncInventoryItemToFirestore,
   syncItemAttributeToFirestore,
   syncItemsInChunks,
+  syncKarigarPaymentToFirestore,
+  syncKarigarToFirestore,
   syncPartyToFirestore,
   syncPaymentAccountToFirestore,
+  syncProductionOrderToFirestore,
   syncPurchaseToFirestore,
   syncRozanaEntryToFirestore,
   syncSaleInvoiceToFirestore,
@@ -101,9 +108,17 @@ import {
   fetchRemoteAppVersion,
   getUnauthorizedExcelMessage,
   isAppUpdateRequired,
+  isAuthorizedExcelUser,
   UPDATE_JUST_INSTALLED_KEY,
   UPDATE_RELOAD_GUARD_KEY,
 } from './utils/appVersion';
+import {
+  applyExcelImport,
+  undoExcelImportBatch,
+  type ApplyExcelImportResult,
+  type ExcelImportParseResult,
+} from './utils/excelImport';
+import type { ExcelImportMode } from './types/abms';
 import { hashPassword, verifyPassword } from './utils/authCrypto';
 import {
   applyCreateSaleReturn,
@@ -115,11 +130,18 @@ import {
   deductInventoryForCarryInvoice,
   generateNextInvoiceNo,
   getSaleGrandTotal,
+  moveSubCategoryItems,
   repairMisplacedCourierInPaid,
   restoreInventoryForCarryInvoice,
 } from './utils/calculations';
 import { formatDateDDMMYYYY, formatPKTDateTime } from './utils/dateUtils';
 import { getTranslations, UIPreferencesProvider } from './utils/i18n';
+import {
+  extractSkuNumber,
+  NA_GEMS_CLEANUP_SYNC_KEY,
+  NA_GEMS_SKU_PREFIX,
+  runNaGemsInventoryCleanup,
+} from './utils/naGemsInventoryCleanup';
 import {
   NA_GEMS_31_PARTIES,
   NA_GEMS_PARTIES_SYNC_KEY,
@@ -138,6 +160,17 @@ import {
   NA_GEMS_BATCH_IM_SYNC_KEY,
   upsertNaGemsPurchaseBatchIm,
 } from './utils/naGemsPurchaseBatchIm';
+import {
+  NA_GEMS_DELETE_NA221_SYNC_KEY,
+  removeDuplicateNa221,
+} from './utils/purchaseDedupe';
+import {
+  applyCreateProductionOrder,
+  applyDeleteProductionOrder,
+  applyEditProductionOrder,
+  applyKarigarPayment,
+  applyReceiveProduction,
+} from './utils/production';
 import {
   createEmptyWorkspaceDatabase,
   getExpenseCategories,
@@ -436,7 +469,7 @@ function ABMSAppContent() {
           action: `N.A Gems Batch # ${NA_GEMS_BATCH_IM} RMB Purchase: ${batchImUpsert.addedInventoryCount} added, ${batchImUpsert.updatedInventoryCount} updated, Total ${formatRmbAmount(batchImUpsert.totalRmb)}`,
         });
       }
-      const effectiveDb: ABMSDatabase =
+      const preCleanupDb: ABMSDatabase =
         repairRes.changed || partyUpsert.changed || batchAamUpsert.changed || batchImUpsert.changed
           ? {
               ...repairRes.db,
@@ -446,6 +479,30 @@ function ABMSAppContent() {
               auditLogs: nextAuditLogs.slice(0, 300),
             }
           : rawEffectiveDb;
+      const cleanupRes = runNaGemsInventoryCleanup(preCleanupDb, isOwnerOrStaff);
+      if (cleanupRes.changed) {
+        nextAuditLogs.unshift({
+          id: `audit_na_gems_cleanup_${Date.now()}`,
+          time: formatPKTDateTime(),
+          user: 'System',
+          action: `N.A Gems Inventory Cleanup: ${cleanupRes.report.skuRange}, ${cleanupRes.report.movedOutOfMixed} categorized, ${cleanupRes.report.pcsCount} Pcs / ${cleanupRes.report.gramCount} Gram (0 KG)`,
+        });
+      }
+      const postCleanupDb: ABMSDatabase = cleanupRes.changed
+        ? { ...cleanupRes.db, auditLogs: nextAuditLogs.slice(0, 300) }
+        : preCleanupDb;
+      const na221Res = removeDuplicateNa221(postCleanupDb, isOwnerOrStaff);
+      if (na221Res.deleted) {
+        nextAuditLogs.unshift({
+          id: `audit_na221_delete_${Date.now()}`,
+          time: formatPKTDateTime(),
+          user: 'System',
+          action: `Deleted duplicate NA-221 (Mix Glass Black Oval), kept NA-220 • Stock: ${na221Res.remainingStockQty} ${na221Res.remainingUnit} • Vendor reduced: PKR ${na221Res.vendorAmountReducedPkr} / ${na221Res.vendorAmountReducedRmb} RMB`,
+        });
+      }
+      const effectiveDb: ABMSDatabase = na221Res.deleted
+        ? { ...na221Res.db, auditLogs: nextAuditLogs.slice(0, 300) }
+        : postCleanupDb;
       if (repairRes.changed && fbUser.emailVerified) {
         repairRes.fixedSales.forEach((s) => {
           syncSaleInvoiceToFirestore(s).catch(() => {});
@@ -519,8 +576,57 @@ function ABMSAppContent() {
             }
           });
         }
+        const needCleanupPush =
+          cleanupRes.changed || localStorage.getItem(NA_GEMS_CLEANUP_SYNC_KEY) !== 'done';
+        if (needCleanupPush) {
+          const invCleanToPush = cleanupRes.changed
+            ? cleanupRes.updatedInventory
+            : effectiveDb.inventory;
+          const purCleanToPush = cleanupRes.changed
+            ? cleanupRes.updatedPurchases
+            : effectiveDb.purchases;
+          Promise.all([
+            syncItemsInChunks(invCleanToPush, syncInventoryItemToFirestore, 20),
+            syncItemsInChunks(purCleanToPush, syncPurchaseToFirestore, 20),
+            pushWorkspaceSnapshotToFirestore(effectiveDb).catch(() => {}),
+          ]).then(() => {
+            try {
+              localStorage.setItem(NA_GEMS_CLEANUP_SYNC_KEY, 'done');
+            } catch {
+              // Ignore storage quota errors
+            }
+          });
+        }
+        if (na221Res.deleted) {
+          Promise.all([
+            ...na221Res.deletedInventoryIds.map((id) =>
+              deleteInventoryItemFromFirestore(id).catch(() => {}),
+            ),
+            ...na221Res.deletedPurchaseIds.map((id) =>
+              deletePurchaseFromFirestore(id).catch(() => {}),
+            ),
+            ...na221Res.deletedAuditIds.map((id) =>
+              deleteRozanaEntryFromFirestore(id).catch(() => {}),
+            ),
+            pushWorkspaceSnapshotToFirestore(effectiveDb).catch(() => {}),
+          ]).then(() => {
+            try {
+              localStorage.setItem(NA_GEMS_DELETE_NA221_SYNC_KEY, 'done');
+            } catch {
+              // Ignore storage quota errors
+            }
+          });
+        }
       }
-      if (batchImUpsert.changed) {
+      if (na221Res.deleted) {
+        setQrBanner(
+          `Duplicate NA-221 deleted (Mix Glass Black Oval), NA-220 preserved • Stock: ${na221Res.remainingStockQty} ${na221Res.remainingUnit} • Vendor reduced: ${na221Res.vendorAmountReducedPkr > 0 ? `Rs ${na221Res.vendorAmountReducedPkr.toLocaleString('en-US')}` : `${na221Res.vendorAmountReducedRmb.toFixed(2)} RMB`}`,
+        );
+      } else if (cleanupRes.changed) {
+        setQrBanner(
+          `Inventory Updated: ${cleanupRes.report.skuRange} • ${cleanupRes.report.movedOutOfMixed} categorized • ${cleanupRes.report.pcsCount} Pcs / ${cleanupRes.report.gramCount} Gram (0 KG)`,
+        );
+      } else if (batchImUpsert.changed) {
         setQrBanner(
           `N.A Gems Batch # ${NA_GEMS_BATCH_IM}: ${batchImUpsert.addedInventoryCount} added, ${batchImUpsert.updatedInventoryCount} updated • Total ${formatRmbAmount(batchImUpsert.totalRmb)}`,
         );
@@ -1142,7 +1248,7 @@ function ABMSAppContent() {
           action: `N.A Gems Batch # ${NA_GEMS_BATCH_IM} RMB Purchase: ${batchImUpsert.addedInventoryCount} added, ${batchImUpsert.updatedInventoryCount} updated, Total ${formatRmbAmount(batchImUpsert.totalRmb)}`,
         });
       }
-      let effectiveDb: ABMSDatabase =
+      const preCleanupLoginDb: ABMSDatabase =
         partyUpsert.changed || batchAamUpsert.changed || batchImUpsert.changed
           ? {
               ...repairRes.db,
@@ -1152,6 +1258,30 @@ function ABMSAppContent() {
               auditLogs: loginAuditLogs.slice(0, 300),
             }
           : repairRes.db;
+      const cleanupLoginRes = runNaGemsInventoryCleanup(preCleanupLoginDb, belongsToOwner);
+      if (cleanupLoginRes.changed) {
+        loginAuditLogs.unshift({
+          id: `audit_na_gems_cleanup_${Date.now()}`,
+          time: formatPKTDateTime(),
+          user: 'System',
+          action: `N.A Gems Inventory Cleanup: ${cleanupLoginRes.report.skuRange}, ${cleanupLoginRes.report.movedOutOfMixed} categorized, ${cleanupLoginRes.report.pcsCount} Pcs / ${cleanupLoginRes.report.gramCount} Gram (0 KG)`,
+        });
+      }
+      const postCleanupLoginDb: ABMSDatabase = cleanupLoginRes.changed
+        ? { ...cleanupLoginRes.db, auditLogs: loginAuditLogs.slice(0, 300) }
+        : preCleanupLoginDb;
+      const na221LoginRes = removeDuplicateNa221(postCleanupLoginDb, belongsToOwner);
+      if (na221LoginRes.deleted) {
+        loginAuditLogs.unshift({
+          id: `audit_na221_delete_${Date.now()}`,
+          time: formatPKTDateTime(),
+          user: 'System',
+          action: `Deleted duplicate NA-221 (Mix Glass Black Oval), kept NA-220 • Stock: ${na221LoginRes.remainingStockQty} ${na221LoginRes.remainingUnit} • Vendor reduced: PKR ${na221LoginRes.vendorAmountReducedPkr} / ${na221LoginRes.vendorAmountReducedRmb} RMB`,
+        });
+      }
+      let effectiveDb: ABMSDatabase = na221LoginRes.deleted
+        ? { ...na221LoginRes.db, auditLogs: loginAuditLogs.slice(0, 300) }
+        : postCleanupLoginDb;
       if (repairRes.changed && cred.user.emailVerified) {
         repairRes.fixedSales.forEach((s) => {
           syncSaleInvoiceToFirestore(s).catch(() => {});
@@ -1225,8 +1355,57 @@ function ABMSAppContent() {
             }
           });
         }
+        const needCleanupLoginPush =
+          cleanupLoginRes.changed || localStorage.getItem(NA_GEMS_CLEANUP_SYNC_KEY) !== 'done';
+        if (needCleanupLoginPush) {
+          const invCleanToPush = cleanupLoginRes.changed
+            ? cleanupLoginRes.updatedInventory
+            : effectiveDb.inventory;
+          const purCleanToPush = cleanupLoginRes.changed
+            ? cleanupLoginRes.updatedPurchases
+            : effectiveDb.purchases;
+          Promise.all([
+            syncItemsInChunks(invCleanToPush, syncInventoryItemToFirestore, 20),
+            syncItemsInChunks(purCleanToPush, syncPurchaseToFirestore, 20),
+            pushWorkspaceSnapshotToFirestore(effectiveDb).catch(() => {}),
+          ]).then(() => {
+            try {
+              localStorage.setItem(NA_GEMS_CLEANUP_SYNC_KEY, 'done');
+            } catch {
+              // Ignore storage quota errors
+            }
+          });
+        }
+        if (na221LoginRes.deleted) {
+          Promise.all([
+            ...na221LoginRes.deletedInventoryIds.map((id) =>
+              deleteInventoryItemFromFirestore(id).catch(() => {}),
+            ),
+            ...na221LoginRes.deletedPurchaseIds.map((id) =>
+              deletePurchaseFromFirestore(id).catch(() => {}),
+            ),
+            ...na221LoginRes.deletedAuditIds.map((id) =>
+              deleteRozanaEntryFromFirestore(id).catch(() => {}),
+            ),
+            pushWorkspaceSnapshotToFirestore(effectiveDb).catch(() => {}),
+          ]).then(() => {
+            try {
+              localStorage.setItem(NA_GEMS_DELETE_NA221_SYNC_KEY, 'done');
+            } catch {
+              // Ignore storage quota errors
+            }
+          });
+        }
       }
-      if (batchImUpsert.changed) {
+      if (na221LoginRes.deleted) {
+        setQrBanner(
+          `Duplicate NA-221 deleted (Mix Glass Black Oval), NA-220 preserved • Stock: ${na221LoginRes.remainingStockQty} ${na221LoginRes.remainingUnit} • Vendor reduced: ${na221LoginRes.vendorAmountReducedPkr > 0 ? `Rs ${na221LoginRes.vendorAmountReducedPkr.toLocaleString('en-US')}` : `${na221LoginRes.vendorAmountReducedRmb.toFixed(2)} RMB`}`,
+        );
+      } else if (cleanupLoginRes.changed) {
+        setQrBanner(
+          `Inventory Updated: ${cleanupLoginRes.report.skuRange} • ${cleanupLoginRes.report.movedOutOfMixed} categorized • ${cleanupLoginRes.report.pcsCount} Pcs / ${cleanupLoginRes.report.gramCount} Gram (0 KG)`,
+        );
+      } else if (batchImUpsert.changed) {
         setQrBanner(
           `N.A Gems Batch # ${NA_GEMS_BATCH_IM}: ${batchImUpsert.addedInventoryCount} added, ${batchImUpsert.updatedInventoryCount} updated • Total ${formatRmbAmount(batchImUpsert.totalRmb)}`,
         );
@@ -1432,6 +1611,7 @@ function ABMSAppContent() {
       screen !== 'invoice_panel' &&
       screen !== 'ledger_assistant' &&
       screen !== 'birthstone_zaicha' &&
+      screen !== 'production' &&
       screen !== 'sale_return' &&
       screen !== 'settings' &&
       currentUser.role !== 'Owner' &&
@@ -2294,17 +2474,75 @@ function ABMSAppContent() {
   };
 
   const handleDownloadFullExcel = async () => {
-    if (!currentUser?.email) {
+    if (!isAuthorizedExcelUser(currentUser?.email)) {
       setExcelErrorBanner(getUnauthorizedExcelMessage(language));
       return;
     }
-    const res = await downloadFullSoftwareExcel(db, language, currentUser.email);
+    const res = await downloadFullSoftwareExcel(db, language, currentUser!.email);
     if (!res.ok) {
       setExcelErrorBanner(res.error || getUnauthorizedExcelMessage(language));
       return;
     }
     setExcelErrorBanner('');
     updateDatabase((prev) => prev, 'Downloaded Excel Workbook');
+  };
+
+  const handleCommitExcelImport = async (params: {
+    parsed: ExcelImportParseResult;
+    mode: ExcelImportMode;
+    mergeExisting: boolean;
+  }): Promise<ApplyExcelImportResult> => {
+    const res = applyExcelImport({
+      db,
+      parsed: params.parsed,
+      mode: params.mode,
+      mergeExisting: params.mergeExisting,
+      currentUser: currentUser!,
+    });
+    if (!res.ok) return res;
+
+    updateDatabase(
+      () => res.nextDb,
+      `Excel Import (${res.batch.mode === 'opening_stock' ? 'Opening Stock' : 'Purchase'}): ${res.summary.importedCount} rows from ${res.batch.fileName}`,
+    );
+
+    await Promise.all([
+      syncExcelImportBatchToFirestore(res.batch).catch(() => {}),
+      res.createdItems.length > 0
+        ? syncItemsInChunks(res.createdItems, syncInventoryItemToFirestore, 20).catch(() => {})
+        : Promise.resolve(),
+      res.updatedItems.length > 0
+        ? syncItemsInChunks(res.updatedItems, syncInventoryItemToFirestore, 20).catch(() => {})
+        : Promise.resolve(),
+      res.createdPurchases.length > 0
+        ? syncItemsInChunks(res.createdPurchases, syncPurchaseToFirestore, 20).catch(() => {})
+        : Promise.resolve(),
+      res.createdVendors.length > 0
+        ? syncItemsInChunks(res.createdVendors, syncPartyToFirestore, 20).catch(() => {})
+        : Promise.resolve(),
+    ]);
+    return res;
+  };
+
+  const handleUndoExcelImportBatch = async (
+    batchId: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const res = undoExcelImportBatch(db, batchId);
+    if (!res.ok) return { ok: false, error: res.error };
+
+    updateDatabase(() => res.nextDb, `Undo Excel Import batch: ${batchId}`);
+
+    await Promise.all([
+      res.updatedBatch
+        ? syncExcelImportBatchToFirestore(res.updatedBatch).catch(() => {})
+        : Promise.resolve(),
+      res.restoredItems.length > 0
+        ? syncItemsInChunks(res.restoredItems, syncInventoryItemToFirestore, 20).catch(() => {})
+        : Promise.resolve(),
+      ...res.deletedItemIds.map((id) => deleteInventoryItemFromFirestore(id).catch(() => {})),
+      ...res.deletedPurchaseIds.map((id) => deletePurchaseFromFirestore(id).catch(() => {})),
+    ]);
+    return { ok: true };
   };
 
   const handleCreateInvoiceFromOnlineOrder = (order: OnlineOrder) => {
@@ -2585,39 +2823,111 @@ function ABMSAppContent() {
           <PurchaseScreen
             db={db}
             currentUser={currentUser}
-            onAddPurchase={(purchase, inventoryItem, costAuditRecord) => {
+            onAddPurchase={async (purchase, inventoryItem, costAuditRecord, options) => {
+              const isMerge = options?.mode === 'merge_existing';
+              const newVendorId = `vend_${Date.now()}`;
+              let createdVendor: PartyRecord | undefined;
               updateDatabase((prev) => {
                 const hasVendor = prev.parties.some(
                   (p) =>
                     p.type === 'vendor' &&
                     p.name.trim().toLowerCase() === purchase.supplier.trim().toLowerCase(),
                 );
+                if (!hasVendor && purchase.supplier.trim()) {
+                  createdVendor = {
+                    id: newVendorId,
+                    type: 'vendor',
+                    name: purchase.supplier.trim(),
+                    phone: '',
+                    city: '',
+                    openingBalance: 0,
+                  };
+                }
+                const newNum = extractSkuNumber(inventoryItem.sku, NA_GEMS_SKU_PREFIX);
+                const nextLastSku = Math.max(Number(prev.masterData.lastSkuNumber) || 0, newNum);
+                const nextInventory = isMerge
+                  ? prev.inventory.map((i) => (i.id === inventoryItem.id ? inventoryItem : i))
+                  : [inventoryItem, ...prev.inventory];
                 return {
                   ...prev,
+                  masterData: {
+                    ...prev.masterData,
+                    lastSkuNumber: nextLastSku > 0 ? nextLastSku : prev.masterData.lastSkuNumber,
+                  },
                   purchases: [purchase, ...prev.purchases],
-                  inventory: [inventoryItem, ...prev.inventory],
+                  inventory: nextInventory,
                   costAuditHistory: costAuditRecord
                     ? [costAuditRecord, ...(prev.costAuditHistory || [])]
                     : prev.costAuditHistory || [],
-                  parties:
-                    hasVendor || !purchase.supplier.trim()
-                      ? prev.parties
-                      : [
-                          ...prev.parties,
-                          {
-                            id: `vend_${Date.now()}`,
-                            type: 'vendor',
-                            name: purchase.supplier.trim(),
-                            phone: '',
-                            city: '',
-                            openingBalance: 0,
-                          },
-                        ],
+                  parties: createdVendor ? [...prev.parties, createdVendor] : prev.parties,
                 };
-              }, `Purchase saved: ${purchase.sku} (${purchase.name}, Qty ${purchase.qty})`);
-              if (costAuditRecord) {
-                syncCostAuditToFirestore(costAuditRecord).catch(() => {});
-              }
+              }, isMerge
+                ? `Purchase merged into existing SKU: ${purchase.sku} (${purchase.name}, +${purchase.qty})`
+                : `Purchase saved: ${purchase.sku} (${purchase.name}, Qty ${purchase.qty})`);
+              await Promise.all([
+                syncInventoryItemToFirestore(inventoryItem).catch(() => {}),
+                syncPurchaseToFirestore(purchase).catch(() => {}),
+                createdVendor ? syncPartyToFirestore(createdVendor).catch(() => {}) : Promise.resolve(),
+                costAuditRecord ? syncCostAuditToFirestore(costAuditRecord).catch(() => {}) : Promise.resolve(),
+              ]);
+            }}
+            onDeleteDuplicateEntry={async ({ source, sku, purchaseId, inventoryId, itemName }) => {
+              const deletedAuditIds: string[] = [];
+              let deletedInvIdToSync: string | undefined = inventoryId;
+              updateDatabase((prev) => {
+                const delNum = extractSkuNumber(sku, NA_GEMS_SKU_PREFIX);
+                let maxNum = Math.max(Number(prev.masterData.lastSkuNumber) || 0, delNum);
+                for (const it of prev.inventory) {
+                  const n = extractSkuNumber(it.sku, NA_GEMS_SKU_PREFIX);
+                  if (n > maxNum) maxNum = n;
+                }
+                const nextPurchases =
+                  source === 'purchase' && purchaseId
+                    ? prev.purchases.filter((p) => p.id !== purchaseId)
+                    : prev.purchases;
+                const invTarget =
+                  source === 'inventory' && inventoryId
+                    ? inventoryId
+                    : prev.inventory.find(
+                        (it) =>
+                          it.sku.trim().toUpperCase() === sku.trim().toUpperCase() &&
+                          it.name.trim().toLowerCase() === itemName.trim().toLowerCase(),
+                      )?.id;
+                if (source === 'purchase' && invTarget && prev.inventory.filter((it) => it.sku.trim().toUpperCase() === sku.trim().toUpperCase()).length === 1) {
+                  const remainingPurSameSku = nextPurchases.some(
+                    (p) => p.sku.trim().toUpperCase() === sku.trim().toUpperCase(),
+                  );
+                  if (!remainingPurSameSku) {
+                    deletedInvIdToSync = invTarget;
+                  }
+                }
+                const nextInventory = deletedInvIdToSync
+                  ? prev.inventory.filter((i) => i.id !== deletedInvIdToSync)
+                  : prev.inventory;
+                const nextAudits = (prev.costAuditHistory || []).filter((c) => {
+                  const shouldRemove =
+                    (deletedInvIdToSync && c.itemId === deletedInvIdToSync) ||
+                    (c.sku.trim().toUpperCase() === sku.trim().toUpperCase() &&
+                      c.itemName.trim().toLowerCase() === itemName.trim().toLowerCase());
+                  if (shouldRemove) deletedAuditIds.push(c.id);
+                  return !shouldRemove;
+                });
+                return {
+                  ...prev,
+                  masterData: {
+                    ...prev.masterData,
+                    lastSkuNumber: maxNum > 0 ? maxNum : prev.masterData.lastSkuNumber,
+                  },
+                  purchases: nextPurchases,
+                  inventory: nextInventory,
+                  costAuditHistory: nextAudits,
+                };
+              }, `Manually deleted duplicate entry: ${sku} (${itemName})`);
+              await Promise.all([
+                purchaseId ? deletePurchaseFromFirestore(purchaseId).catch(() => {}) : Promise.resolve(),
+                deletedInvIdToSync ? deleteInventoryItemFromFirestore(deletedInvIdToSync).catch(() => {}) : Promise.resolve(),
+                ...deletedAuditIds.map((aid) => deleteRozanaEntryFromFirestore(aid).catch(() => {})),
+              ]);
             }}
             onOpenSticker={(item) => setStickerItem(item)}
             onAddMasterAttribute={handleAddMasterAttribute}
@@ -2641,24 +2951,36 @@ function ABMSAppContent() {
                 `Updated RMB to PKR rate: ${rate}`,
               )
             }
-            onUpdateItem={(updated) =>
+            onUpdateItem={(updated) => {
               updateDatabase(
                 (prev) => ({
                   ...prev,
                   inventory: prev.inventory.map((i) => (i.id === updated.id ? updated : i)),
                 }),
                 `Updated inventory item: ${updated.sku} (${updated.name})`,
-              )
-            }
-            onDeleteItem={(itemId) =>
-              updateDatabase(
-                (prev) => ({
+              );
+              syncInventoryItemToFirestore(updated).catch(() => {});
+            }}
+            onDeleteItem={(itemId) => {
+              updateDatabase((prev) => {
+                const deleted = prev.inventory.find((i) => i.id === itemId);
+                const delNum = deleted ? extractSkuNumber(deleted.sku, NA_GEMS_SKU_PREFIX) : 0;
+                let maxNum = Math.max(Number(prev.masterData.lastSkuNumber) || 0, delNum);
+                for (const it of prev.inventory) {
+                  const n = extractSkuNumber(it.sku, NA_GEMS_SKU_PREFIX);
+                  if (n > maxNum) maxNum = n;
+                }
+                return {
                   ...prev,
+                  masterData: {
+                    ...prev.masterData,
+                    lastSkuNumber: maxNum > 0 ? maxNum : prev.masterData.lastSkuNumber,
+                  },
                   inventory: prev.inventory.filter((i) => i.id !== itemId),
-                }),
-                `Deleted inventory item ID: ${itemId}`,
-              )
-            }
+                };
+              }, `Deleted inventory item ID: ${itemId}`);
+              deleteInventoryItemFromFirestore(itemId).catch(() => {});
+            }}
             onOpenSticker={(item) => setStickerItem(item)}
             onAddMasterAttribute={handleAddMasterAttribute}
             onAddCostAuditRecord={handleAddCostAuditRecord}
@@ -2669,12 +2991,76 @@ function ABMSAppContent() {
             onCancelDamageEntry={handleCancelDamageEntry}
             onCreateStockAdjustment={handleCreateStockAdjustment}
             onCancelStockAdjustment={handleCancelStockAdjustment}
+            onCommitExcelImport={handleCommitExcelImport}
+            onUndoExcelImportBatch={handleUndoExcelImportBatch}
           />
         )}
 
         {activeScreen === 'ledger_assistant' && <LedgerAssistantScreen db={db} />}
 
         {activeScreen === 'birthstone_zaicha' && <BirthstoneZaichaScreen />}
+
+        {activeScreen === 'production' && (
+          <ProductionScreen
+            db={db}
+            currentUser={currentUser}
+            onCreateOrder={async (params) => {
+              const res = applyCreateProductionOrder(db, params);
+              updateDatabase(
+                () => res.db,
+                `Production me gaya: ${res.order.prodNo} (${res.order.ringDesignName}, Karigar: ${res.order.karigarName})`,
+              );
+              await Promise.all([
+                res.isNewKarigar ? syncKarigarToFirestore(res.karigar).catch(() => {}) : Promise.resolve(),
+                syncProductionOrderToFirestore(res.order).catch(() => {}),
+                ...res.updatedInventory.map((it) => syncInventoryItemToFirestore(it).catch(() => {})),
+              ]);
+            }}
+            onReceiveOrder={async (params) => {
+              const res = applyReceiveProduction(db, params);
+              updateDatabase(
+                () => res.db,
+                `Production receive: ${res.order.prodNo} — ${res.receiveRecord.ringsProduced} Pcs @ Cost Rs ${res.receiveRecord.costPerRingPkr}/ring (Mazdori Rs ${res.receiveRecord.mazdoriPerRing}) → ${res.ringItem.sku}`,
+              );
+              await Promise.all([
+                syncProductionOrderToFirestore(res.order).catch(() => {}),
+                ...res.updatedInventory.map((it) => syncInventoryItemToFirestore(it).catch(() => {})),
+              ]);
+            }}
+            onEditOrder={async (params) => {
+              const res = applyEditProductionOrder(db, params);
+              updateDatabase(
+                () => res.db,
+                `Production updated: ${res.order.prodNo} (${res.order.ringDesignName})`,
+              );
+              await Promise.all([
+                syncProductionOrderToFirestore(res.order).catch(() => {}),
+                ...res.updatedInventory.map((it) => syncInventoryItemToFirestore(it).catch(() => {})),
+              ]);
+            }}
+            onDeleteOrder={async (orderId) => {
+              const target = (db.productionOrders || []).find((o) => o.id === orderId);
+              const res = applyDeleteProductionOrder(db, orderId);
+              updateDatabase(
+                () => res.db,
+                `Production deleted: ${target?.prodNo || orderId} (stock & karigar ledger reversed)`,
+              );
+              await Promise.all([
+                deleteRozanaEntryFromFirestore(orderId).catch(() => {}),
+                ...res.updatedInventory.map((it) => syncInventoryItemToFirestore(it).catch(() => {})),
+                ...res.deletedInventoryIds.map((id) => deleteInventoryItemFromFirestore(id).catch(() => {})),
+              ]);
+            }}
+            onPayKarigar={async (params) => {
+              const res = applyKarigarPayment(db, params);
+              updateDatabase(
+                () => res.db,
+                `Karigar mazdori payment: ${params.karigarName} Rs ${res.payment.amount} (${params.method})`,
+              );
+              await syncKarigarPaymentToFirestore(res.payment).catch(() => {});
+            }}
+          />
+        )}
 
         {activeScreen === 'shipments' && (
           <ShipmentsScreen
@@ -2895,6 +3281,22 @@ function ABMSAppContent() {
                 'Updated Master Data lists',
               )
             }
+            onMoveSubCategoryItems={(fromCat, fromSub, toSub) => {
+              const { nextInventory, movedItems } = moveSubCategoryItems(
+                db.inventory,
+                fromCat,
+                fromSub,
+                toSub,
+              );
+              if (movedItems.length > 0) {
+                updateDatabase(
+                  (prev) => ({ ...prev, inventory: nextInventory }),
+                  `Moved ${movedItems.length} item(s) from "${fromCat} · ${fromSub}" to "${toSub || 'No Sub-Category'}"`,
+                );
+                syncItemsInChunks(movedItems, syncInventoryItemToFirestore, 20).catch(() => {});
+              }
+              return movedItems.length;
+            }}
             onToggleOnlineActive={(active) =>
               updateDatabase(
                 (prev) => ({

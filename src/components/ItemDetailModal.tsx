@@ -3,6 +3,11 @@ import { Image as ImageIcon, Package, TrendingDown, X } from 'lucide-react';
 import type { InventoryItem } from '../types/abms';
 import type { OrderSuggestionRow } from '../utils/ledgerAssistant';
 import { formatPKR } from '../utils/calculations';
+import {
+  extractOldSku,
+  getUnitBadgeClasses,
+  normalizeUnitLabel,
+} from '../utils/naGemsInventoryCleanup';
 
 interface ItemDetailModalProps {
   item: InventoryItem | null;
@@ -10,6 +15,18 @@ interface ItemDetailModalProps {
   suggestion?: OrderSuggestionRow | null;
   isUr?: boolean;
   onClose: () => void;
+  onEdit?: (item: InventoryItem) => void;
+}
+
+function formatRmbExact(value: number): string {
+  const num = Number(value) || 0;
+  if (num <= 0) return '—';
+  // Keep up to 6 decimals without trailing zeros (minimum 2 decimals)
+  const fixed6 = num.toFixed(6).replace(/0+$/, '');
+  const parts = fixed6.split('.');
+  if (parts.length === 1) return `${parts[0]}.00 RMB`;
+  if (parts[1].length < 2) return `${parts[0]}.${parts[1].padEnd(2, '0')} RMB`;
+  return `${parts[0]}.${parts[1]} RMB`;
 }
 
 export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
@@ -18,6 +35,7 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
   suggestion,
   isUr = false,
   onClose,
+  onEdit,
 }) => {
   useEffect(() => {
     if (!item) return;
@@ -30,6 +48,10 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
 
   if (!item) return null;
 
+  const unitLabel = normalizeUnitLabel(item.unit);
+  const oldSku = extractOldSku(item.remarks, item.oldSku);
+  const rateRmb = Number(item.centRmb) || 0;
+  const amountRmb = Number((Math.max(0, item.inHand) * Math.max(0, rateRmb)).toFixed(2));
   const available = Math.max(0, Number((item.inHand - reservedQty).toFixed(3)));
   const last30Sale = suggestion?.last30DaysSaleQty ?? 0;
   const dailyAvg = suggestion?.dailyAvgSale ?? 0;
@@ -79,8 +101,20 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-[#243B61] pb-3">
-          <div className="min-w-0">
-            <p className="text-xs font-mono-num font-bold text-[#D4AF37]">{item.sku}</p>
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-mono-num font-bold text-[#D4AF37]">
+                Naya Code: {item.sku}
+              </span>
+              {oldSku && (
+                <span className="rounded border border-[#243B61] bg-[#0A1628] px-1.5 py-0.5 text-[10px] font-mono-num text-slate-300">
+                  Purana Code: {oldSku}
+                </span>
+              )}
+              <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${getUnitBadgeClasses(unitLabel)}`}>
+                {unitLabel}
+              </span>
+            </div>
             <h3 className="text-base sm:text-lg font-bold text-white break-words">
               {item.name || '—'}
             </h3>
@@ -95,9 +129,9 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
           </button>
         </div>
 
-        {/* Photo (ONLY shown in Detail view, never in list!) */}
+        {/* Photo + Attributes */}
         <div className="flex flex-col sm:flex-row gap-4 items-center sm:items-start">
-          <div className="w-32 h-32 rounded-xl border border-[#243B61] bg-[#0A1628] overflow-hidden shrink-0 flex flex-col items-center justify-center text-slate-500">
+          <div className="w-28 h-28 rounded-xl border border-[#243B61] bg-[#0A1628] overflow-hidden shrink-0 flex flex-col items-center justify-center text-slate-500">
             {item.photoUrl ? (
               <img
                 src={item.photoUrl}
@@ -106,7 +140,7 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
               />
             ) : (
               <>
-                <ImageIcon className="w-8 h-8 mb-1 opacity-50" />
+                <ImageIcon className="w-7 h-7 mb-1 opacity-50" />
                 <span className="text-[11px]">{isUr ? 'کوئی تصویر نہیں' : 'No Photo'}</span>
               </>
             )}
@@ -122,6 +156,10 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
               <p className="font-semibold text-white">{item.subCategory || '—'}</p>
             </div>
             <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2">
+              <p className="text-[10px] text-slate-400">Colour</p>
+              <p className="font-semibold text-white">{item.colour || '—'}</p>
+            </div>
+            <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2">
               <p className="text-[10px] text-slate-400">Shape</p>
               <p className="font-semibold text-white">{item.shape || '—'}</p>
             </div>
@@ -130,53 +168,72 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
               <p className="font-semibold text-white">{item.size || '—'}</p>
             </div>
             <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2">
-              <p className="text-[10px] text-slate-400">Colour</p>
-              <p className="font-semibold text-white">{item.colour || '—'}</p>
-            </div>
-            <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2">
-              <p className="text-[10px] text-slate-400">Sale Price</p>
-              <p className="font-semibold font-mono-num text-[#D4AF37]">
-                {formatPKR(item.salePricePkr)}
-              </p>
+              <p className="text-[10px] text-slate-400">Batch #</p>
+              <p className="font-semibold text-[#D4AF37]">{item.batch || '—'}</p>
             </div>
           </div>
         </div>
 
-        {/* Stock & 30-day Sale Stats */}
+        {/* Quantity, Rate, Amount, Sale Price */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
           <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2.5">
             <p className="text-[10px] text-slate-400 inline-flex items-center gap-1">
-              <Package className="w-3 h-3" /> Current Stock
+              <Package className="w-3 h-3" /> Quantity
             </p>
             <p className="mt-0.5 text-sm font-bold font-mono-num text-emerald-300">
-              {item.inHand} {item.unit}
+              {item.inHand}{' '}
+              <span className={`inline-block rounded px-1 py-0.2 text-[10px] font-bold ${getUnitBadgeClasses(unitLabel)}`}>
+                {unitLabel}
+              </span>
             </p>
             {reservedQty > 0 && (
               <p className="text-[10px] text-amber-300 font-mono-num">
-                Avail: {available} {item.unit}
+                Avail: {available} {unitLabel}
               </p>
             )}
           </div>
 
           <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2.5">
-            <p className="text-[10px] text-slate-400">Last 30 Days Sale</p>
+            <p className="text-[10px] text-slate-400">Rate (RMB)</p>
+            <p className="mt-0.5 text-sm font-bold font-mono-num text-sky-300 break-all">
+              {formatRmbExact(rateRmb)}
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2.5">
+            <p className="text-[10px] text-slate-400">Amount (RMB)</p>
+            <p className="mt-0.5 text-sm font-bold font-mono-num text-[#D4AF37]">
+              {amountRmb > 0 ? `${amountRmb.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} RMB` : '—'}
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2.5">
+            <p className="text-[10px] text-slate-400">Sale Price (PKR)</p>
             <p className="mt-0.5 text-sm font-bold font-mono-num text-white">
-              {last30Sale > 0 ? `${last30Sale} ${item.unit}` : 'No Sale'}
+              {item.salePricePkr > 0 ? formatPKR(item.salePricePkr) : '—'}
             </p>
           </div>
+        </div>
 
-          <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2.5">
-            <p className="text-[10px] text-slate-400">Daily Avg Sale</p>
-            <p className="mt-0.5 text-sm font-bold font-mono-num text-sky-300">
-              {dailyAvg > 0 ? `${Number(dailyAvg.toFixed(2))} ${item.unit}` : '0'}
+        {/* 30-day Sale Stats */}
+        <div className="grid grid-cols-3 gap-2 text-xs">
+          <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2">
+            <p className="text-[10px] text-slate-400">Last 30d Sale</p>
+            <p className="font-bold font-mono-num text-white">
+              {last30Sale > 0 ? `${last30Sale} ${unitLabel}` : 'No Sale'}
             </p>
           </div>
-
-          <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2.5">
+          <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2">
+            <p className="text-[10px] text-slate-400">Daily Avg</p>
+            <p className="font-bold font-mono-num text-sky-300">
+              {dailyAvg > 0 ? `${Number(dailyAvg.toFixed(2))} ${unitLabel}` : '0'}
+            </p>
+          </div>
+          <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2">
             <p className="text-[10px] text-slate-400 inline-flex items-center gap-1">
               <TrendingDown className="w-3 h-3" /> Stock Left
             </p>
-            <p className="mt-0.5 text-sm font-bold font-mono-num text-amber-300">
+            <p className="font-bold font-mono-num text-amber-300">
               {daysLeft !== null ? `${daysLeft} Din` : '—'}
             </p>
           </div>
@@ -188,8 +245,36 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
           <span className="text-xs font-semibold">{orderMessage}</span>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 pt-1">
-          <span>Batch: {item.batch || '—'} · Supplier: {item.supplier || '—'}</span>
+        <div className="rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-[11px] text-slate-300 space-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong className="text-slate-400">Vendor:</strong> {item.supplier || '—'}
+            </span>
+            <span>
+              <strong className="text-slate-400">Batch #:</strong> {item.batch || '—'}
+            </span>
+          </div>
+          {item.remarks && (
+            <p className="text-slate-400 break-words">
+              <strong>Remarks:</strong> {item.remarks}
+            </p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          {onEdit && (
+            <button
+              type="button"
+              onClick={() => {
+                const copy = { ...item };
+                onClose();
+                onEdit(copy);
+              }}
+              className="rounded-lg border border-[#D4AF37] px-4 py-1.5 text-xs font-bold text-[#D4AF37] hover:bg-[#D4AF37]/15 cursor-pointer"
+            >
+              {isUr ? 'ترمیم کریں' : 'Edit Item'}
+            </button>
+          )}
           <button
             type="button"
             onClick={onClose}
@@ -202,3 +287,4 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
     </div>
   );
 };
+

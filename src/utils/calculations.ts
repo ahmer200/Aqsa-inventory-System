@@ -128,16 +128,36 @@ export function getShipmentStatus(amount: number, paid: number): 'Paid' | 'Parti
   return 'Unpaid';
 }
 
-export function generateNextSku(inventory: InventoryItem[]): string {
-  let maxNum = 0;
+export function generateNextSku(
+  inventory: InventoryItem[],
+  options?: { prefix?: string; lastSkuNumber?: number },
+): string {
+  const hasNaCodes = inventory.some((item) => /^NA-\d+$/i.test((item.sku || '').trim()));
+  const prefix = (options?.prefix || (hasNaCodes ? 'NA' : 'ABMS')).trim().toUpperCase();
+  let maxNum = Math.max(0, Number(options?.lastSkuNumber) || 0);
+  const re = new RegExp(`^${prefix}-(\\d+)$`, 'i');
+  const legacyRe = /^(?:NA|ABMS)-(\d+)$/i;
+
   for (const item of inventory) {
-    const match = /^ABMS-(\d+)$/i.exec(item.sku.trim());
+    const match = re.exec((item.sku || '').trim());
     if (match) {
       const n = Number(match[1]);
       if (n > maxNum) maxNum = n;
     }
+    if (prefix === 'NA') {
+      const remarkMatch = /Purana\s*Code:\s*(?:NA|ABMS)-(\d+)/i.exec(item.remarks || '');
+      if (remarkMatch) {
+        const rn = Number(remarkMatch[1]);
+        if (rn > maxNum) maxNum = rn;
+      }
+      const oldMatch = legacyRe.exec((item.oldSku || '').trim());
+      if (oldMatch) {
+        const on = Number(oldMatch[1]);
+        if (on > maxNum) maxNum = on;
+      }
+    }
   }
-  return `ABMS-${String(maxNum + 1).padStart(3, '0')}`;
+  return `${prefix}-${String(maxNum + 1).padStart(3, '0')}`;
 }
 
 export function generateNextInvoiceNo(sales: SaleInvoice[]): string {
@@ -842,6 +862,171 @@ export function canDeleteCategory(
     };
   }
 
+  return { ok: true };
+}
+
+export function countItemsInSubCategory(
+  categoryName: string,
+  subCategoryName: string,
+  inventory: InventoryItem[],
+): number {
+  const cleanCat = categoryName.trim().toLowerCase();
+  const cleanSub = subCategoryName.trim().toLowerCase();
+  if (!cleanCat || !cleanSub) return 0;
+  return inventory.filter(
+    (it) =>
+      it.category.trim().toLowerCase() === cleanCat &&
+      (it.subCategory || '').trim().toLowerCase() === cleanSub,
+  ).length;
+}
+
+export function canDeleteSubCategory(
+  subCat: SubCategoryItem,
+  inventory: InventoryItem[],
+  purchases: PurchaseRecord[],
+): { ok: boolean; itemCount: number; purchaseCount: number; reason?: string } {
+  const cleanCat = subCat.category.trim().toLowerCase();
+  const cleanSub = subCat.name.trim().toLowerCase();
+  const itemCount = countItemsInSubCategory(subCat.category, subCat.name, inventory);
+  const purchaseCount = purchases.filter(
+    (p) =>
+      p.category.trim().toLowerCase() === cleanCat &&
+      (p.subCategory || '').trim().toLowerCase() === cleanSub,
+  ).length;
+  if (itemCount > 0 || purchaseCount > 0) {
+    return {
+      ok: false,
+      itemCount,
+      purchaseCount,
+      reason: `Is sub-category me ${itemCount} item${itemCount === 1 ? '' : 's'} hain${
+        purchaseCount > 0 ? ` (${purchaseCount} purchase record)` : ''
+      }, is liye delete nahi ho sakti. Pehle items kisi doosri sub-category me move karein.`,
+    };
+  }
+  return { ok: true, itemCount: 0, purchaseCount: 0 };
+}
+
+/** Moves items strictly matching (fromCategory, fromSubCategory) to toSubCategory, changing ONLY subCategory. */
+export function moveSubCategoryItems(
+  inventory: InventoryItem[],
+  fromCategory: string,
+  fromSubCategory: string,
+  toSubCategory: string,
+): { nextInventory: InventoryItem[]; movedItems: InventoryItem[] } {
+  const cleanCat = fromCategory.trim().toLowerCase();
+  const cleanFrom = fromSubCategory.trim().toLowerCase();
+  const cleanTo = toSubCategory.trim();
+  const movedItems: InventoryItem[] = [];
+  const nextInventory = inventory.map((it) => {
+    if (
+      it.category.trim().toLowerCase() === cleanCat &&
+      (it.subCategory || '').trim().toLowerCase() === cleanFrom
+    ) {
+      const updated = { ...it, subCategory: cleanTo };
+      movedItems.push(updated);
+      return updated;
+    }
+    return it;
+  });
+  return { nextInventory, movedItems };
+}
+
+/** Soft-deletes a sub-category into masterData.deletedSubCategories strictly by ID (scoped to parent category). */
+export function softDeleteSubCategory(
+  masterData: MasterDataLists,
+  subId: string,
+  deletedAt: string,
+  deletedBy?: string,
+): MasterDataLists {
+  const currentSubs = masterData.subCategories || [];
+  const target = currentSubs.find((sc) => sc.id === subId);
+  if (!target) return masterData;
+  const remaining = currentSubs.filter((sc) => sc.id !== subId);
+  const trash = masterData.deletedSubCategories || [];
+  const nextTrash = [
+    { ...target, deletedAt, ...(deletedBy ? { deletedBy } : {}) },
+    ...trash.filter((t) => t.id !== subId),
+  ];
+  return {
+    ...masterData,
+    subCategories: remaining,
+    deletedSubCategories: nextTrash,
+  };
+}
+
+/** Restores a soft-deleted sub-category back under its original parent Category. */
+export function restoreDeletedSubCategory(
+  masterData: MasterDataLists,
+  subId: string,
+): { ok: boolean; error?: string; nextMasterData: MasterDataLists } {
+  const trash = masterData.deletedSubCategories || [];
+  const target = trash.find((t) => t.id === subId);
+  if (!target) {
+    return { ok: false, error: 'Delete ki hui sub-category nahi mili.', nextMasterData: masterData };
+  }
+  const currentSubs = masterData.subCategories || [];
+  const dup = currentSubs.some(
+    (sc) =>
+      sc.category.trim().toLowerCase() === target.category.trim().toLowerCase() &&
+      sc.name.trim().toLowerCase() === target.name.trim().toLowerCase(),
+  );
+  if (dup) {
+    return {
+      ok: false,
+      error: `"${target.name}" pehle se "${target.category}" me maujood hai.`,
+      nextMasterData: masterData,
+    };
+  }
+  const nextCategories = masterData.categories.some(
+    (c) => c.trim().toLowerCase() === target.category.trim().toLowerCase(),
+  )
+    ? masterData.categories
+    : [...masterData.categories, target.category];
+  return {
+    ok: true,
+    nextMasterData: {
+      ...masterData,
+      categories: nextCategories,
+      subCategories: [
+        ...currentSubs,
+        { id: target.id, name: target.name, category: target.category },
+      ],
+      deletedSubCategories: trash.filter((t) => t.id !== subId),
+    },
+  };
+}
+
+export function canDeleteMasterValue(
+  key: 'categories' | 'colours' | 'sizes' | 'shapes' | 'oneTps' | 'units' | 'suppliers',
+  value: string,
+  masterData: MasterDataLists,
+  inventory: InventoryItem[],
+  purchases: PurchaseRecord[],
+): { ok: boolean; reason?: string } {
+  if (key === 'categories') {
+    return canDeleteCategory(value, masterData, inventory, purchases);
+  }
+  const clean = value.trim().toLowerCase();
+  if (key === 'suppliers') {
+    const invCount = inventory.filter((i) => (i.supplier || '').trim().toLowerCase() === clean).length;
+    const purCount = purchases.filter((p) => (p.supplier || '').trim().toLowerCase() === clean).length;
+    if (invCount > 0 || purCount > 0) {
+      return {
+        ok: false,
+        reason: `Supplier "${value}" delete nahi ho sakta: ${invCount} item(s) aur ${purCount} purchase record(s) me use ho raha hai.`,
+      };
+    }
+  }
+  if (key === 'units') {
+    const invCount = inventory.filter((i) => (i.unit || '').trim().toLowerCase() === clean).length;
+    const purCount = purchases.filter((p) => (p.unit || '').trim().toLowerCase() === clean).length;
+    if (invCount > 0 || purCount > 0) {
+      return {
+        ok: false,
+        reason: `Unit "${value}" delete nahi ho sakta: ${invCount} item(s) aur ${purCount} purchase record(s) me use ho raha hai.`,
+      };
+    }
+  }
   return { ok: true };
 }
 

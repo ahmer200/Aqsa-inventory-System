@@ -44,6 +44,7 @@ import type {
 } from '../types/abms';
 import { canUserViewSaleReturn } from '../utils/calculations';
 import { getTranslations, translateScreenLabel, usePopupBackGuard } from '../utils/i18n';
+import { useOnlineStatus } from '../hooks/usePWAInstall';
 import { PWAInstallButton } from './PWAInstallButton';
 import { LanguageToggle, ThemeToggle } from './ThemeLangControls';
 
@@ -77,6 +78,7 @@ const NAV_ITEMS: {
   { id: 'purchase', icon: ShoppingBag },
   { id: 'carry_invoice', icon: FileText },
   { id: 'inventory', icon: Boxes },
+  { id: 'production', icon: Wrench },
   { id: 'invoice_panel', icon: Receipt },
   { id: 'birthstone_zaicha', icon: Star },
   { id: 'sale_return', icon: RotateCcw },
@@ -207,6 +209,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     if (item.id === 'invoice_panel') return true;
     if (item.id === 'ledger_assistant') return true;
     if (item.id === 'birthstone_zaicha') return true;
+    if (item.id === 'production') return true;
     if (item.id === 'sale_return') return canUserViewSaleReturn(currentUser);
     if (isOwner) return true;
     return currentUser.allowedScreens.includes(item.id);
@@ -227,6 +230,10 @@ export const AppShell: React.FC<AppShellProps> = ({
       ? 'abms-font-large'
       : 'abms-font-medium';
 
+  const isOnline = useOnlineStatus();
+  const logoStatusRingClass = isOnline
+    ? 'border-2 border-emerald-400 ring-2 ring-emerald-400/50'
+    : 'border-2 border-slate-400 ring-2 ring-slate-400/45';
   const roleLabel = currentUser.role === 'Owner' ? t.owner : t.staff;
 
   return (
@@ -235,7 +242,11 @@ export const AppShell: React.FC<AppShellProps> = ({
       <aside className="no-print hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 border-r border-[#243B61] bg-[#0A1628]">
         <div className="flex items-center gap-3 px-4 py-3.5 border-b border-[#243B61]">
           {companySettings.logoUrl ? (
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white p-0.5 border border-[#D4AF37]/60 overflow-hidden">
+            <div
+              data-online={isOnline ? 'true' : 'false'}
+              title={isOnline ? 'Online' : 'Offline'}
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white p-0.5 overflow-hidden transition-colors duration-300 ${logoStatusRingClass}`}
+            >
               <img
                 src={companySettings.logoUrl}
                 alt={companySettings.companyName}
@@ -243,7 +254,11 @@ export const AppShell: React.FC<AppShellProps> = ({
               />
             </div>
           ) : (
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#D4AF37]/50 bg-[#13233F] text-[#D4AF37]">
+            <div
+              data-online={isOnline ? 'true' : 'false'}
+              title={isOnline ? 'Online' : 'Offline'}
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#13233F] text-[#D4AF37] transition-colors duration-300 ${logoStatusRingClass}`}
+            >
               <Gem className="h-5 w-5" />
             </div>
           )}
@@ -331,7 +346,11 @@ export const AppShell: React.FC<AppShellProps> = ({
               <Menu className="w-5 h-5" />
             </button>
             {companySettings.logoUrl && (
-              <div className="md:hidden flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-white p-0.5 border border-[#D4AF37]/50 overflow-hidden">
+              <div
+                data-online={isOnline ? 'true' : 'false'}
+                title={isOnline ? 'Online' : 'Offline'}
+                className={`md:hidden flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white p-0.5 overflow-hidden transition-colors duration-300 ${logoStatusRingClass}`}
+              >
                 <img
                   src={companySettings.logoUrl}
                   alt={companySettings.companyName}
@@ -389,7 +408,11 @@ export const AppShell: React.FC<AppShellProps> = ({
                 }`}
               >
                 {companySettings.logoUrl ? (
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white p-0.5 border border-[#D4AF37]/50 overflow-hidden">
+                  <span
+                    data-online={isOnline ? 'true' : 'false'}
+                    title={isOnline ? 'Online' : 'Offline'}
+                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white p-0.5 overflow-hidden transition-colors duration-300 ${logoStatusRingClass}`}
+                  >
                     <img
                       src={companySettings.logoUrl}
                       alt={companySettings.companyName || t.companyProfile}
@@ -416,7 +439,11 @@ export const AppShell: React.FC<AppShellProps> = ({
                 >
                   <div className="flex items-start gap-3">
                     {companySettings.logoUrl ? (
-                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-white p-1 border border-[#D4AF37]/60 shadow-sm overflow-hidden">
+                      <div
+                        data-online={isOnline ? 'true' : 'false'}
+                        title={isOnline ? 'Online' : 'Offline'}
+                        className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white p-1 shadow-sm overflow-hidden transition-colors duration-300 ${logoStatusRingClass}`}
+                      >
                         <img
                           src={companySettings.logoUrl}
                           alt={companySettings.companyName || t.companyProfile}
@@ -424,7 +451,11 @@ export const AppShell: React.FC<AppShellProps> = ({
                         />
                       </div>
                     ) : (
-                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-[#D4AF37]/50 bg-[#0A1628] text-[#D4AF37]">
+                      <div
+                        data-online={isOnline ? 'true' : 'false'}
+                        title={isOnline ? 'Online' : 'Offline'}
+                        className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#0A1628] text-[#D4AF37] transition-colors duration-300 ${logoStatusRingClass}`}
+                      >
                         <UserCircle2 className="w-6 h-6" />
                       </div>
                     )}
@@ -520,7 +551,11 @@ export const AppShell: React.FC<AppShellProps> = ({
             <div className="flex items-center justify-between border-b border-[#243B61] pb-3 gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
                 {companySettings.logoUrl && (
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white p-0.5 border border-[#D4AF37]/50 overflow-hidden">
+                  <div
+                    data-online={isOnline ? 'true' : 'false'}
+                    title={isOnline ? 'Online' : 'Offline'}
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white p-0.5 overflow-hidden transition-colors duration-300 ${logoStatusRingClass}`}
+                  >
                     <img
                       src={companySettings.logoUrl}
                       alt={companySettings.companyName}
@@ -719,7 +754,11 @@ export const AppShell: React.FC<AppShellProps> = ({
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 {companySettings.logoUrl && (
-                  <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl bg-white p-1 border border-[#D4AF37]/60 overflow-hidden">
+                  <div
+                    data-online={isOnline ? 'true' : 'false'}
+                    title={isOnline ? 'Online' : 'Offline'}
+                    className={`flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-white p-1 overflow-hidden transition-colors duration-300 ${logoStatusRingClass}`}
+                  >
                     <img
                       src={companySettings.logoUrl}
                       alt={companySettings.companyName}

@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Plus, QrCode, RotateCcw } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Loader2, Plus, QrCode, RotateCcw, Trash2 } from 'lucide-react';
 import type {
   ABMSDatabase,
   CostAuditRecord,
@@ -25,6 +25,18 @@ import {
 import { formatDateDDMMYYYY, formatPKTDateTime } from '../utils/dateUtils';
 import { useUI } from '../utils/i18n';
 import { sortRecordsByNumber } from '../utils/itemSort';
+import {
+  getUnitBadgeClasses,
+  NA_GEMS_SKU_PREFIX,
+  normalizeUnitLabel,
+  STANDARD_UNITS,
+} from '../utils/naGemsInventoryCleanup';
+import {
+  findDuplicateEntries,
+  findPurchaseMatchForItem,
+  type DuplicateEntryDetail,
+  type DuplicateGroup,
+} from '../utils/purchaseDedupe';
 import { SearchableAttributeDropdown } from './SearchableAttributeDropdown';
 
 interface PurchaseScreenProps {
@@ -34,7 +46,15 @@ interface PurchaseScreenProps {
     purchase: PurchaseRecord,
     inventoryItem: InventoryItem,
     costAuditRecord?: CostAuditRecord,
-  ) => void;
+    options?: { mode: 'create_new' | 'merge_existing' },
+  ) => Promise<void> | void;
+  onDeleteDuplicateEntry?: (payload: {
+    source: 'purchase' | 'inventory';
+    sku: string;
+    purchaseId?: string;
+    inventoryId?: string;
+    itemName: string;
+  }) => Promise<void> | void;
   onOpenSticker: (item: InventoryItem) => void;
   onAddMasterAttribute: (field: 'sizes' | 'colours' | 'shapes', value: string) => void;
   onAddCategory: (name: string) => void;
@@ -42,10 +62,17 @@ interface PurchaseScreenProps {
   onOpenGoodsReturn?: () => void;
 }
 
+interface PendingDiffRateConfirm {
+  existingItem: InventoryItem;
+  computedName: string;
+  newRate: number;
+}
+
 export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
   db,
   currentUser,
   onAddPurchase,
+  onDeleteDuplicateEntry,
   onOpenSticker,
   onAddMasterAttribute,
   onAddCategory,
@@ -55,6 +82,9 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
   const { language } = useUI();
   const isUr = language === 'ur';
   const isOwner = currentUser.role === 'Owner';
+  const savingRef = useRef(false);
+  const [isSaving, setIsSaving] = useState(false);
+
   const [name, setName] = useState('');
   const [category, setCategory] = useState(db.masterData.categories[0] || 'CZ');
   const [subCategory, setSubCategory] = useState('');
@@ -62,7 +92,7 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
   const [size, setSize] = useState('');
   const [shape, setShape] = useState('');
   const [oneTp, setOneTp] = useState(db.masterData.oneTps[0] || '1TP');
-  const [unit, setUnit] = useState(db.masterData.units[0] || 'KG');
+  const [unit, setUnit] = useState<string>('Pcs');
   const [batch, setBatch] = useState('');
   const [centRmb, setCentRmb] = useState('0');
   const [pieces, setPieces] = useState('');
@@ -76,11 +106,23 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash');
   const [paidAmount, setPaidAmount] = useState('0');
   const [remarks, setRemarks] = useState('');
-  const [ownerOverrideDup, setOwnerOverrideDup] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
   const [lastCreatedItem, setLastCreatedItem] = useState<InventoryItem | null>(null);
+  const [pendingDiffRate, setPendingDiffRate] = useState<PendingDiffRateConfirm | null>(null);
+  const [showDuplicatesPanel, setShowDuplicatesPanel] = useState(true);
+  const [pendingDeleteDup, setPendingDeleteDup] = useState<{
+    group: DuplicateGroup;
+    entry: DuplicateEntryDetail;
+  } | null>(null);
+  const [deletingDupId, setDeletingDupId] = useState<string | null>(null);
   const [historyCatFilter, setHistoryCatFilter] = useState('All');
   const [historySubFilter, setHistorySubFilter] = useState('All');
+
+  const duplicateGroups = useMemo(
+    () => findDuplicateEntries(db.inventory, db.purchases),
+    [db.inventory, db.purchases],
+  );
 
   const formSubCategories = useMemo(
     () => getSubCategoriesForCategory(db.masterData.subCategories, category),
@@ -157,9 +199,187 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
       })
     : 0;
 
+  const resetFormAfterSave = () => {
+    setName('');
+    setBatch('');
+    setPieces('');
+    setTotalWeightGrams('');
+    setRemarks('');
+    setQty('1');
+    setPaidAmount('0');
+  };
+
+  const executeSave = async (opts: {
+    computedName: string;
+    mergeTarget?: InventoryItem;
+    forceNewCode?: boolean;
+  }) => {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setIsSaving(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+
+    try {
+      const today = formatDateDDMMYYYY();
+      const salePriceNum = Math.max(0, Number(salePricePkr) || 0);
+      const paidNum = Math.max(0, Number(paidAmount) || 0);
+      const nowMs = Date.now();
+      const mergeTarget = opts.mergeTarget;
+
+      const isMerge = Boolean(mergeTarget && !opts.forceNewCode);
+      const sku = isMerge
+        ? mergeTarget!.sku
+        : generateNextSku(db.inventory, {
+            prefix: NA_GEMS_SKU_PREFIX,
+            lastSkuNumber: db.masterData.lastSkuNumber,
+          });
+      const itemId = isMerge ? mergeTarget!.id : `inv_${nowMs}`;
+
+      const inventoryItem: InventoryItem = isMerge
+        ? {
+            ...mergeTarget!,
+            inHand: Number(((Number(mergeTarget!.inHand) || 0) + qtyNum).toFixed(4)),
+            salePricePkr: salePriceNum > 0 ? salePriceNum : mergeTarget!.salePricePkr,
+            freight: freightNum > 0 ? (mergeTarget!.freight || 0) + freightNum : mergeTarget!.freight,
+            remarks: remarks.trim()
+              ? mergeTarget!.remarks
+                ? `${mergeTarget!.remarks} | ${remarks.trim()}`
+                : remarks.trim()
+              : mergeTarget!.remarks,
+            updatedAt: today,
+            ...(hasGramAudit
+              ? {
+                  pieces: (mergeTarget!.pieces || 0) + piecesNum,
+                  totalWeightGrams: (mergeTarget!.totalWeightGrams || 0) + weightGramsNum,
+                  costPerGramPkr,
+                  costAuditMultiplier: COST_AUDIT_MULTIPLIER,
+                }
+              : {}),
+          }
+        : {
+            id: itemId,
+            sku,
+            name: opts.computedName,
+            category,
+            subCategory: subCategory.trim(),
+            colour,
+            size,
+            shape,
+            oneTp,
+            unit,
+            batch: batch.trim(),
+            centRmb: centNum,
+            freight: freightNum,
+            freightMode,
+            inHand: qtyNum,
+            salePricePkr: salePriceNum,
+            supplier,
+            remarks: remarks.trim(),
+            updatedAt: today,
+            ...(hasGramAudit
+              ? {
+                  pieces: piecesNum,
+                  totalWeightGrams: weightGramsNum,
+                  costPerGramPkr,
+                  costAuditMultiplier: COST_AUDIT_MULTIPLIER,
+                }
+              : {}),
+          };
+
+      const newPurchase: PurchaseRecord = {
+        id: `pur_${nowMs}_${Math.random().toString(36).slice(2, 6)}`,
+        date: today,
+        sku,
+        name: isMerge ? mergeTarget!.name : opts.computedName,
+        category: isMerge ? mergeTarget!.category : category,
+        subCategory: isMerge ? mergeTarget!.subCategory : subCategory.trim(),
+        colour: isMerge ? mergeTarget!.colour : colour,
+        size: isMerge ? mergeTarget!.size : size,
+        shape: isMerge ? mergeTarget!.shape : shape,
+        oneTp: isMerge ? mergeTarget!.oneTp : oneTp,
+        unit: isMerge ? mergeTarget!.unit : unit,
+        batch: isMerge ? mergeTarget!.batch : batch.trim(),
+        centRmb: centNum,
+        freight: freightNum,
+        freightMode,
+        rmbRate: rateNum,
+        qty: qtyNum,
+        costPkr: costPerGramPkr,
+        totalCostPkr: Math.round(totalLotCostAuditPkr),
+        salePricePkr: salePriceNum > 0 ? salePriceNum : inventoryItem.salePricePkr,
+        supplier: isMerge ? mergeTarget!.supplier : supplier,
+        paymentMethod,
+        paidAmount: paidNum,
+        remarks: isMerge
+          ? remarks.trim()
+            ? `Added to ${sku} | ${remarks.trim()}`
+            : `Added to existing ${sku}`
+          : remarks.trim(),
+        ...(hasGramAudit
+          ? {
+              pieces: piecesNum,
+              totalWeightGrams: weightGramsNum,
+              costPerGramPkr,
+              costAuditMultiplier: COST_AUDIT_MULTIPLIER,
+            }
+          : {}),
+      };
+
+      const costAuditRecord: CostAuditRecord | undefined = hasGramAudit
+        ? {
+            id: `caud_${nowMs}_${Math.random().toString(36).slice(2, 6)}`,
+            date: today,
+            createdAt: formatPKTDateTime(),
+            createdAtMs: nowMs,
+            itemId,
+            sku,
+            itemName: inventoryItem.name,
+            batch: inventoryItem.batch,
+            supplier: inventoryItem.supplier,
+            cent: centNum,
+            pieces: piecesNum,
+            freightTotal: freightNum,
+            currencyRate: rateNum,
+            totalWeightGrams: weightGramsNum,
+            multiplier: COST_AUDIT_MULTIPLIER,
+            costPerGramPkr,
+            totalLotCostPkr: totalLotCostAuditPkr,
+            recordedBy: currentUser.name,
+            recordedByEmail: currentUser.email,
+            note: remarks.trim() || (isMerge ? `Merged into ${sku}` : 'Recorded at purchase time (Audit only)'),
+          }
+        : undefined;
+
+      await onAddPurchase(newPurchase, inventoryItem, costAuditRecord, {
+        mode: isMerge ? 'merge_existing' : 'create_new',
+      });
+
+      setLastCreatedItem(inventoryItem);
+      setPendingDiffRate(null);
+      setSuccessMsg(
+        isMerge
+          ? `Stock puranay item ${sku} (${inventoryItem.name}) me add ho gaya! Naya code nahi bana. Total stock: ${inventoryItem.inHand} ${normalizeUnitLabel(inventoryItem.unit)}.`
+          : `New Purchase Saved: ${sku} (${inventoryItem.name}, Qty ${qtyNum} ${normalizeUnitLabel(inventoryItem.unit)}).`,
+      );
+      resetFormAfterSave();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Purchase save karte waqt masla aaya. Dobara check karein.',
+      );
+    } finally {
+      savingRef.current = false;
+      setIsSaving(false);
+    }
+  };
+
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingRef.current || isSaving) return;
+
     setErrorMsg('');
+    setSuccessMsg('');
+
     const computedName =
       name.trim() || `${size} ${category} ${colour} ${shape}`.replace(/\s+/g, ' ').trim();
     if (!computedName || qtyNum <= 0) {
@@ -167,125 +387,47 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
       return;
     }
 
-    const dup = db.inventory.some(
-      (it) =>
-        it.name.trim().toLowerCase() === computedName.toLowerCase() &&
-        it.batch.trim().toLowerCase() === batch.trim().toLowerCase(),
-    );
-    if (dup && (!isOwner || !ownerOverrideDup)) {
-      setErrorMsg(
-        isOwner
-          ? 'Duplicate item & batch found. Tick Owner Override if you want to create another SKU.'
-          : 'Duplicate item & batch is blocked for Staff.',
-      );
+    const match = findPurchaseMatchForItem(db.inventory, {
+      name: computedName,
+      batch: batch.trim(),
+      supplier: supplier.trim(),
+      rateRmb: centNum,
+    });
+
+    if (match.exactMatch) {
+      void executeSave({ computedName, mergeTarget: match.exactMatch });
       return;
     }
 
-    const sku = generateNextSku(db.inventory);
-    const today = formatDateDDMMYYYY();
-    const salePriceNum = Math.max(0, Number(salePricePkr) || 0);
-    const paidNum = Math.max(0, Number(paidAmount) || 0);
+    if (match.diffRateMatch) {
+      setPendingDiffRate({
+        existingItem: match.diffRateMatch,
+        computedName,
+        newRate: centNum,
+      });
+      return;
+    }
 
-    const nowMs = Date.now();
-    const itemId = `inv_${nowMs}`;
-    const newItem: InventoryItem = {
-      id: itemId,
-      sku,
-      name: computedName,
-      category,
-      subCategory: subCategory.trim(),
-      colour,
-      size,
-      shape,
-      oneTp,
-      unit,
-      batch: batch.trim(),
-      centRmb: centNum,
-      freight: freightNum,
-      freightMode,
-      inHand: qtyNum,
-      salePricePkr: salePriceNum,
-      supplier,
-      remarks: remarks.trim(),
-      updatedAt: today,
-      ...(hasGramAudit
-        ? {
-            pieces: piecesNum,
-            totalWeightGrams: weightGramsNum,
-            costPerGramPkr,
-            costAuditMultiplier: COST_AUDIT_MULTIPLIER,
-          }
-        : {}),
-    };
+    void executeSave({ computedName, forceNewCode: true });
+  };
 
-    const newPurchase: PurchaseRecord = {
-      id: `pur_${nowMs}`,
-      date: today,
-      sku,
-      name: computedName,
-      category,
-      subCategory: subCategory.trim(),
-      colour,
-      size,
-      shape,
-      oneTp,
-      unit,
-      batch: batch.trim(),
-      centRmb: centNum,
-      freight: freightNum,
-      freightMode,
-      rmbRate: rateNum,
-      qty: qtyNum,
-      costPkr: costPerGramPkr,
-      totalCostPkr: Math.round(totalLotCostAuditPkr),
-      salePricePkr: salePriceNum,
-      supplier,
-      paymentMethod,
-      paidAmount: paidNum,
-      remarks: remarks.trim(),
-      ...(hasGramAudit
-        ? {
-            pieces: piecesNum,
-            totalWeightGrams: weightGramsNum,
-            costPerGramPkr,
-            costAuditMultiplier: COST_AUDIT_MULTIPLIER,
-          }
-        : {}),
-    };
-
-    const costAuditRecord: CostAuditRecord | undefined = hasGramAudit
-      ? {
-          id: `caud_${nowMs}`,
-          date: today,
-          createdAt: formatPKTDateTime(),
-          createdAtMs: nowMs,
-          itemId,
-          sku,
-          itemName: computedName,
-          batch: batch.trim(),
-          supplier,
-          cent: centNum,
-          pieces: piecesNum,
-          freightTotal: freightNum,
-          currencyRate: rateNum,
-          totalWeightGrams: weightGramsNum,
-          multiplier: COST_AUDIT_MULTIPLIER,
-          costPerGramPkr,
-          totalLotCostPkr: totalLotCostAuditPkr,
-          recordedBy: currentUser.name,
-          recordedByEmail: currentUser.email,
-          note: remarks.trim() || 'Recorded at purchase time (Audit only)',
-        }
-      : undefined;
-
-    onAddPurchase(newPurchase, newItem, costAuditRecord);
-    setLastCreatedItem(newItem);
-    setName('');
-    setBatch('');
-    setPieces('');
-    setTotalWeightGrams('');
-    setRemarks('');
-    setOwnerOverrideDup(false);
+  const handleConfirmDeleteDuplicate = async () => {
+    if (!pendingDeleteDup || !onDeleteDuplicateEntry || deletingDupId) return;
+    const { group, entry } = pendingDeleteDup;
+    setDeletingDupId(entry.id);
+    try {
+      await onDeleteDuplicateEntry({
+        source: group.source,
+        sku: entry.sku,
+        purchaseId: group.source === 'purchase' ? entry.id : undefined,
+        inventoryId: group.source === 'inventory' ? entry.id : undefined,
+        itemName: group.itemName,
+      });
+      setPendingDeleteDup(null);
+      setSuccessMsg(`Duplicate entry ${entry.sku} (${group.itemName}) delete ho gayi.`);
+    } finally {
+      setDeletingDupId(null);
+    }
   };
 
   return (
@@ -298,7 +440,7 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
           <div>
             <h2 className="text-lg font-bold text-white">New Purchase Entry</h2>
             <p className="text-xs text-slate-400">
-              Automatically assigns next SKU ({generateNextSku(db.inventory)}) and adds stock to Inventory.
+              Automatically assigns next SKU ({generateNextSku(db.inventory, { prefix: NA_GEMS_SKU_PREFIX, lastSkuNumber: db.masterData.lastSkuNumber })}) — agar wohi Item + Batch + Vendor + Rate pehle se hai to naya code nahi banta, qty puranay code me judti hai.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -426,28 +568,32 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
 
           <div>
             <label className="block text-xs text-slate-300 mb-1">1TP</label>
-            <select
-              value={oneTp}
-              onChange={(e) => setOneTp(e.target.value)}
-              className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
-            >
-              {db.masterData.oneTps.map((o) => (
-                <option key={o} value={o}>{o}</option>
-              ))}
-            </select>
-            <div className="mt-1 flex items-center justify-between gap-2 text-[11px] font-mono-num">
-              <span className="text-slate-400">
-                {isUr ? '1TP وزن (1000 پیس):' : '1TP Auto (1000 pcs):'}
-              </span>
-              {hasOneTpWeight ? (
-                <strong className="text-[#D4AF37]">{formatOneTpWeight(oneTpWeightGrams)}</strong>
-              ) : weightGramsNum > 0 && piecesNum <= 0 ? (
-                <span className="text-amber-300">
-                  {isUr ? 'ٹوٹل پیس لکھیں' : 'Enter Total Pcs'}
-                </span>
-              ) : (
-                <span className="text-slate-500">—</span>
-              )}
+            <div className="flex items-center gap-2">
+              <select
+                value={oneTp}
+                onChange={(e) => setOneTp(e.target.value)}
+                aria-label="1TP Type"
+                className="w-24 shrink-0 rounded-lg border border-[#243B61] bg-[#0A1628] px-2 py-2 text-sm text-white min-h-[42px]"
+              >
+                {db.masterData.oneTps.map((o) => (
+                  <option key={o} value={o}>{o}</option>
+                ))}
+              </select>
+              <input
+                type="text"
+                readOnly
+                aria-label="1TP Auto Calculated"
+                data-testid="purchase-1tp-auto-box"
+                value={
+                  hasOneTpWeight
+                    ? formatOneTpWeight(oneTpWeightGrams)
+                    : weightGramsNum > 0 && piecesNum <= 0
+                    ? (isUr ? 'پیس لکھیں' : 'Enter Pcs')
+                    : ''
+                }
+                placeholder={isUr ? 'خودکار 1TP وزن' : 'Auto 1TP (g)'}
+                className="flex-1 min-w-0 rounded-lg border border-[#D4AF37]/40 bg-[#0A1628] px-3 py-2 text-sm font-mono-num font-bold text-[#D4AF37] placeholder-slate-500 min-h-[42px]"
+              />
             </div>
           </div>
 
@@ -458,7 +604,7 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
               onChange={(e) => setUnit(e.target.value)}
               className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
             >
-              {db.masterData.units.map((u) => (
+              {STANDARD_UNITS.map((u) => (
                 <option key={u} value={u}>{u}</option>
               ))}
             </select>
@@ -477,7 +623,7 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
 
           <div>
             <label className="block text-xs text-slate-300 mb-1">
-              {isUr ? 'سینٹ (Cent)' : 'Cent (per piece)'}
+              {isUr ? 'سینٹ (Cent)' : 'Cent / Rate (RMB)'}
             </label>
             <input
               type="number"
@@ -633,7 +779,7 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
           </div>
         </div>
 
-        <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-3.5 space-y-1.5">
+        <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-3.5">
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-mono-num">
             <span>
               {isUr ? '1TP خودکار (1000 پیس):' : '1TP Auto (1000 pcs):'}{' '}
@@ -657,24 +803,7 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
               × {COST_AUDIT_MULTIPLIER.toFixed(2)} (1% Constant — Locked)
             </span>
           </div>
-          <p className="text-[11px] text-slate-400">
-            {isUr
-              ? '1TP فارمولا: کل وزن / کل پیس × 1000۔ صرف لاگت آڈٹ کے لیے (گرام میں) — فروخت کی قیمت یا انوائس ریٹ خودکار تبدیل نہیں ہوگا۔ فارمولا: ((سینٹ × پیس + کل کرایہ) × ریٹ / وزن گرام) × 1.01'
-              : '1TP Formula: Total Weight / Total Pcs × 1000. Audit only (Grams) — does NOT set Selling Price or appear on Invoices. Formula: ((Cent × Pieces + Total Freight) × Rate / Total Weight in Grams) × 1.01'}
-          </p>
         </div>
-
-        {isOwner && (
-          <label className="flex items-center gap-2 text-xs text-amber-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={ownerOverrideDup}
-              onChange={(e) => setOwnerOverrideDup(e.target.checked)}
-              className="h-4 w-4 accent-[#D4AF37]"
-            />
-            Owner Duplicate Override
-          </label>
-        )}
 
         {errorMsg && (
           <p className="text-xs text-red-300 bg-red-950/60 border border-red-500/40 rounded-lg px-3 py-2" role="alert">
@@ -682,14 +811,118 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
           </p>
         )}
 
+        {successMsg && (
+          <p className="flex items-center gap-2 text-xs text-emerald-300 bg-emerald-950/60 border border-emerald-500/40 rounded-lg px-3 py-2" role="status">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{successMsg}</span>
+          </p>
+        )}
+
         <button
           type="submit"
-          className="inline-flex items-center gap-2 rounded-lg bg-[#D4AF37] px-5 py-2.5 text-sm font-bold text-[#0A1628] hover:bg-[#c5a02e] min-h-[44px]"
+          disabled={isSaving}
+          aria-busy={isSaving}
+          className="inline-flex items-center gap-2 rounded-lg bg-[#D4AF37] px-5 py-2.5 text-sm font-bold text-[#0A1628] hover:bg-[#c5a02e] disabled:opacity-60 disabled:cursor-not-allowed min-h-[44px]"
         >
-          <Plus className="w-4 h-4" />
-          Save Purchase &amp; Add to Inventory
+          {isSaving ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              Saving...
+            </>
+          ) : (
+            <>
+              <Plus className="w-4 h-4" />
+              Save Purchase &amp; Add to Inventory
+            </>
+          )}
         </button>
       </form>
+
+      {/* Read-Only Duplicate Audit Scanner (NEVER auto-deletes) */}
+      <div
+        className={`rounded-xl border p-4 space-y-3 ${
+          duplicateGroups.length > 0
+            ? 'border-amber-500/50 bg-amber-950/25'
+            : 'border-emerald-500/30 bg-emerald-950/15'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {duplicateGroups.length > 0 ? (
+              <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
+            )}
+            <h3 className={`text-sm font-bold ${duplicateGroups.length > 0 ? 'text-amber-200' : 'text-emerald-200'}`}>
+              {duplicateGroups.length > 0
+                ? `Duplicate Audit: ${duplicateGroups.length} group(s) mile hain (khud delete nahi kiye gaye)`
+                : 'Duplicate Audit: Koi duplicate entry nahi mili (same Name + Date + Qty + Rate)'}
+            </h3>
+          </div>
+          {duplicateGroups.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowDuplicatesPanel((v) => !v)}
+              className="rounded-lg border border-amber-400/40 bg-[#0A1628] px-3 py-1.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-900/30"
+            >
+              {showDuplicatesPanel ? 'Hide List' : 'Show List'}
+            </button>
+          )}
+        </div>
+
+        {duplicateGroups.length > 0 && showDuplicatesPanel && (
+          <div className="space-y-2 max-h-[45vh] overflow-auto pr-1">
+            {duplicateGroups.map((group) => (
+              <div
+                key={group.key}
+                className="rounded-lg border border-amber-500/30 bg-[#0A1628] p-3 space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div>
+                    <span className="font-bold text-white">{group.itemName}</span>
+                    <span className="ml-2 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 uppercase">
+                      {group.source}
+                    </span>
+                  </div>
+                  <div className="font-mono-num text-[11px] text-slate-300">
+                    Date: <strong className="text-white">{group.date}</strong> • Qty:{' '}
+                    <strong className="text-white">
+                      {group.qty} {normalizeUnitLabel(group.unit)}
+                    </strong>{' '}
+                    • Rate: <strong className="text-[#D4AF37]">{group.rateRmb} RMB</strong>
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  {group.entries.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#243B61] bg-[#13233F]/60 px-2.5 py-1.5 text-[11px]"
+                    >
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono-num text-slate-200">
+                        <strong className="text-[#D4AF37]">{entry.sku}</strong>
+                        <span>Batch: {entry.batch || '—'}</span>
+                        <span>Vendor: {entry.vendor || '—'}</span>
+                        <span>Paid: {formatPKR(entry.paidAmount)}</span>
+                        <span>RMB: {entry.amountRmb.toFixed(2)}</span>
+                      </div>
+                      {isOwner && onDeleteDuplicateEntry && (
+                        <button
+                          type="button"
+                          onClick={() => setPendingDeleteDup({ group, entry })}
+                          className="inline-flex items-center gap-1 rounded border border-red-500/40 bg-red-950/50 px-2 py-1 text-[10px] font-bold text-red-300 hover:bg-red-900/60"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Delete {entry.sku}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {/* Recent Purchases */}
       <div className="rounded-xl border border-[#243B61] bg-[#13233F] p-5 space-y-3">
@@ -730,18 +963,18 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
             </select>
           </div>
         </div>
-        <div className="overflow-x-auto">
+        <div className="max-h-[60vh] overflow-auto rounded-lg border border-[#243B61]/70">
           <table className="w-full text-[11px] text-left border-collapse min-w-[880px]">
-            <thead>
-              <tr className="border-b border-[#243B61] bg-[#0A1628] text-[#D4AF37]">
-                <th className="py-1.5 px-2 whitespace-nowrap">Date</th>
-                <th className="py-1.5 px-2 whitespace-nowrap">SKU</th>
-                <th className="py-1.5 px-2 whitespace-nowrap">Item</th>
-                <th className="py-1.5 px-2 whitespace-nowrap">Category / Sub-Category</th>
-                <th className="py-1.5 px-2 whitespace-nowrap">Supplier</th>
-                <th className="py-1.5 px-2 text-right whitespace-nowrap">Qty</th>
-                <th className="py-1.5 px-2 text-right whitespace-nowrap">{isUr ? 'کل لاٹ لاگت' : 'Total Lot Cost'}</th>
-                <th className="py-1.5 px-2 text-right whitespace-nowrap">Paid</th>
+            <thead className="sticky top-0 z-10 bg-[#0A1628] shadow-md">
+              <tr className="border-b-2 border-[#D4AF37]/40 bg-[#0A1628] text-[#D4AF37]">
+                <th className="py-2 px-2 bg-[#0A1628] whitespace-nowrap">Date</th>
+                <th className="py-2 px-2 bg-[#0A1628] whitespace-nowrap">Code</th>
+                <th className="py-2 px-2 bg-[#0A1628] whitespace-nowrap">Item</th>
+                <th className="py-2 px-2 bg-[#0A1628] whitespace-nowrap">Category / Sub-Category</th>
+                <th className="py-2 px-2 bg-[#0A1628] whitespace-nowrap">Supplier</th>
+                <th className="py-2 px-2 bg-[#0A1628] text-right whitespace-nowrap">Qty</th>
+                <th className="py-2 px-2 bg-[#0A1628] text-right whitespace-nowrap">{isUr ? 'کل لاٹ لاگت' : 'Total Lot Cost'}</th>
+                <th className="py-2 px-2 bg-[#0A1628] text-right whitespace-nowrap">Paid</th>
               </tr>
             </thead>
             <tbody>
@@ -752,33 +985,143 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredPurchases.map((p) => (
-                  <tr key={p.id} className="border-b border-[#243B61]/60 hover:bg-[#0A1628]/60">
-                    <td className="py-1.5 px-2 font-mono-num whitespace-nowrap">{p.date}</td>
-                    <td className="py-1.5 px-2 font-mono-num text-[#D4AF37] font-semibold whitespace-nowrap">{p.sku}</td>
-                    <td className="py-1.5 px-2 text-white whitespace-nowrap max-w-[220px] truncate" title={p.name}>
-                      {p.name}
-                    </td>
-                    <td className="py-1.5 px-2 text-slate-200 whitespace-nowrap">
-                      {formatCategoryWithSub(p.category, p.subCategory)}
-                    </td>
-                    <td className="py-1.5 px-2 whitespace-nowrap">{p.supplier}</td>
-                    <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap">{p.qty} {p.unit}</td>
-                    <td className="py-1.5 px-2 text-right font-mono-num text-white whitespace-nowrap">
-                      {p.currency === 'RMB'
-                        ? `${(p.amountRmb ?? Number((p.qty * p.centRmb).toFixed(2))).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} RMB`
-                        : p.costPerGramPkr
-                        ? formatPKR(p.totalCostPkr)
-                        : '—'}
-                    </td>
-                    <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap">{formatPKR(p.paidAmount)}</td>
-                  </tr>
-                ))
+                filteredPurchases.map((p) => {
+                  const unitLabel = normalizeUnitLabel(p.unit);
+                  return (
+                    <tr key={p.id} className="border-b border-[#243B61]/60 hover:bg-[#0A1628]/60">
+                      <td className="py-1.5 px-2 font-mono-num whitespace-nowrap">{p.date}</td>
+                      <td className="py-1.5 px-2 font-mono-num text-[#D4AF37] font-semibold whitespace-nowrap">{p.sku}</td>
+                      <td className="py-1.5 px-2 text-white max-w-[260px] break-words">
+                        <div>{p.name}</div>
+                        {p.totalWeightGrams && p.pieces && p.totalWeightGrams > 0 && p.pieces > 0 ? (
+                          <div className="text-[10px] font-mono-num text-[#D4AF37]">
+                            1TP: {formatOneTpWeight(calcOneTpWeightGrams(p.totalWeightGrams, p.pieces))}
+                          </div>
+                        ) : null}
+                      </td>
+                      <td className="py-1.5 px-2 text-slate-200 whitespace-nowrap">
+                        {formatCategoryWithSub(p.category, p.subCategory)}
+                      </td>
+                      <td className="py-1.5 px-2 whitespace-nowrap">{p.supplier}</td>
+                      <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap">
+                        {p.qty}{' '}
+                        <span className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${getUnitBadgeClasses(unitLabel)}`}>
+                          {unitLabel}
+                        </span>
+                      </td>
+                      <td className="py-1.5 px-2 text-right font-mono-num text-white whitespace-nowrap">
+                        {p.currency === 'RMB'
+                          ? `${(p.amountRmb ?? Number((p.qty * p.centRmb).toFixed(2))).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} RMB`
+                          : p.costPerGramPkr
+                          ? formatPKR(p.totalCostPkr)
+                          : '—'}
+                      </td>
+                      <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap">{formatPKR(p.paidAmount)}</td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
       </div>
+
+      {/* Different Rate Confirmation Modal */}
+      {pendingDiffRate && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="diff-rate-title"
+        >
+          <div className="w-full max-w-md rounded-xl border border-[#D4AF37]/60 bg-[#13233F] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-6 h-6 text-[#D4AF37] shrink-0 mt-0.5" />
+              <div className="space-y-1.5">
+                <h3 id="diff-rate-title" className="text-base font-bold text-white">
+                  Ye item {pendingDiffRate.existingItem.sku} par pehle se hai, rate alag hai, naya code banaun?
+                </h3>
+                <p className="text-xs text-slate-300">
+                  <strong>{pendingDiffRate.existingItem.name}</strong>
+                  {pendingDiffRate.existingItem.batch ? ` • Batch: ${pendingDiffRate.existingItem.batch}` : ''}
+                  {pendingDiffRate.existingItem.supplier ? ` • Vendor: ${pendingDiffRate.existingItem.supplier}` : ''}
+                </p>
+                <div className="grid grid-cols-2 gap-2 pt-1 font-mono-num text-xs">
+                  <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2">
+                    <div className="text-[10px] text-slate-400">Purana Rate ({pendingDiffRate.existingItem.sku})</div>
+                    <div className="font-bold text-white">{pendingDiffRate.existingItem.centRmb} RMB</div>
+                  </div>
+                  <div className="rounded-lg border border-[#D4AF37]/40 bg-[#0A1628] p-2">
+                    <div className="text-[10px] text-slate-400">Naya Rate</div>
+                    <div className="font-bold text-[#D4AF37]">{pendingDiffRate.newRate} RMB</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => setPendingDiffRate(null)}
+                className="rounded-lg border border-[#243B61] bg-[#0A1628] px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-800"
+              >
+                Nahi, Cancel Karo
+              </button>
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => {
+                  const payload = pendingDiffRate;
+                  setPendingDiffRate(null);
+                  void executeSave({ computedName: payload.computedName, forceNewCode: true });
+                }}
+                className="rounded-lg bg-[#D4AF37] px-4 py-2 text-xs font-bold text-[#0A1628] hover:bg-[#c5a02e]"
+              >
+                Haan, Naya Code Banao
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Manual Delete Confirmation for Duplicate Audit Entry */}
+      {pendingDeleteDup && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-sm rounded-xl border border-red-500/50 bg-[#13233F] p-5 space-y-4 shadow-2xl">
+            <h3 className="text-base font-bold text-white">
+              Delete duplicate {pendingDeleteDup.entry.sku}?
+            </h3>
+            <p className="text-xs text-slate-300">
+              <strong>{pendingDeleteDup.group.itemName}</strong> ({pendingDeleteDup.entry.date}, Qty{' '}
+              {pendingDeleteDup.entry.qty}, Rate {pendingDeleteDup.entry.rateRmb} RMB) ko delete karna hai?
+              Doosri entry safe rahegi.
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={Boolean(deletingDupId)}
+                onClick={() => setPendingDeleteDup(null)}
+                className="rounded-lg border border-[#243B61] bg-[#0A1628] px-4 py-2 text-xs font-bold text-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(deletingDupId)}
+                onClick={() => void handleConfirmDeleteDuplicate()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-500 disabled:opacity-60"
+              >
+                {deletingDupId ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

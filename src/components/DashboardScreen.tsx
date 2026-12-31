@@ -36,6 +36,7 @@ import {
   computeDashboardMetrics,
   formatPKR,
 } from '../utils/calculations';
+import { isAuthorizedExcelUser } from '../utils/appVersion';
 import { translateScreenLabel, useUI } from '../utils/i18n';
 
 interface DashboardScreenProps {
@@ -94,7 +95,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   const scannerRef = useRef<{ stop: () => Promise<void>; clear: () => void } | null>(null);
 
   const isOwner = currentUser.role === 'Owner';
-  const canDownloadExcel = Boolean(currentUser.email);
+  const canDownloadExcel = isAuthorizedExcelUser(currentUser.email);
   const metrics = computeDashboardMetrics(db);
 
   const visibleScreens = SCREEN_CARDS.filter((sc) => {

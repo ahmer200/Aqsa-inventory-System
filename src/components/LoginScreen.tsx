@@ -3,6 +3,7 @@ import { BookOpen, HelpCircle, LogIn } from 'lucide-react';
 import type { CompanySettings, FontSizeOption, LanguageOption, ThemeMode } from '../types/abms';
 import { getTranslations } from '../utils/i18n';
 import { OWNER_EMAIL } from '../utils/seedData';
+import { useOnlineStatus } from '../hooks/usePWAInstall';
 import { PWAInstallButton } from './PWAInstallButton';
 import { LanguageToggle, ThemeToggle } from './ThemeLangControls';
 import { UserManualModal } from './UserManualModal';
@@ -53,6 +54,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [forgotResult, setForgotResult] = useState('');
   const [showManual, setShowManual] = useState(false);
 
+  const isOnline = useOnlineStatus();
   const t = getTranslations(language);
   const isOwnerTypingFirstTime =
     !ownerHasPassword && email.trim().toLowerCase() === OWNER_EMAIL.toLowerCase();
@@ -108,7 +110,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         </div>
 
         <div className="flex flex-col items-center text-center">
-          <div className="flex h-20 w-20 sm:h-24 sm:w-24 shrink-0 items-center justify-center rounded-2xl bg-[#0a1628] border border-[#D4AF37]/70 shadow-md overflow-hidden">
+          <div
+            data-testid="login-logo-status-ring"
+            data-online={isOnline ? 'true' : 'false'}
+            title={isOnline ? 'Online' : 'Offline'}
+            className={`flex h-20 w-20 sm:h-24 sm:w-24 shrink-0 items-center justify-center rounded-full bg-[#0a1628] shadow-md overflow-hidden transition-colors duration-300 ${
+              isOnline
+                ? 'border-2 border-emerald-400 ring-2 ring-emerald-400/60'
+                : 'border-2 border-slate-400 ring-2 ring-slate-400/50'
+            }`}
+          >
             <img
               src="/assets/aistudio/ic_aqsa_launcher_98dccb69.png"
               alt="Aqsa Inventory System"

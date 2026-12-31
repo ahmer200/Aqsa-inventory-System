@@ -153,7 +153,7 @@ const RSS_FEEDS: {
   },
 ];
 
-const APP_VERSION = '1.0.28';
+const APP_VERSION = '1.0.32';
 const AUTHORIZED_EXCEL_EMAIL = 'ahmer.iqbal.khan@gmail.com';
 
 async function startServer() {
@@ -168,14 +168,10 @@ async function startServer() {
   app.post('/api/excel/authorize', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-    const lang = req.body?.language === 'ur' ? 'ur' : 'en';
     if (!rawEmail || rawEmail !== AUTHORIZED_EXCEL_EMAIL) {
       res.status(403).json({
         ok: false,
-        error:
-          lang === 'ur'
-            ? 'ایکسل ڈاؤن لوڈ صرف مجاز آئی ڈی سے ہو سکتا ہے'
-            : 'Excel download sirf authorized id se ho sakta hai',
+        error: 'Aap ko is ki ijazat nahi hai.',
       });
       return;
     }

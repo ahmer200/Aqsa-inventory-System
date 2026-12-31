@@ -10,6 +10,11 @@ import type {
 import { formatDateDDMMYYYY } from '../utils/dateUtils';
 import { useUI } from '../utils/i18n';
 import {
+  extractOldSku,
+  getUnitBadgeClasses,
+  normalizeUnitLabel,
+} from '../utils/naGemsInventoryCleanup';
+import {
   formatRmbAmountPrecise,
   formatRmbRateExact,
 } from '../utils/stockMovements';
@@ -360,11 +365,15 @@ export const StockReturnsPanel: React.FC<StockReturnsPanelProps> = ({
               required
             >
               <option value="">{isUr ? '-- آئٹم منتخب کریں --' : '-- Select Item Line --'}</option>
-              {itemsForBatch.map((it) => (
+              {itemsForBatch.map((it) => {
+                const oldSku = extractOldSku(it.remarks, it.oldSku);
+                const u = normalizeUnitLabel(it.unit);
+                return (
                 <option key={it.id} value={it.id}>
-                  {it.sku} | {it.name} | Batch: {it.batch || '—'} | Stock: {it.inHand} {it.unit} | Rate: {formatRmbRateExact(it.centRmb)} RMB
+                  {it.sku}{oldSku ? ` (${oldSku})` : ''} | {it.name} | Batch: {it.batch || '—'} | Stock: {it.inHand} {u} | Rate: {formatRmbRateExact(it.centRmb)} RMB
                 </option>
-              ))}
+                );
+              })}
             </select>
           </div>
 
@@ -518,11 +527,11 @@ export const StockReturnsPanel: React.FC<StockReturnsPanelProps> = ({
             : `Stock Adjustment List (${stockAdjustments.length})`}
         </h3>
 
-        <div className="overflow-x-auto">
+        <div className="max-h-[60vh] overflow-auto rounded-lg border border-[#243B61]/70">
           {mode === 'goods_return' && (
             <table className="w-full text-xs text-left border-collapse min-w-[920px]">
-              <thead>
-                <tr className="border-b border-[#243B61] bg-[#0A1628] text-[#D4AF37]">
+              <thead className="sticky top-0 z-10 bg-[#0A1628] shadow-md">
+                <tr className="border-b-2 border-[#D4AF37]/40 bg-[#0A1628] text-[#D4AF37]">
                   <th className="py-2.5 px-3">GR #</th>
                   <th className="py-2.5 px-3">Date</th>
                   <th className="py-2.5 px-3">Vendor</th>
@@ -550,7 +559,12 @@ export const StockReturnsPanel: React.FC<StockReturnsPanelProps> = ({
                       <td className="py-2 px-3 text-white font-medium">{gr.vendorName}</td>
                       <td className="py-2 px-3 text-slate-200">{gr.sku} · {gr.itemName}</td>
                       <td className="py-2 px-3 font-mono-num text-amber-200">{gr.batch}</td>
-                      <td className="py-2 px-3 text-right font-mono-num">{gr.qty} {gr.unit}</td>
+                      <td className="py-2 px-3 text-right font-mono-num whitespace-nowrap">
+                        {gr.qty}{' '}
+                        <span className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${getUnitBadgeClasses(gr.unit)}`}>
+                          {normalizeUnitLabel(gr.unit)}
+                        </span>
+                      </td>
                       <td className="py-2 px-3 text-right font-mono-num">{formatRmbRateExact(gr.rateRmb)}</td>
                       <td className="py-2 px-3 text-right font-mono-num text-red-300 font-bold">
                         {formatRmbAmountPrecise(gr.amountRmb)}
@@ -577,8 +591,8 @@ export const StockReturnsPanel: React.FC<StockReturnsPanelProps> = ({
 
           {mode === 'damage' && (
             <table className="w-full text-xs text-left border-collapse min-w-[760px]">
-              <thead>
-                <tr className="border-b border-[#243B61] bg-[#0A1628] text-[#D4AF37]">
+              <thead className="sticky top-0 z-10 bg-[#0A1628] shadow-md">
+                <tr className="border-b-2 border-[#D4AF37]/40 bg-[#0A1628] text-[#D4AF37]">
                   <th className="py-2.5 px-3">DMG #</th>
                   <th className="py-2.5 px-3">Date</th>
                   <th className="py-2.5 px-3">Item</th>
@@ -602,7 +616,12 @@ export const StockReturnsPanel: React.FC<StockReturnsPanelProps> = ({
                       <td className="py-2 px-3 font-mono-num">{d.date}</td>
                       <td className="py-2 px-3 text-white">{d.sku} · {d.itemName}</td>
                       <td className="py-2 px-3 font-mono-num text-amber-200">{d.batch}</td>
-                      <td className="py-2 px-3 text-right font-mono-num text-red-300 font-bold">-{d.qty} {d.unit}</td>
+                      <td className="py-2 px-3 text-right font-mono-num text-red-300 font-bold whitespace-nowrap">
+                        -{d.qty}{' '}
+                        <span className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${getUnitBadgeClasses(d.unit)}`}>
+                          {normalizeUnitLabel(d.unit)}
+                        </span>
+                      </td>
                       <td className="py-2 px-3 text-slate-300">{d.reason || '—'}</td>
                       {canDelete && (
                         <td className="py-2 px-3">
@@ -625,8 +644,8 @@ export const StockReturnsPanel: React.FC<StockReturnsPanelProps> = ({
 
           {mode === 'stock_adjustment' && (
             <table className="w-full text-xs text-left border-collapse min-w-[820px]">
-              <thead>
-                <tr className="border-b border-[#243B61] bg-[#0A1628] text-[#D4AF37]">
+              <thead className="sticky top-0 z-10 bg-[#0A1628] shadow-md">
+                <tr className="border-b-2 border-[#D4AF37]/40 bg-[#0A1628] text-[#D4AF37]">
                   <th className="py-2.5 px-3">ADJ #</th>
                   <th className="py-2.5 px-3">Date</th>
                   <th className="py-2.5 px-3">Item</th>

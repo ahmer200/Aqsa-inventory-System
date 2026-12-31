@@ -340,20 +340,27 @@ export function upsertNaGemsPurchaseBatchAam(
     if (invIdx >= 0) {
       const existing = nextInventory[invIdx];
       resolvedSku = existing.sku;
-      const needsUpdate =
-        existing.inHand !== entry.qty ||
-        existing.centRmb !== entry.rateRmb ||
-        (existing.batch || '') !== NA_GEMS_BATCH_AAM;
-      if (needsUpdate) {
-        const updated: InventoryItem = {
-          ...existing,
-          inHand: entry.qty,
-          centRmb: entry.rateRmb,
-          batch: NA_GEMS_BATCH_AAM,
-          updatedAt: NA_GEMS_BATCH_AAM_DATE,
-        };
-        nextInventory[invIdx] = updated;
-        updatedInventory.push(updated);
+      const alreadyCleaned =
+        /^NA-\d+$/i.test((existing.sku || '').trim()) ||
+        existing.unit === 'Gram' ||
+        existing.unit === 'Pcs' ||
+        /Purana\s*Code:/i.test(existing.remarks || '');
+      if (!alreadyCleaned) {
+        const needsUpdate =
+          existing.inHand !== entry.qty ||
+          existing.centRmb !== entry.rateRmb ||
+          (existing.batch || '') !== NA_GEMS_BATCH_AAM;
+        if (needsUpdate) {
+          const updated: InventoryItem = {
+            ...existing,
+            inHand: entry.qty,
+            centRmb: entry.rateRmb,
+            batch: NA_GEMS_BATCH_AAM,
+            updatedAt: NA_GEMS_BATCH_AAM_DATE,
+          };
+          nextInventory[invIdx] = updated;
+          updatedInventory.push(updated);
+        }
       }
     } else {
       const created = buildBatchAamInventoryItem(entry);
@@ -365,32 +372,39 @@ export function upsertNaGemsPurchaseBatchAam(
     const purIdx = nextPurchases.findIndex((p) => p.id === targetPurId);
     if (purIdx >= 0) {
       const existingPur = nextPurchases[purIdx];
-      const needsPurUpdate =
-        existingPur.qty !== entry.qty ||
-        existingPur.centRmb !== entry.rateRmb ||
-        existingPur.batch !== NA_GEMS_BATCH_AAM ||
-        existingPur.currency !== 'RMB' ||
-        existingPur.amountRmb !== amountRmb ||
-        existingPur.rmbRate !== 0 ||
-        existingPur.totalCostPkr !== 0 ||
-        existingPur.name !== entry.name;
-      if (needsPurUpdate) {
-        const updatedPur: PurchaseRecord = {
-          ...existingPur,
-          sku: resolvedSku,
-          name: entry.name,
-          qty: entry.qty,
-          centRmb: entry.rateRmb,
-          batch: NA_GEMS_BATCH_AAM,
-          rmbRate: 0,
-          costPkr: 0,
-          totalCostPkr: 0,
-          currency: 'RMB',
-          amountRmb,
-          remarks: `RMB Purchase | Batch: ${NA_GEMS_BATCH_AAM} | ${formatRmbAmount(amountRmb)}`,
-        };
-        nextPurchases[purIdx] = updatedPur;
-        updatedPurchases.push(updatedPur);
+      const alreadyCleanedPur =
+        /^NA-\d+$/i.test((existingPur.sku || '').trim()) ||
+        existingPur.unit === 'Gram' ||
+        existingPur.unit === 'Pcs' ||
+        /Purana\s*Code:/i.test(existingPur.remarks || '');
+      if (!alreadyCleanedPur) {
+        const needsPurUpdate =
+          existingPur.qty !== entry.qty ||
+          existingPur.centRmb !== entry.rateRmb ||
+          existingPur.batch !== NA_GEMS_BATCH_AAM ||
+          existingPur.currency !== 'RMB' ||
+          existingPur.amountRmb !== amountRmb ||
+          existingPur.rmbRate !== 0 ||
+          existingPur.totalCostPkr !== 0 ||
+          existingPur.name !== entry.name;
+        if (needsPurUpdate) {
+          const updatedPur: PurchaseRecord = {
+            ...existingPur,
+            sku: resolvedSku,
+            name: entry.name,
+            qty: entry.qty,
+            centRmb: entry.rateRmb,
+            batch: NA_GEMS_BATCH_AAM,
+            rmbRate: 0,
+            costPkr: 0,
+            totalCostPkr: 0,
+            currency: 'RMB',
+            amountRmb,
+            remarks: `RMB Purchase | Batch: ${NA_GEMS_BATCH_AAM} | ${formatRmbAmount(amountRmb)}`,
+          };
+          nextPurchases[purIdx] = updatedPur;
+          updatedPurchases.push(updatedPur);
+        }
       }
     } else {
       const createdPur = buildBatchAamPurchaseRecord(entry, resolvedSku);

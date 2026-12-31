@@ -17,7 +17,8 @@ export type ScreenId =
   | 'carry_invoice'
   | 'invoice_panel'
   | 'ledger_assistant'
-  | 'birthstone_zaicha';
+  | 'birthstone_zaicha'
+  | 'production';
 
 export type RozanaTabId =
   | 'cash_sale'
@@ -95,6 +96,8 @@ export interface UserAccount {
 export interface InventoryItem {
   id: string;
   sku: string;
+  /** Local-only legacy SKU convenience field (synced via `Purana Code: ...` in remarks) */
+  oldSku?: string;
   name: string;
   category: string;
   subCategory: string;
@@ -542,9 +545,15 @@ export interface SubCategoryItem {
   category: string;
 }
 
+export interface DeletedSubCategoryItem extends SubCategoryItem {
+  deletedAt: string;
+  deletedBy?: string;
+}
+
 export interface MasterDataLists {
   categories: string[];
   subCategories: SubCategoryItem[];
+  deletedSubCategories?: DeletedSubCategoryItem[];
   colours: string[];
   sizes: string[];
   shapes: string[];
@@ -552,6 +561,8 @@ export interface MasterDataLists {
   units: string[];
   suppliers: string[];
   expenseCategories?: string[];
+  /** Highest sequential SKU number ever issued (so deleted NA-XXX numbers are never reused) */
+  lastSkuNumber?: number;
 }
 
 export interface CompanySettings {
@@ -695,9 +706,138 @@ export interface ABMSDatabase {
   cashOpening?: CashOpeningBalance;
   paymentAccounts?: PaymentAccount[];
   costAuditHistory?: CostAuditRecord[];
+  karigars?: KarigarRecord[];
+  productionOrders?: ProductionOrder[];
+  karigarPayments?: KarigarPaymentRecord[];
+  excelImportBatches?: ExcelImportBatchRecord[];
   tasks: TaskItem[];
   chatMessages: ChatMessage[];
   auditLogs: AuditLog[];
   onlineState: OnlineState;
   lastAutoBackupDate?: string;
+}
+
+export type ExcelImportMode = 'opening_stock' | 'purchase';
+
+export interface ExcelImportInventoryDelta {
+  itemId: string;
+  action: 'created' | 'updated';
+  addedQty: number;
+  previousInHand?: number;
+  previousRemarks?: string;
+  previousUpdatedAt?: string;
+}
+
+export interface ExcelImportBatchRecord {
+  id: string;
+  kind: 'excel_import_batch';
+  mode: ExcelImportMode;
+  fileName: string;
+  fileSize: number;
+  fileFingerprint: string;
+  importedAt: string;
+  importedAtMs: number;
+  importedBy: string;
+  importedByEmail: string;
+  totalRows: number;
+  importedCount: number;
+  newItemsCount: number;
+  mergedItemsCount: number;
+  newBatchCount: number;
+  invalidCount: number;
+  totalQty: number;
+  totalAmount: number;
+  createdItemIds: string[];
+  updatedItemDeltas: ExcelImportInventoryDelta[];
+  createdPurchaseIds: string[];
+  createdVendorIds: string[];
+  createdCategories: string[];
+  createdSuppliers: string[];
+  undone?: boolean;
+  undoneAt?: string;
+}
+
+export interface KarigarRecord {
+  id: string;
+  name: string;
+  phone?: string;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface KarigarPaymentRecord {
+  id: string;
+  karigarId: string;
+  karigarName: string;
+  date: string; // DD.MM.YYYY
+  amount: number; // PKR
+  method: PaymentMethod;
+  note?: string;
+  createdAtMs: number;
+}
+
+export interface ProductionMaterialLine {
+  id: string;
+  itemId: string;
+  sku: string;
+  name: string;
+  category: string;
+  unit: 'Pcs' | 'Gram';
+  issuedQty: number;
+  ratePerUnit: number; // PKR per unit (Gram or Pcs)
+  isDana: boolean;
+  returnedQty: number;
+  wastageQty: number;
+}
+
+export interface ProductionReceiveLineDelta {
+  lineId: string;
+  itemId: string;
+  sku: string;
+  qty: number;
+}
+
+export interface ProductionReceiveRecord {
+  id: string;
+  date: string; // DD.MM.YYYY
+  ringsProduced: number; // Pcs
+  mazdoriPerRing: number; // PKR per ring
+  danaPerRing: number;
+  danaRateUsed: number; // PKR per dana
+  totalDanaQtyUsed: number;
+  materialCostPkr: number;
+  danaCostPkr: number;
+  mazdoriTotalPkr: number;
+  totalCostPkr: number;
+  costPerRingPkr: number;
+  returnedLines: ProductionReceiveLineDelta[];
+  wastageLines: ProductionReceiveLineDelta[];
+  createdRingSku: string;
+  createdRingItemId: string;
+  createdRingMerged: boolean;
+  createdRingBatch: string;
+  notes?: string;
+  createdAtMs: number;
+}
+
+export type ProductionStatus = 'Pending' | 'Completed';
+
+export interface ProductionOrder {
+  id: string;
+  prodNo: string; // PRD-001, PRD-002...
+  date: string; // DD.MM.YYYY
+  karigarId: string;
+  karigarName: string;
+  ringDesignName: string;
+  status: ProductionStatus;
+  materials: ProductionMaterialLine[];
+  receives: ProductionReceiveRecord[];
+  totalRingsProduced: number;
+  totalMazdoriPkr: number;
+  lastMazdoriPerRing: number;
+  lastCostPerRingPkr: number;
+  outputBatch: string;
+  notes?: string;
+  createdAtMs: number;
+  updatedAt: string;
 }

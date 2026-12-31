@@ -54,6 +54,11 @@ import {
   type OrderSuggestionRow,
   type StockOrderStatus,
 } from '../utils/ledgerAssistant';
+import {
+  getUnitBadgeClasses,
+  matchesInventorySearch,
+  normalizeUnitLabel,
+} from '../utils/naGemsInventoryCleanup';
 import { ItemDetailModal } from './ItemDetailModal';
 
 interface SaleScreenProps {
@@ -128,26 +133,7 @@ export const SaleScreen: React.FC<SaleScreenProps> = ({
   }, [db.sales, dispatchFilter]);
 
   const filteredInventory = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const matched = !q
-      ? db.inventory
-      : db.inventory.filter((it) =>
-          [
-            it.sku,
-            it.name,
-            it.size,
-            it.category,
-            it.subCategory,
-            it.colour,
-            it.shape,
-            it.oneTp,
-            it.unit,
-            it.batch,
-          ]
-            .join(' ')
-            .toLowerCase()
-            .includes(q),
-        );
+    const matched = db.inventory.filter((it) => matchesInventorySearch(it, search));
     return sortItemList(
       matched,
       (it) => ({
@@ -433,7 +419,7 @@ export const SaleScreen: React.FC<SaleScreenProps> = ({
                 aria-label="Search sale inventory"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search SKU, Name, Size, Colour, Batch..."
+                placeholder="Search NA-003, ABMS-003, Name, Batch..."
                 className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] pl-9 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-[#D4AF37] focus:outline-none min-h-[38px]"
               />
             </div>
@@ -455,10 +441,10 @@ export const SaleScreen: React.FC<SaleScreenProps> = ({
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="max-h-[60vh] overflow-auto rounded-lg border border-[#243B61]/70">
           <table className="w-full text-[11px] text-left border-collapse min-w-[1080px]">
-            <thead>
-              <tr className="border-b border-[#243B61] text-[#D4AF37] bg-[#0A1628]">
+            <thead className="sticky top-0 z-10 bg-[#0A1628] shadow-md">
+              <tr className="border-b-2 border-[#D4AF37]/40 text-[#D4AF37] bg-[#0A1628]">
                 <th
                   onClick={() => toggleColumnSort('sku')}
                   className="py-1.5 px-2 whitespace-nowrap cursor-pointer select-none hover:text-white"
@@ -602,7 +588,10 @@ export const SaleScreen: React.FC<SaleScreenProps> = ({
                                 title={`In Hand: ${item.inHand} | Reserved: ${reserved} | Available: ${available}`}
                               >
                                 <span className={available > 0 ? 'text-emerald-300' : 'text-red-300'}>
-                                  {item.inHand} {item.unit}
+                                  {item.inHand}{' '}
+                                  <span className={`inline-block rounded px-1 py-0.5 text-[9px] font-bold ${getUnitBadgeClasses(item.unit)}`}>
+                                    {normalizeUnitLabel(item.unit)}
+                                  </span>
                                 </span>
                                 {reserved > 0 && (
                                   <span className="ms-1 text-[10px] font-semibold text-amber-300">
@@ -1053,19 +1042,19 @@ export const SaleScreen: React.FC<SaleScreenProps> = ({
             )}
           </div>
         </div>
-        <div className="overflow-x-auto">
+        <div className="max-h-[60vh] overflow-auto rounded-lg border border-[#243B61]/70">
           <table className="w-full text-[11px] text-left border-collapse min-w-[920px]">
-            <thead>
-              <tr className="border-b border-[#243B61] bg-[#0A1628] text-[#D4AF37]">
-                <th className="py-1.5 px-2 whitespace-nowrap">Invoice No</th>
-                <th className="py-1.5 px-2 whitespace-nowrap">Date</th>
-                <th className="py-1.5 px-2 whitespace-nowrap">Delivery Date</th>
-                <th className="py-1.5 px-2 whitespace-nowrap">Customer</th>
-                <th className="py-1.5 px-2 whitespace-nowrap">City</th>
-                <th className="py-1.5 px-2 text-right whitespace-nowrap">Grand Total</th>
-                <th className="py-1.5 px-2 text-right whitespace-nowrap">Paid</th>
-                <th className="py-1.5 px-2 whitespace-nowrap">Dispatch &amp; Due</th>
-                <th className="py-1.5 px-2 whitespace-nowrap">Actions</th>
+            <thead className="sticky top-0 z-10 bg-[#0A1628] shadow-md">
+              <tr className="border-b-2 border-[#D4AF37]/40 bg-[#0A1628] text-[#D4AF37]">
+                <th className="py-2 px-2 bg-[#0A1628] whitespace-nowrap">Invoice No</th>
+                <th className="py-2 px-2 bg-[#0A1628] whitespace-nowrap">Date</th>
+                <th className="py-2 px-2 bg-[#0A1628] whitespace-nowrap">Delivery Date</th>
+                <th className="py-2 px-2 bg-[#0A1628] whitespace-nowrap">Customer</th>
+                <th className="py-2 px-2 bg-[#0A1628] whitespace-nowrap">City</th>
+                <th className="py-2 px-2 bg-[#0A1628] text-right whitespace-nowrap">Grand Total</th>
+                <th className="py-2 px-2 bg-[#0A1628] text-right whitespace-nowrap">Paid</th>
+                <th className="py-2 px-2 bg-[#0A1628] whitespace-nowrap">Dispatch &amp; Due</th>
+                <th className="py-2 px-2 bg-[#0A1628] whitespace-nowrap">Actions</th>
               </tr>
             </thead>
             <tbody>

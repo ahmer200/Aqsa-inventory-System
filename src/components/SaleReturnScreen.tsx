@@ -475,18 +475,18 @@ export const SaleReturnScreen: React.FC<SaleReturnScreenProps> = ({
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="max-h-[60vh] overflow-auto rounded-lg border border-[#243B61]/70">
           <table className="w-full text-xs text-left border-collapse min-w-[820px]">
-            <thead>
-              <tr className="border-b border-[#243B61] bg-[#0A1628] text-[#D4AF37]">
-                <th className="py-2.5 px-3">Return No</th>
-                <th className="py-2.5 px-3">Date</th>
-                <th className="py-2.5 px-3">Original Invoice</th>
-                <th className="py-2.5 px-3">Customer / Party</th>
-                <th className="py-2.5 px-3 text-right">Items</th>
-                <th className="py-2.5 px-3 text-right">Return Amount</th>
-                <th className="py-2.5 px-3">Created By / Time</th>
-                <th className="py-2.5 px-3">Action</th>
+            <thead className="sticky top-0 z-10 bg-[#0A1628] shadow-md">
+              <tr className="border-b-2 border-[#D4AF37]/40 bg-[#0A1628] text-[#D4AF37]">
+                <th className="py-2.5 px-3 bg-[#0A1628]">Return No</th>
+                <th className="py-2.5 px-3 bg-[#0A1628]">Date</th>
+                <th className="py-2.5 px-3 bg-[#0A1628]">Original Invoice</th>
+                <th className="py-2.5 px-3 bg-[#0A1628]">Customer / Party</th>
+                <th className="py-2.5 px-3 bg-[#0A1628] text-right">Items</th>
+                <th className="py-2.5 px-3 bg-[#0A1628] text-right">Return Amount</th>
+                <th className="py-2.5 px-3 bg-[#0A1628]">Created By / Time</th>
+                <th className="py-2.5 px-3 bg-[#0A1628]">Action</th>
               </tr>
             </thead>
             <tbody>

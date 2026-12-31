@@ -16,6 +16,7 @@ import {
   Search,
   SlidersHorizontal,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -26,12 +27,15 @@ import type {
   ABMSDatabase,
   CostAuditRecord,
   DamageEntryRecord,
+  ExcelImportMode,
   FreightMode,
   GoodsReturnRecord,
   InventoryItem,
   StockAdjustmentRecord,
   UserAccount,
 } from '../types/abms';
+import { isAuthorizedExcelUser } from '../utils/appVersion';
+import type { ApplyExcelImportResult, ExcelImportParseResult } from '../utils/excelImport';
 import {
   COST_AUDIT_MULTIPLIER,
   calcCostPerGramPkr,
@@ -56,9 +60,26 @@ import {
   type OrderSuggestionRow,
   type StockOrderStatus,
 } from '../utils/ledgerAssistant';
+import {
+  extractOldSku,
+  getUnitBadgeClasses,
+  matchesInventorySearch,
+  normalizeUnitLabel,
+  STANDARD_UNITS,
+} from '../utils/naGemsInventoryCleanup';
+import { ExcelImportModal } from './ExcelImportModal';
 import { ItemDetailModal } from './ItemDetailModal';
 import { SearchableAttributeDropdown } from './SearchableAttributeDropdown';
 import { StockReturnsPanel } from './StockReturnsPanel';
+
+function formatRmbShort(value: number): string {
+  const num = Number(value) || 0;
+  if (num <= 0) return '—';
+  const fixed6 = num.toFixed(6).replace(/0+$/, '');
+  const parts = fixed6.split('.');
+  if (parts.length === 1) return `${parts[0]}`;
+  return `${parts[0]}.${parts[1]}`;
+}
 
 export type InventoryScreenTab =
   | 'inventory'
@@ -105,6 +126,12 @@ interface InventoryScreenProps {
     reason: string;
   }) => { ok: boolean; error?: string; record?: StockAdjustmentRecord };
   onCancelStockAdjustment?: (adjId: string) => { ok: boolean; error?: string };
+  onCommitExcelImport?: (params: {
+    parsed: ExcelImportParseResult;
+    mode: ExcelImportMode;
+    mergeExisting: boolean;
+  }) => Promise<ApplyExcelImportResult>;
+  onUndoExcelImportBatch?: (batchId: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export const InventoryScreen: React.FC<InventoryScreenProps> = ({
@@ -124,6 +151,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   onCancelDamageEntry,
   onCreateStockAdjustment,
   onCancelStockAdjustment,
+  onCommitExcelImport,
+  onUndoExcelImportBatch,
 }) => {
   const { language } = useUI();
   const isUr = language === 'ur';
@@ -135,6 +164,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [subCategoryFilter, setSubCategoryFilter] = useState('All');
+  const [unitFilter, setUnitFilter] = useState<'all' | 'Pcs' | 'Gram'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | StockOrderStatus>('all');
   const [viewMode, setViewMode] = useState<'list' | 'card'>('list');
   const [sortMode, setSortMode] = useState<ItemSortMode>('category');
@@ -143,6 +173,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [detailItem, setDetailItem] = useState<InventoryItem | null>(null);
   const [rmbInput, setRmbInput] = useState(String(db.settings.rmbRate));
   const [excelError, setExcelError] = useState('');
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
 
   // Cost Audit (Grams only, × 1.01 constant) state
@@ -285,7 +316,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
   const canEdit = currentUser.role === 'Owner' || currentUser.permissions.canEdit;
   const canDelete = currentUser.role === 'Owner' || currentUser.permissions.canDelete;
-  const canDownloadExcel = Boolean(currentUser.email);
+  const canDownloadExcel = isAuthorizedExcelUser(currentUser.email);
   const reservedByItem = useMemo(() => computeReservedStockByItem(db.sales), [db.sales]);
 
   const subCategoryFilterOptions = useMemo(() => {
@@ -320,8 +351,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     [db.inventory],
   );
 
+  const unitCounts = useMemo(() => {
+    let pcs = 0;
+    let gram = 0;
+    for (const it of db.inventory) {
+      if (normalizeUnitLabel(it.unit) === 'Pcs') pcs += 1;
+      else gram += 1;
+    }
+    return { all: db.inventory.length, pcs, gram };
+  }, [db.inventory]);
+
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
     const matched = db.inventory.filter((it) => {
       if (
         categoryFilter !== 'All' &&
@@ -337,25 +377,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       ) {
         return false;
       }
+      if (unitFilter !== 'all' && normalizeUnitLabel(it.unit) !== unitFilter) {
+        return false;
+      }
       if (statusFilter !== 'all') {
         const st = orderSuggestionByItemId.get(it.id)?.status || 'no_sale';
         if (st !== statusFilter) return false;
       }
-      if (!q) return true;
-      return [
-        it.sku,
-        it.name,
-        it.category,
-        it.subCategory,
-        it.shape,
-        it.colour,
-        it.size,
-        it.batch,
-        it.supplier,
-      ]
-        .join(' ')
-        .toLowerCase()
-        .includes(q);
+      return matchesInventorySearch(it, search);
     });
     return sortItemList(
       matched,
@@ -378,6 +407,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
     search,
     categoryFilter,
     subCategoryFilter,
+    unitFilter,
     statusFilter,
     sortMode,
     columnSort,
@@ -895,51 +925,94 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         </div>
       ) : (
         <>
-      <div className="rounded-xl border border-[#243B61] bg-[#13233F] p-5 space-y-4">
+      <div className="rounded-xl border border-[#243B61] bg-[#13233F] p-4 sm:p-5 space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold text-white">Inventory ({db.inventory.length} SKUs)</h2>
             <p className="text-xs text-slate-400">
               {isUr
-                ? `آڈٹ لاگت / گرام صرف "لاگت آڈٹ" ٹیب اور رپورٹ میں محفوظ ہوتی ہے، انوائس یا فروخت پر نہیں۔ کم اسٹاک حد: ≤ ${db.settings.lowStockLimit}۔`
-                : `Audit Cost / Gram is shown only in the "Cost Audit" tab and Cost Audit Report — never on Invoices or Sales. Low stock highlighted at ≤ ${db.settings.lowStockLimit}.`}
+                ? `Showing ${filtered.length} items • Pcs: ${unitCounts.pcs} • Gram: ${unitCounts.gram} • کم اسٹاک حد: ≤ ${db.settings.lowStockLimit}`
+                : `Showing ${filtered.length} items • Pcs: ${unitCounts.pcs} • Gram: ${unitCounts.gram} • Low stock at ≤ ${db.settings.lowStockLimit}.`}
             </p>
           </div>
 
-          {canDownloadExcel && (
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {onCommitExcelImport && (
               <button
                 type="button"
-                onClick={handleSampleExcel}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs font-semibold text-slate-200 hover:border-[#D4AF37] min-h-[40px]"
+                onClick={() => setImportModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/60 bg-emerald-950/50 px-3.5 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-900/50 min-h-[38px]"
               >
-                <Download className="w-3.5 h-3.5 text-[#D4AF37]" />
-                Download Sample Excel
+                <Upload className="w-3.5 h-3.5" />
+                Import Excel
               </button>
+            )}
+            {canDownloadExcel && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleSampleExcel}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs font-semibold text-slate-200 hover:border-[#D4AF37] min-h-[38px]"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#D4AF37]" />
+                  Sample Excel
+                </button>
 
-              <button
-                type="button"
-                onClick={handleExportExcel}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3.5 py-2 text-xs font-bold text-[#0A1628] hover:bg-[#c5a02e] min-h-[40px]"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Export Inventory Excel
-              </button>
-            </div>
-          )}
+                <button
+                  type="button"
+                  onClick={handleExportExcel}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3.5 py-2 text-xs font-bold text-[#0A1628] hover:bg-[#c5a02e] min-h-[38px]"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Export Excel
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex items-center gap-2 pt-1 border-t border-[#243B61]/60">
+          <label htmlFor="inv-rmb-rate" className="text-xs text-slate-300 whitespace-nowrap">
+            RMB to PKR Rate:
+          </label>
+          <input
+            id="inv-rmb-rate"
+            type="number"
+            step="0.1"
+            min="1"
+            value={rmbInput}
+            onChange={(e) => setRmbInput(e.target.value)}
+            className="w-24 rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-1.5 text-sm font-mono-num text-white min-h-[38px]"
+          />
+          <button
+            type="button"
+            onClick={handleRmbSave}
+            className="rounded-lg border border-[#D4AF37] px-3 py-1.5 text-xs font-semibold text-[#D4AF37] hover:bg-[#D4AF37]/15 min-h-[38px]"
+          >
+            Apply
+          </button>
+        </div>
+
+        {excelError && (
+          <p role="alert" className="rounded-lg border border-red-500/40 bg-red-950/60 px-3 py-2 text-xs text-red-200">
+            {excelError}
+          </p>
+        )}
+      </div>
+
+      {/* Sticky Search + Filter Bar directly beneath AppShell h-14 header */}
+      <div className="sticky top-14 z-20 rounded-xl border border-[#243B61] bg-[#13233F] p-3 shadow-lg space-y-2.5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 flex-1">
-            <div className="relative w-full sm:w-64">
+            <div className="relative w-full sm:w-72">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 aria-label="Search inventory"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search SKU, Name, Batch, Colour..."
-                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] pl-9 pr-3 py-2 text-sm text-white min-h-[42px]"
+                placeholder="Search Name, NA-003, ABMS-003, Batch..."
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] pl-9 pr-3 py-2 text-xs sm:text-sm text-white min-h-[40px]"
               />
             </div>
 
@@ -950,7 +1023,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 setCategoryFilter(e.target.value);
                 setSubCategoryFilter('All');
               }}
-              className="rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs text-white min-h-[42px]"
+              className="rounded-lg border border-[#243B61] bg-[#0A1628] px-2.5 py-2 text-xs text-white min-h-[40px]"
             >
               <option value="All">All Categories</option>
               {db.masterData.categories.map((c) => (
@@ -964,7 +1037,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               aria-label="Filter stock by Sub-Category"
               value={subCategoryFilter}
               onChange={(e) => setSubCategoryFilter(e.target.value)}
-              className="rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs text-white min-h-[42px]"
+              className="rounded-lg border border-[#243B61] bg-[#0A1628] px-2.5 py-2 text-xs text-white min-h-[40px]"
             >
               <option value="All">All Sub-Categories</option>
               <option value="__NONE__">No Sub-Category</option>
@@ -976,32 +1049,33 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             </select>
           </div>
 
-          <div className="flex items-center gap-2">
-            <label htmlFor="inv-rmb-rate" className="text-xs text-slate-300 whitespace-nowrap">
-              RMB to PKR Rate:
-            </label>
-            <input
-              id="inv-rmb-rate"
-              type="number"
-              step="0.1"
-              min="1"
-              value={rmbInput}
-              onChange={(e) => setRmbInput(e.target.value)}
-              className="w-24 rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[40px]"
-            />
-            <button
-              type="button"
-              onClick={handleRmbSave}
-              className="rounded-lg border border-[#D4AF37] px-3 py-2 text-xs font-semibold text-[#D4AF37] hover:bg-[#D4AF37]/15 min-h-[40px]"
-            >
-              Apply
-            </button>
+          {/* Unit Filter: Sab / Sirf Pcs / Sirf Gram */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: `Sab (${unitCounts.all})`, activeCls: 'bg-[#D4AF37] text-[#0A1628]' },
+                { id: 'Pcs', label: `Sirf Pcs (${unitCounts.pcs})`, activeCls: 'bg-sky-500 text-[#0A1628]' },
+                { id: 'Gram', label: `Sirf Gram (${unitCounts.gram})`, activeCls: 'bg-amber-400 text-[#0A1628]' },
+              ] as const
+            ).map((btn) => (
+              <button
+                key={btn.id}
+                type="button"
+                onClick={() => setUnitFilter(btn.id)}
+                className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold min-h-[34px] transition-colors cursor-pointer ${
+                  unitFilter === btn.id
+                    ? btn.activeCls
+                    : 'border border-[#243B61] bg-[#0A1628] text-slate-300 hover:border-[#D4AF37]'
+                }`}
+              >
+                {btn.label}
+              </button>
+            ))}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          {/* Status Filters preserving Category > Sub-Cat > Shape > Size > Colour sequence */}
-          <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1">
             {(
               [
                 { id: 'all', label: isUr ? 'سب' : 'All' },
@@ -1015,7 +1089,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 key={btn.id}
                 type="button"
                 onClick={() => setStatusFilter(btn.id)}
-                className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold min-h-[34px] transition-colors cursor-pointer ${
+                className={`rounded-lg px-2 py-1 text-[10px] font-semibold min-h-[30px] transition-colors cursor-pointer ${
                   statusFilter === btn.id
                     ? 'bg-[#D4AF37] text-[#0A1628]'
                     : 'border border-[#243B61] bg-[#0A1628] text-slate-300 hover:border-[#D4AF37]'
@@ -1027,7 +1101,6 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* 7-option Sort Dropdown */}
             <select
               aria-label="Sort inventory"
               value={sortMode}
@@ -1035,7 +1108,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 setSortMode(e.target.value as ItemSortMode);
                 setColumnSort(null);
               }}
-              className="rounded-lg border border-[#243B61] bg-[#0A1628] px-2.5 py-1.5 text-xs text-white min-h-[34px]"
+              className="rounded-lg border border-[#243B61] bg-[#0A1628] px-2.5 py-1 text-xs text-white min-h-[32px]"
             >
               {ITEM_SORT_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -1044,125 +1117,174 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               ))}
             </select>
 
-            {/* List View / Card View Toggle (Default: List View) */}
-            <div className="inline-flex rounded-lg border border-[#243B61] bg-[#0A1628] p-0.5">
+            <div className="hidden md:inline-flex rounded-lg border border-[#243B61] bg-[#0A1628] p-0.5">
               <button
                 type="button"
                 onClick={() => setViewMode('list')}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold min-h-[30px] cursor-pointer ${
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold min-h-[28px] cursor-pointer ${
                   viewMode === 'list' ? 'bg-[#D4AF37] text-[#0A1628]' : 'text-slate-300'
                 }`}
               >
                 <List className="w-3.5 h-3.5" />
-                List View
+                List
               </button>
               <button
                 type="button"
                 onClick={() => setViewMode('card')}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold min-h-[30px] cursor-pointer ${
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold min-h-[28px] cursor-pointer ${
                   viewMode === 'card' ? 'bg-[#D4AF37] text-[#0A1628]' : 'text-slate-300'
                 }`}
               >
                 <LayoutGrid className="w-3.5 h-3.5" />
-                Card View
+                Cards
               </button>
             </div>
           </div>
         </div>
+      </div>
 
-        {excelError && (
-          <p role="alert" className="rounded-lg border border-red-500/40 bg-red-950/60 px-3 py-2 text-xs text-red-200">
-            {excelError}
-          </p>
+      {/* Mobile Card List (always shown on mobile, or on desktop when Card View selected) */}
+      <div className={`${viewMode === 'card' ? 'grid' : 'grid md:hidden'} grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5`}>
+        {filtered.length === 0 ? (
+          <div className="col-span-full rounded-xl border border-[#243B61] bg-[#13233F] p-6 text-center text-xs text-slate-400">
+            No inventory records match your search or filters.
+          </div>
+        ) : (
+          filtered.map((item) => {
+            const unitLabel = normalizeUnitLabel(item.unit);
+            const oldSku = extractOldSku(item.remarks, item.oldSku);
+            const isLow = item.inHand <= db.settings.lowStockLimit;
+            const metaLine = [item.category, item.colour, item.shape, item.size]
+              .filter(Boolean)
+              .join(' • ');
+            return (
+              <div
+                key={item.id}
+                onClick={() => setDetailItem(item)}
+                className="rounded-xl border border-[#243B61] bg-[#13233F] p-3 space-y-1.5 hover:border-[#D4AF37]/70 cursor-pointer"
+              >
+                {/* Line 1: Full Item Name + Code NA-XXX */}
+                <div className="flex items-start justify-between gap-2">
+                  <h4 className="text-sm font-bold text-white leading-snug break-words flex-1 min-w-0">
+                    {item.name}
+                  </h4>
+                  <div className="shrink-0 text-right">
+                    <span className="inline-block rounded bg-[#0A1628] border border-[#D4AF37]/50 px-1.5 py-0.5 text-[10px] font-mono-num font-bold text-[#D4AF37]">
+                      {item.sku}
+                    </span>
+                    {oldSku && (
+                      <p className="text-[9px] font-mono-num text-slate-400 mt-0.5">
+                        {oldSku}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Line 2: Quantity + colored Unit badge, Rate, Batch # */}
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs pt-0.5">
+                  <span className={`font-mono-num font-bold inline-flex items-center gap-1 ${isLow ? 'text-red-400' : 'text-emerald-300'}`}>
+                    {item.inHand}
+                    <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${getUnitBadgeClasses(unitLabel)}`}>
+                      {unitLabel}
+                    </span>
+                  </span>
+                  <span className="font-mono-num text-sky-300 text-[11px]">
+                    {item.centRmb > 0 ? `${formatRmbShort(item.centRmb)} RMB` : '—'}
+                  </span>
+                  <span className="text-[11px] text-[#D4AF37]/90 font-medium">
+                    Batch: {item.batch || '—'}
+                  </span>
+                </div>
+
+                {/* Line 3: Category, Colour, Shape, Size + Actions */}
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#243B61]/60">
+                  <p className="text-[11px] text-slate-300 break-words flex-1 min-w-0">
+                    {metaLine || '—'}
+                  </p>
+                  <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      aria-label={`QR Sticker for ${item.sku}`}
+                      onClick={() => onOpenSticker(item)}
+                      className="p-1.5 rounded border border-[#243B61] text-[#D4AF37] hover:border-[#D4AF37] cursor-pointer"
+                    >
+                      <QrCode className="w-3.5 h-3.5" />
+                    </button>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        aria-label={`Edit ${item.sku}`}
+                        onClick={() => setEditingItem({ ...item })}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#D4AF37]/60 text-[10px] font-bold text-[#D4AF37] hover:bg-[#D4AF37]/15 cursor-pointer"
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        Edit
+                      </button>
+                    )}
+                    {canDelete && (
+                      <button
+                        type="button"
+                        aria-label={`Delete ${item.sku}`}
+                        onClick={() => {
+                          if (window.confirm(`Delete inventory item ${item.sku} (${item.name})?`)) {
+                            onDeleteItem(item.id);
+                          }
+                        }}
+                        className="p-1.5 rounded border border-red-500/40 text-red-300 hover:bg-red-950/60 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })
         )}
       </div>
 
-      {viewMode === 'card' ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-          {filtered.length === 0 ? (
-            <div className="col-span-full rounded-xl border border-[#243B61] bg-[#13233F] p-6 text-center text-xs text-slate-400">
-              No inventory records match your search or category filters.
-            </div>
-          ) : (
-            filtered.map((item) => {
-              const sug = orderSuggestionByItemId.get(item.id);
-              const badge = getStatusBadge(sug?.status || 'no_sale');
-              const isLow = item.inHand <= db.settings.lowStockLimit;
-              return (
-                <div
-                  key={item.id}
-                  onClick={() => setDetailItem(item)}
-                  className="rounded-xl border border-[#243B61] bg-[#13233F] p-3.5 space-y-2 hover:border-[#D4AF37]/70 cursor-pointer"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-[11px] font-mono-num font-bold text-[#D4AF37]">{item.sku}</p>
-                      <h4 className="text-sm font-bold text-white truncate">{item.name}</h4>
-                    </div>
-                    <span className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-bold ${badge.cls}`}>
-                      {badge.label}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-300 truncate">
-                    {[item.category, item.subCategory, item.shape, item.size, item.colour]
-                      .filter(Boolean)
-                      .join(' • ') || '—'}
-                  </p>
-                  <div className="flex items-center justify-between text-xs pt-1 border-t border-[#243B61]/60">
-                    <span className={`font-mono-num font-bold ${isLow ? 'text-red-400' : 'text-emerald-300'}`}>
-                      {item.inHand} {item.unit}
-                    </span>
-                    <span className="text-slate-300 font-mono-num">
-                      {sug && sug.last30DaysSaleQty > 0 ? `${sug.last30DaysSaleQty} ${item.unit}` : 'No Sale'}
-                    </span>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-      ) : (
-        <div className="rounded-xl border border-[#243B61] bg-[#13233F] overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-[11px] text-left border-collapse min-w-[980px]">
-              <thead className="sticky top-0 z-10">
-                <tr className="border-b border-[#243B61] bg-[#0A1628] text-[#D4AF37]">
-                  <th className="py-2 px-2 whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('sku')}>
-                    Code/SKU{renderSortArrow('sku')}
+      {/* Desktop Table with solid sticky thead tracking horizontal scroll cleanly */}
+      {viewMode === 'list' && (
+        <div className="hidden md:block rounded-xl border border-[#243B61] bg-[#13233F] overflow-hidden">
+          <div className="max-h-[calc(100vh-240px)] overflow-auto">
+            <table className="w-full text-[11px] text-left border-collapse min-w-[1060px]">
+              <thead className="sticky top-0 z-10 bg-[#0A1628] shadow-md">
+                <tr className="border-b-2 border-[#D4AF37]/40 bg-[#0A1628] text-[#D4AF37]">
+                  <th className="py-2.5 px-2 bg-[#0A1628] whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('sku')}>
+                    Code{renderSortArrow('sku')}
                   </th>
-                  <th className="py-2 px-2 whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('category')}>
-                    Category{renderSortArrow('category')}
-                  </th>
-                  <th className="py-2 px-2 whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('subCategory')}>
-                    Sub-Category{renderSortArrow('subCategory')}
-                  </th>
-                  <th className="py-2 px-2 whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('shape')}>
-                    Shape{renderSortArrow('shape')}
-                  </th>
-                  <th className="py-2 px-2 whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('size')}>
-                    Size{renderSortArrow('size')}
-                  </th>
-                  <th className="py-2 px-2 whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('colour')}>
-                    Colour{renderSortArrow('colour')}
-                  </th>
-                  <th className="py-2 px-2 whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('name')}>
+                  <th className="py-2.5 px-2 bg-[#0A1628] whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('name')}>
                     Item Name{renderSortArrow('name')}
                   </th>
-                  <th className="py-2 px-2 text-right whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('stock')}>
-                    Stock{renderSortArrow('stock')}
+                  <th className="py-2.5 px-2 bg-[#0A1628] whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('category')}>
+                    Category{renderSortArrow('category')}
                   </th>
-                  <th className="py-2 px-2 text-right whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('sale')}>
-                    Last 30d Sale{renderSortArrow('sale')}
+                  <th className="py-2.5 px-2 bg-[#0A1628] whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('subCategory')}>
+                    Sub-Category{renderSortArrow('subCategory')}
                   </th>
-                  <th className="py-2 px-2 whitespace-nowrap text-center">Status</th>
-                  <th className="py-2 px-2 whitespace-nowrap text-center">Actions</th>
+                  <th className="py-2.5 px-2 bg-[#0A1628] whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('shape')}>
+                    Shape{renderSortArrow('shape')}
+                  </th>
+                  <th className="py-2.5 px-2 bg-[#0A1628] whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('size')}>
+                    Size{renderSortArrow('size')}
+                  </th>
+                  <th className="py-2.5 px-2 bg-[#0A1628] whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('colour')}>
+                    Colour{renderSortArrow('colour')}
+                  </th>
+                  <th className="py-2.5 px-2 bg-[#0A1628] text-right whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('stock')}>
+                    Qty{renderSortArrow('stock')}
+                  </th>
+                  <th className="py-2.5 px-2 bg-[#0A1628] text-center whitespace-nowrap">Unit</th>
+                  <th className="py-2.5 px-2 bg-[#0A1628] text-right whitespace-nowrap">Rate (RMB)</th>
+                  <th className="py-2.5 px-2 bg-[#0A1628] whitespace-nowrap">Batch #</th>
+                  <th className="py-2.5 px-2 bg-[#0A1628] whitespace-nowrap text-center">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {filtered.length === 0 ? (
                   <tr>
-                    <td colSpan={11} className="py-6 text-center text-slate-400">
-                      No inventory records match your search or category filters.
+                    <td colSpan={12} className="py-6 text-center text-slate-400">
+                      No inventory records match your search or filters.
                     </td>
                   </tr>
                 ) : showCategoryGroups ? (
@@ -1172,9 +1294,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       <React.Fragment key={grp.key}>
                         <tr
                           onClick={() => toggleCategoryCollapse(grp.key)}
-                          className="bg-[#0A1628]/90 border-y border-[#D4AF37]/30 cursor-pointer hover:bg-[#0A1628]"
+                          className="bg-[#0E1B31] border-y border-[#D4AF37]/30 cursor-pointer hover:bg-[#0A1628]"
                         >
-                          <td colSpan={11} className="py-1.5 px-2.5 text-xs font-bold text-[#D4AF37]">
+                          <td colSpan={12} className="py-1.5 px-2.5 text-xs font-bold text-[#D4AF37]">
                             <span className="inline-flex items-center gap-1.5">
                               {isCollapsed ? (
                                 <ChevronRight className="w-3.5 h-3.5" />
@@ -1190,8 +1312,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         </tr>
                         {!isCollapsed &&
                           grp.items.map((item) => {
-                            const sug = orderSuggestionByItemId.get(item.id);
-                            const badge = getStatusBadge(sug?.status || 'no_sale');
+                            const unitLabel = normalizeUnitLabel(item.unit);
+                            const oldSku = extractOldSku(item.remarks, item.oldSku);
                             const isLow = item.inHand <= db.settings.lowStockLimit;
                             return (
                               <tr
@@ -1199,8 +1321,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 onClick={() => setDetailItem(item)}
                                 className="border-b border-[#243B61]/60 hover:bg-[#0A1628]/60 cursor-pointer"
                               >
-                                <td className="py-1.5 px-2 font-mono-num font-bold text-[#D4AF37] whitespace-nowrap">
-                                  {item.sku}
+                                <td className="py-1.5 px-2 font-mono-num whitespace-nowrap">
+                                  <span className="font-bold text-[#D4AF37]">{item.sku}</span>
+                                  {oldSku && (
+                                    <span className="block text-[9px] text-slate-400">{oldSku}</span>
+                                  )}
+                                </td>
+                                <td className="py-1.5 px-2 text-white font-medium min-w-[200px] max-w-[300px] break-words">
+                                  {item.name}
                                 </td>
                                 <td className="py-1.5 px-2 text-slate-200 whitespace-nowrap">
                                   {item.category || '—'}
@@ -1218,27 +1346,22 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                   {item.colour || '—'}
                                 </td>
                                 <td
-                                  className="py-1.5 px-2 text-white font-medium max-w-[240px] truncate whitespace-nowrap"
-                                  title={item.name}
-                                >
-                                  {item.name}
-                                </td>
-                                <td
                                   className={`py-1.5 px-2 text-right font-mono-num font-bold whitespace-nowrap ${
                                     isLow ? 'text-red-400' : 'text-emerald-300'
                                   }`}
                                 >
-                                  {item.inHand} {item.unit}
-                                </td>
-                                <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap text-slate-300">
-                                  {sug && sug.last30DaysSaleQty > 0
-                                    ? `${sug.last30DaysSaleQty} ${item.unit}`
-                                    : 'No Sale'}
+                                  {item.inHand}
                                 </td>
                                 <td className="py-1.5 px-2 text-center whitespace-nowrap">
-                                  <span className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-bold ${badge.cls}`}>
-                                    {badge.label}
+                                  <span className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${getUnitBadgeClasses(unitLabel)}`}>
+                                    {unitLabel}
                                   </span>
+                                </td>
+                                <td className="py-1.5 px-2 text-right font-mono-num text-sky-300 whitespace-nowrap">
+                                  {item.centRmb > 0 ? formatRmbShort(item.centRmb) : '—'}
+                                </td>
+                                <td className="py-1.5 px-2 text-[#D4AF37]/90 whitespace-nowrap">
+                                  {item.batch || '—'}
                                 </td>
                                 <td
                                   className="py-1 px-2 whitespace-nowrap"
@@ -1258,9 +1381,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                         type="button"
                                         aria-label={`Edit ${item.sku}`}
                                         onClick={() => setEditingItem({ ...item })}
-                                        className="p-1 rounded border border-[#243B61] text-slate-200 hover:border-[#D4AF37] cursor-pointer"
+                                        className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded border border-[#D4AF37]/60 text-[10px] font-bold text-[#D4AF37] hover:bg-[#D4AF37]/15 cursor-pointer"
                                       >
-                                        <Edit3 className="w-3.5 h-3.5" />
+                                        <Edit3 className="w-3 h-3" />
+                                        Edit
                                       </button>
                                     )}
                                     {canDelete && (
@@ -1268,11 +1392,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                         type="button"
                                         aria-label={`Delete ${item.sku}`}
                                         onClick={() => {
-                                          if (
-                                            window.confirm(
-                                              `Delete inventory item ${item.sku} (${item.name})?`,
-                                            )
-                                          ) {
+                                          if (window.confirm(`Delete inventory item ${item.sku} (${item.name})?`)) {
                                             onDeleteItem(item.id);
                                           }
                                         }}
@@ -1291,8 +1411,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   })
                 ) : (
                   filtered.map((item) => {
-                    const sug = orderSuggestionByItemId.get(item.id);
-                    const badge = getStatusBadge(sug?.status || 'no_sale');
+                    const unitLabel = normalizeUnitLabel(item.unit);
+                    const oldSku = extractOldSku(item.remarks, item.oldSku);
                     const isLow = item.inHand <= db.settings.lowStockLimit;
                     return (
                       <tr
@@ -1300,8 +1420,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         onClick={() => setDetailItem(item)}
                         className="border-b border-[#243B61]/60 hover:bg-[#0A1628]/60 cursor-pointer"
                       >
-                        <td className="py-1.5 px-2 font-mono-num font-bold text-[#D4AF37] whitespace-nowrap">
-                          {item.sku}
+                        <td className="py-1.5 px-2 font-mono-num whitespace-nowrap">
+                          <span className="font-bold text-[#D4AF37]">{item.sku}</span>
+                          {oldSku && (
+                            <span className="block text-[9px] text-slate-400">{oldSku}</span>
+                          )}
+                        </td>
+                        <td className="py-1.5 px-2 text-white font-medium min-w-[200px] max-w-[300px] break-words">
+                          {item.name}
                         </td>
                         <td className="py-1.5 px-2 text-slate-200 whitespace-nowrap">
                           {item.category || '—'}
@@ -1319,27 +1445,22 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           {item.colour || '—'}
                         </td>
                         <td
-                          className="py-1.5 px-2 text-white font-medium max-w-[240px] truncate whitespace-nowrap"
-                          title={item.name}
-                        >
-                          {item.name}
-                        </td>
-                        <td
                           className={`py-1.5 px-2 text-right font-mono-num font-bold whitespace-nowrap ${
                             isLow ? 'text-red-400' : 'text-emerald-300'
                           }`}
                         >
-                          {item.inHand} {item.unit}
-                        </td>
-                        <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap text-slate-300">
-                          {sug && sug.last30DaysSaleQty > 0
-                            ? `${sug.last30DaysSaleQty} ${item.unit}`
-                            : 'No Sale'}
+                          {item.inHand}
                         </td>
                         <td className="py-1.5 px-2 text-center whitespace-nowrap">
-                          <span className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-bold ${badge.cls}`}>
-                            {badge.label}
+                          <span className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${getUnitBadgeClasses(unitLabel)}`}>
+                            {unitLabel}
                           </span>
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-mono-num text-sky-300 whitespace-nowrap">
+                          {item.centRmb > 0 ? formatRmbShort(item.centRmb) : '—'}
+                        </td>
+                        <td className="py-1.5 px-2 text-[#D4AF37]/90 whitespace-nowrap">
+                          {item.batch || '—'}
                         </td>
                         <td
                           className="py-1 px-2 whitespace-nowrap"
@@ -1359,9 +1480,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 type="button"
                                 aria-label={`Edit ${item.sku}`}
                                 onClick={() => setEditingItem({ ...item })}
-                                className="p-1 rounded border border-[#243B61] text-slate-200 hover:border-[#D4AF37] cursor-pointer"
+                                className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded border border-[#D4AF37]/60 text-[10px] font-bold text-[#D4AF37] hover:bg-[#D4AF37]/15 cursor-pointer"
                               >
-                                <Edit3 className="w-3.5 h-3.5" />
+                                <Edit3 className="w-3 h-3" />
+                                Edit
                               </button>
                             )}
                             {canDelete && (
@@ -1369,11 +1491,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 type="button"
                                 aria-label={`Delete ${item.sku}`}
                                 onClick={() => {
-                                  if (
-                                    window.confirm(
-                                      `Delete inventory item ${item.sku} (${item.name})?`,
-                                    )
-                                  ) {
+                                  if (window.confirm(`Delete inventory item ${item.sku} (${item.name})?`)) {
                                     onDeleteItem(item.id);
                                   }
                                 }}
@@ -1400,6 +1518,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         suggestion={detailItem ? orderSuggestionByItemId.get(detailItem.id) || null : null}
         isUr={isUr}
         onClose={() => setDetailItem(null)}
+        onEdit={canEdit ? (it) => setEditingItem({ ...it }) : undefined}
       />
         </>
       )}
@@ -1422,7 +1541,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   Edit Item / Product — <span className="text-[#D4AF37] font-mono-num">{editingItem.sku}</span>
                 </h3>
                 <p className="text-xs text-slate-400">
-                  Select Category first; Sub-Category options automatically filter to that Category.
+                  {extractOldSku(editingItem.remarks, editingItem.oldSku)
+                    ? `Purana Code: ${extractOldSku(editingItem.remarks, editingItem.oldSku)} • `
+                    : ''}
+                  Select Category, Colour, Shape, Size, or Unit (Pcs / Gram). Stock, rate &amp; batch stay safe unless changed.
                 </p>
               </div>
               <button
@@ -1551,11 +1673,11 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 </label>
                 <select
                   id="edit-item-unit"
-                  value={editingItem.unit}
+                  value={normalizeUnitLabel(editingItem.unit)}
                   onChange={(e) => setEditingItem({ ...editingItem, unit: e.target.value })}
                   className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm text-white min-h-[42px]"
                 >
-                  {db.masterData.units.map((u) => (
+                  {STANDARD_UNITS.map((u) => (
                     <option key={u} value={u}>
                       {u}
                     </option>
@@ -1660,6 +1782,20 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             </div>
           </form>
         </div>
+      )}
+
+      {onCommitExcelImport && (
+        <ExcelImportModal
+          isOpen={importModalOpen}
+          onClose={() => setImportModalOpen(false)}
+          db={db}
+          currentUser={currentUser}
+          onCommitImport={onCommitExcelImport}
+          onUndoImportBatch={
+            onUndoExcelImportBatch ||
+            (async () => ({ ok: false, error: 'Undo handler not connected.' }))
+          }
+        />
       )}
     </div>
   );

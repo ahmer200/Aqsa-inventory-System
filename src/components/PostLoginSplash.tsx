@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useOnlineStatus } from '../hooks/usePWAInstall';
 import type { CompanySettings } from '../types/abms';
 
 const APP_FALLBACK_LOGO = '/assets/aistudio/ic_aqsa_launcher_98dccb69.png';
@@ -13,6 +14,7 @@ export const PostLoginSplash: React.FC<PostLoginSplashProps> = ({
   companySettings,
   onComplete,
 }) => {
+  const isOnline = useOnlineStatus();
   const [logoFailed, setLogoFailed] = useState(false);
   const [barStarted, setBarStarted] = useState(false);
 
@@ -45,11 +47,15 @@ export const PostLoginSplash: React.FC<PostLoginSplashProps> = ({
       className="keep-dark-surface fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[#0A1628] px-6 text-center select-none"
     >
       <div
-        className={
-          hasCompanyLogo
-            ? 'flex h-40 w-40 sm:h-48 sm:w-48 items-center justify-center rounded-2xl bg-white p-3 border-2 border-[#D4AF37]/70 shadow-2xl overflow-hidden'
-            : 'flex h-44 w-44 sm:h-52 sm:w-52 items-center justify-center rounded-2xl bg-[#0A1628] border border-[#D4AF37]/40 shadow-2xl overflow-hidden'
-        }
+        data-online={isOnline ? 'true' : 'false'}
+        title={isOnline ? 'Online' : 'Offline'}
+        className={`flex h-40 w-40 sm:h-48 sm:w-48 items-center justify-center rounded-full shadow-2xl overflow-hidden transition-colors duration-300 ${
+          hasCompanyLogo ? 'bg-white p-3' : 'bg-[#0A1628]'
+        } ${
+          isOnline
+            ? 'border-4 border-emerald-400 ring-4 ring-emerald-400/45'
+            : 'border-4 border-slate-400 ring-4 ring-slate-400/40'
+        }`}
       >
         <img
           src={displaySrc}

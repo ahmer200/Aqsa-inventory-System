@@ -253,15 +253,19 @@ export function upsertNaGemsPurchaseBatchIm(
     if (invIdx >= 0) {
       const existing = nextInventory[invIdx];
       resolvedSku = existing.sku;
-      // Preserve existing inHand (qty), name, unit, SKU — update ONLY the exact 6-decimal rate & remarks
+      const legacyMatch = /\|\s*Purana\s*Code:\s*[A-Za-z0-9_-]+/i.exec(existing.remarks || '');
+      const mergedRemarks = legacyMatch
+        ? `${expectedRemarks} ${legacyMatch[0].trim()}`
+        : expectedRemarks;
+      // Preserve existing inHand (qty), name, unit, SKU, and Purana Code — update ONLY the exact 6-decimal rate & remarks
       const needsUpdate =
         existing.centRmb !== entry.rateRmb ||
-        (existing.remarks || '') !== expectedRemarks;
+        (existing.remarks || '') !== mergedRemarks;
       if (needsUpdate) {
         const updated: InventoryItem = {
           ...existing,
           centRmb: entry.rateRmb,
-          remarks: expectedRemarks,
+          remarks: mergedRemarks,
           updatedAt: NA_GEMS_BATCH_IM_DATE,
         };
         nextInventory[invIdx] = updated;
@@ -277,11 +281,15 @@ export function upsertNaGemsPurchaseBatchIm(
     const purIdx = nextPurchases.findIndex((p) => p.id === targetPurId);
     if (purIdx >= 0) {
       const existingPur = nextPurchases[purIdx];
-      // Preserve existing qty, name, unit, SKU — update ONLY exact 6-decimal rate, amountRmb & remarks
+      const legacyPurMatch = /\|\s*Purana\s*Code:\s*[A-Za-z0-9_-]+/i.exec(existingPur.remarks || '');
+      const mergedPurRemarks = legacyPurMatch
+        ? `${expectedRemarks} ${legacyPurMatch[0].trim()}`
+        : expectedRemarks;
+      // Preserve existing qty, name, unit, SKU, and Purana Code — update ONLY exact 6-decimal rate, amountRmb & remarks
       const needsPurUpdate =
         existingPur.centRmb !== entry.rateRmb ||
         existingPur.amountRmb !== amountRmb ||
-        (existingPur.remarks || '') !== expectedRemarks ||
+        (existingPur.remarks || '') !== mergedPurRemarks ||
         existingPur.currency !== 'RMB' ||
         existingPur.rmbRate !== 0 ||
         existingPur.totalCostPkr !== 0;
@@ -294,7 +302,7 @@ export function upsertNaGemsPurchaseBatchIm(
           rmbRate: 0,
           costPkr: 0,
           totalCostPkr: 0,
-          remarks: expectedRemarks,
+          remarks: mergedPurRemarks,
         };
         nextPurchases[purIdx] = updatedPur;
         updatedPurchases.push(updatedPur);

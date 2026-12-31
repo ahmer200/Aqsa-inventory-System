@@ -1717,21 +1717,18 @@ export async function downloadFullSoftwareExcel(
   language: LanguageOption = 'en',
   userEmail?: string | null,
 ): Promise<{ ok: boolean; error?: string }> {
-  const isOwner = isOwnerEmail(userEmail);
-  if (isOwner) {
-    const authCheck = await verifyExcelExportAuthorization(userEmail, language);
-    if (!authCheck.ok) {
-      return authCheck;
-    }
+  if (!isAuthorizedExcelUser(userEmail)) {
+    return { ok: false, error: getUnauthorizedExcelMessage(language) };
+  }
+  const authCheck = await verifyExcelExportAuthorization(userEmail, language);
+  if (!authCheck.ok) {
+    return authCheck;
   }
   const safeDb = sanitizeDbForExcelExport(db, userEmail);
   const bytes = await buildFullSoftwareWorkbookBuffer(safeDb, language, userEmail);
-  const filename = isOwner
-    ? 'Aqsa_Inventory_Full_Software.xlsx'
-    : 'Aqsa_Inventory_Blank_Workbook.xlsx';
   triggerDownload(
     bytes,
-    filename,
+    'Aqsa_Inventory_Full_Software.xlsx',
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   );
   return { ok: true };

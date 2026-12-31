@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { BookOpen, Download, Pencil, Plus, RefreshCw, Shield, Trash2, Upload, Wrench, X } from 'lucide-react';
+import { BookOpen, Download, Pencil, Plus, RefreshCw, RotateCcw, Shield, Trash2, Upload, Wrench, X } from 'lucide-react';
 import { syncAlibabaOrders, testAlibabaConnection } from '../services/alibabaService';
 import { syncDarazOrders, testDarazConnection } from '../services/darazService';
 import { syncEbayOrders, testEbayConnection } from '../services/ebayService';
@@ -25,7 +25,15 @@ import type {
   UserAccount,
 } from '../types/abms';
 import { hashPassword, maskSecret, verifyPassword } from '../utils/authCrypto';
-import { canDeleteCategory } from '../utils/calculations';
+import {
+  canDeleteCategory,
+  canDeleteMasterValue,
+  canDeleteSubCategory,
+  countItemsInSubCategory,
+  restoreDeletedSubCategory,
+  softDeleteSubCategory,
+} from '../utils/calculations';
+import { formatPKTDateTime } from '../utils/dateUtils';
 import {
   ALL_REPORTS,
   ALL_SCREENS,
@@ -50,6 +58,11 @@ interface SettingsScreenProps {
   onDeleteStaff: (staffId: string) => void;
   onUpdateCompanySettings: (settings: CompanySettings) => void;
   onUpdateMasterData: (masterData: MasterDataLists) => void;
+  onMoveSubCategoryItems?: (
+    fromCategory: string,
+    fromSubCategory: string,
+    toSubCategory: string,
+  ) => number;
   onToggleOnlineActive: (active: boolean) => void;
   onSavePlatformConfig: (platform: OnlinePlatformId, config: PlatformCredentialConfig) => void;
   onRemovePlatformConfig: (platform: OnlinePlatformId) => void;
@@ -175,6 +188,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onDeleteStaff,
   onUpdateCompanySettings,
   onUpdateMasterData,
+  onMoveSubCategoryItems,
   onToggleOnlineActive,
   onSavePlatformConfig,
   onRemovePlatformConfig,
@@ -320,13 +334,25 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [defaultCourier, setDefaultCourier] = useState(String(db.settings.defaultCourierCharges));
 
   // Master Data state
-  type StringMasterKey = Exclude<keyof MasterDataLists, 'subCategories'>;
-  const [mdKey, setMdKey] = useState<keyof MasterDataLists>('categories');
+  type StringMasterKey = Exclude<
+    keyof MasterDataLists,
+    'subCategories' | 'deletedSubCategories' | 'lastSkuNumber' | 'expenseCategories'
+  >;
+  const [mdKey, setMdKey] = useState<
+    Exclude<keyof MasterDataLists, 'lastSkuNumber' | 'deletedSubCategories' | 'expenseCategories'>
+  >('categories');
   const [mdValue, setMdValue] = useState('');
   const [mdWarning, setMdWarning] = useState('');
+  const [mdSuccess, setMdSuccess] = useState('');
   const [subCatParent, setSubCatParent] = useState(db.masterData.categories[0] || '');
   const [subCatName, setSubCatName] = useState('');
   const [editingSubCatId, setEditingSubCatId] = useState<string | null>(null);
+  const [pendingDeleteSubCat, setPendingDeleteSubCat] = useState<SubCategoryItem | null>(null);
+  const [moveTargetSubCat, setMoveTargetSubCat] = useState('');
+  const [pendingDeleteMaster, setPendingDeleteMaster] = useState<{
+    key: StringMasterKey;
+    value: string;
+  } | null>(null);
 
   // Online Platforms UI state
   const [platformDrafts, setPlatformDrafts] = useState<
@@ -506,22 +532,30 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     if (mdKey === 'subCategories') return;
     const key = mdKey as StringMasterKey;
     setMdWarning('');
-    if (key === 'categories') {
-      const check = canDeleteCategory(val, db.masterData, db.inventory, db.purchases);
-      if (!check.ok) {
-        setMdWarning(check.reason || `Cannot delete category "${val}".`);
-        return;
-      }
+    setMdSuccess('');
+    const check = canDeleteMasterValue(key, val, db.masterData, db.inventory, db.purchases);
+    if (!check.ok) {
+      setMdWarning(check.reason || `Cannot delete "${val}".`);
+      return;
     }
+    setPendingDeleteMaster({ key, value: val });
+  };
+
+  const confirmDeleteMasterValue = () => {
+    if (!pendingDeleteMaster) return;
+    const { key, value } = pendingDeleteMaster;
     onUpdateMasterData({
       ...db.masterData,
-      [key]: (db.masterData[key] || []).filter((x) => x !== val),
+      [key]: (db.masterData[key] || []).filter((x) => x !== value),
     });
+    setPendingDeleteMaster(null);
+    setMdSuccess(`"${value}" delete ho gaya.`);
   };
 
   const handleSaveSubCategory = (e: React.FormEvent) => {
     e.preventDefault();
     setMdWarning('');
+    setMdSuccess('');
     const parent = subCatParent.trim() || db.masterData.categories[0] || '';
     const cleanName = subCatName.trim();
     if (!parent) {
@@ -549,11 +583,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       onUpdateMasterData({ ...db.masterData, subCategories: updated });
       setEditingSubCatId(null);
       setSubCatName('');
+      setMdSuccess(`Sub-category "${cleanName}" update ho gayi.`);
       return;
     }
 
     const newSub: SubCategoryItem = {
-      id: `sub_${Date.now()}`,
+      id: `sub_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
       name: cleanName,
       category: parent,
     };
@@ -562,18 +597,71 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       subCategories: [...currentSubs, newSub],
     });
     setSubCatName('');
+    setMdSuccess(`Sub-category "${cleanName}" add ho gayi.`);
   };
 
-  const handleDeleteSubCategory = (subId: string) => {
+  const handleRequestDeleteSubCategory = (subCat: SubCategoryItem) => {
     setMdWarning('');
-    onUpdateMasterData({
-      ...db.masterData,
-      subCategories: (db.masterData.subCategories || []).filter((sc) => sc.id !== subId),
-    });
-    if (editingSubCatId === subId) {
+    setMdSuccess('');
+    const otherSubs = (db.masterData.subCategories || []).filter(
+      (sc) =>
+        sc.id !== subCat.id &&
+        sc.category.trim().toLowerCase() === subCat.category.trim().toLowerCase(),
+    );
+    setMoveTargetSubCat(otherSubs[0]?.name || '__NONE__');
+    setPendingDeleteSubCat(subCat);
+  };
+
+  const handleConfirmDeleteSubCategory = () => {
+    if (!pendingDeleteSubCat) return;
+    const check = canDeleteSubCategory(pendingDeleteSubCat, db.inventory, db.purchases);
+    if (!check.ok) {
+      setMdWarning(check.reason || 'Is sub-category me items hain, is liye delete nahi ho sakti.');
+      return;
+    }
+    const nextMaster = softDeleteSubCategory(
+      db.masterData,
+      pendingDeleteSubCat.id,
+      formatPKTDateTime(),
+      currentUser.name,
+    );
+    onUpdateMasterData(nextMaster);
+    if (editingSubCatId === pendingDeleteSubCat.id) {
       setEditingSubCatId(null);
       setSubCatName('');
     }
+    setMdSuccess(
+      `Sub-category "${pendingDeleteSubCat.name}" (${pendingDeleteSubCat.category}) delete ho kar "Delete Ki Hui" me chali gayi.`,
+    );
+    setPendingDeleteSubCat(null);
+  };
+
+  const handleMoveItemsFromPendingSubCat = () => {
+    if (!pendingDeleteSubCat || !onMoveSubCategoryItems) return;
+    const targetName = moveTargetSubCat === '__NONE__' ? '' : moveTargetSubCat;
+    const moved = onMoveSubCategoryItems(
+      pendingDeleteSubCat.category,
+      pendingDeleteSubCat.name,
+      targetName,
+    );
+    setMdWarning('');
+    setMdSuccess(
+      `${moved} item(s) "${pendingDeleteSubCat.name}" se "${
+        targetName || 'No Sub-Category'
+      }" me move ho gaye. Ab aap isay delete kar sakte hain.`,
+    );
+  };
+
+  const handleRestoreSubCategory = (subId: string) => {
+    setMdWarning('');
+    setMdSuccess('');
+    const res = restoreDeletedSubCategory(db.masterData, subId);
+    if (!res.ok) {
+      setMdWarning(res.error || 'Sub-category restore nahi ho saki.');
+      return;
+    }
+    onUpdateMasterData(res.nextMasterData);
+    setMdSuccess('Sub-category wapis apni parent category ke neeche aa gayi.');
   };
 
   const handleAttachPlatform = (platId: OnlinePlatformId) => {
@@ -1275,7 +1363,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 ['oneTps', '1TP'],
                 ['units', 'Unit'],
                 ['suppliers', 'Supplier'],
-              ] as [keyof MasterDataLists, string][]
+              ] as [
+                Exclude<keyof MasterDataLists, 'lastSkuNumber' | 'deletedSubCategories' | 'expenseCategories'>,
+                string,
+              ][]
             ).map(([k, lbl]) => (
               <button
                 key={k}
@@ -1283,6 +1374,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 onClick={() => {
                   setMdKey(k);
                   setMdWarning('');
+                  setMdSuccess('');
                 }}
                 className={`rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${
                   mdKey === k
@@ -1301,6 +1393,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               className="rounded-lg border border-amber-500/50 bg-amber-950/60 px-3.5 py-2.5 text-xs text-amber-200"
             >
               {mdWarning}
+            </p>
+          )}
+
+          {mdSuccess && (
+            <p
+              role="status"
+              className="rounded-lg border border-emerald-500/50 bg-emerald-950/60 px-3.5 py-2.5 text-xs text-emerald-200"
+            >
+              {mdSuccess}
             </p>
           )}
 
@@ -1365,6 +1466,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                           aria-label={`Delete category ${cat}`}
                           onClick={() => {
                             setMdWarning('');
+                            setMdSuccess('');
                             const check = canDeleteCategory(
                               cat,
                               db.masterData,
@@ -1375,10 +1477,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                               setMdWarning(check.reason || `Cannot delete category "${cat}".`);
                               return;
                             }
-                            onUpdateMasterData({
-                              ...db.masterData,
-                              categories: db.masterData.categories.filter((x) => x !== cat),
-                            });
+                            setPendingDeleteMaster({ key: 'categories', value: cat });
                           }}
                           className="text-slate-400 hover:text-red-400 ml-2 p-1"
                         >
@@ -1457,44 +1556,94 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       No sub-categories added yet.
                     </p>
                   ) : (
-                    (db.masterData.subCategories || []).map((sc) => (
-                      <div
-                        key={sc.id}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <span className="text-white font-semibold">{sc.name}</span>
-                          <span className="ml-2 rounded bg-[#13233F] border border-[#243B61] px-2 py-0.5 text-[11px] text-[#D4AF37]">
-                            {sc.category}
-                          </span>
+                    (db.masterData.subCategories || []).map((sc) => {
+                      const usedCount = countItemsInSubCategory(
+                        sc.category,
+                        sc.name,
+                        db.inventory,
+                      );
+                      return (
+                        <div
+                          key={sc.id}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <span className="text-white font-semibold">{sc.name}</span>
+                            <span className="ml-2 rounded bg-[#13233F] border border-[#243B61] px-2 py-0.5 text-[11px] text-[#D4AF37]">
+                              {sc.category}
+                            </span>
+                            {usedCount > 0 && (
+                              <span className="ml-2 text-[10px] font-mono-num text-amber-300">
+                                ({usedCount} item{usedCount === 1 ? '' : 's'})
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              aria-label={`Edit sub-category ${sc.name}`}
+                              onClick={() => {
+                                setEditingSubCatId(sc.id);
+                                setSubCatParent(sc.category);
+                                setSubCatName(sc.name);
+                                setMdWarning('');
+                                setMdSuccess('');
+                              }}
+                              className="p-1.5 rounded border border-[#243B61] text-slate-200 hover:border-[#D4AF37]"
+                            >
+                              <Pencil className="w-3.5 h-3.5 text-[#D4AF37]" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Delete sub-category ${sc.name}`}
+                              onClick={() => handleRequestDeleteSubCategory(sc)}
+                              className="p-1.5 rounded border border-red-500/40 text-red-300 hover:bg-red-950/60"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            aria-label={`Edit sub-category ${sc.name}`}
-                            onClick={() => {
-                              setEditingSubCatId(sc.id);
-                              setSubCatParent(sc.category);
-                              setSubCatName(sc.name);
-                              setMdWarning('');
-                            }}
-                            className="p-1.5 rounded border border-[#243B61] text-slate-200 hover:border-[#D4AF37]"
-                          >
-                            <Pencil className="w-3.5 h-3.5 text-[#D4AF37]" />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Delete sub-category ${sc.name}`}
-                            onClick={() => handleDeleteSubCategory(sc.id)}
-                            className="p-1.5 rounded border border-red-500/40 text-red-300 hover:bg-red-950/60"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
+
+                {/* Delete Ki Hui (Trash / Restore) Section */}
+                {(db.masterData.deletedSubCategories || []).length > 0 && (
+                  <div className="pt-3 border-t border-[#243B61] space-y-2">
+                    <h4 className="text-xs font-bold text-amber-300">
+                      Delete Ki Hui ({(db.masterData.deletedSubCategories || []).length})
+                    </h4>
+                    <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                      {(db.masterData.deletedSubCategories || []).map((del) => (
+                        <div
+                          key={del.id}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-950/25 px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <span className="text-slate-200 font-semibold line-through">
+                              {del.name}
+                            </span>
+                            <span className="ml-2 text-[11px] text-[#D4AF37]">
+                              ({del.category})
+                            </span>
+                            <div className="text-[10px] text-slate-400">
+                              Deleted: {del.deletedAt}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRestoreSubCategory(del.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/50 bg-emerald-950/50 px-2.5 py-1.5 text-[11px] font-bold text-emerald-200 hover:bg-emerald-900/60 shrink-0"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            Wapis Lao
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           ) : (
@@ -1534,6 +1683,141 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 ))}
               </div>
             </>
+          )}
+
+          {/* Sub-Category Delete Confirmation + Item-Move Modal */}
+          {pendingDeleteSubCat && (() => {
+            const check = canDeleteSubCategory(
+              pendingDeleteSubCat,
+              db.inventory,
+              db.purchases,
+            );
+            const otherSubsSameCat = (db.masterData.subCategories || []).filter(
+              (sc) =>
+                sc.id !== pendingDeleteSubCat.id &&
+                sc.category.trim().toLowerCase() ===
+                  pendingDeleteSubCat.category.trim().toLowerCase(),
+            );
+            return (
+              <div
+                role="dialog"
+                aria-modal="true"
+                className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+                onClick={() => setPendingDeleteSubCat(null)}
+              >
+                <div
+                  className="w-full max-w-md rounded-2xl border border-[#243B61] bg-[#13233F] p-5 space-y-4 shadow-2xl"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <h3 className="text-base font-bold text-white">
+                    Kya aap waqai ye sub-category delete karna chahte hain?
+                  </h3>
+                  <div className="rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs">
+                    <div className="font-bold text-[#D4AF37]">{pendingDeleteSubCat.name}</div>
+                    <div className="text-slate-400">
+                      Parent Category: {pendingDeleteSubCat.category}
+                    </div>
+                  </div>
+
+                  {!check.ok ? (
+                    <div className="space-y-3">
+                      <p className="rounded-lg border border-amber-500/50 bg-amber-950/60 px-3 py-2 text-xs text-amber-200">
+                        {check.reason}
+                      </p>
+                      {check.itemCount > 0 && onMoveSubCategoryItems && (
+                        <div className="space-y-2">
+                          <label className="block text-[11px] text-slate-300">
+                            Items kisi doosri sub-category me move karein (qty, rate, code nahi badlega):
+                          </label>
+                          <div className="flex flex-wrap gap-2">
+                            <select
+                              value={moveTargetSubCat}
+                              onChange={(e) => setMoveTargetSubCat(e.target.value)}
+                              className="flex-1 min-w-[160px] rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs text-white min-h-[38px]"
+                            >
+                              {otherSubsSameCat.map((s) => (
+                                <option key={s.id} value={s.name}>
+                                  {s.name}
+                                </option>
+                              ))}
+                              <option value="__NONE__">Koi Sub-Category nahi (Khali)</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={handleMoveItemsFromPendingSubCat}
+                              className="rounded-lg bg-[#D4AF37] px-3 py-2 text-xs font-bold text-[#0A1628] min-h-[38px]"
+                            >
+                              Move {check.itemCount} Item(s)
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setPendingDeleteSubCat(null)}
+                          className="rounded-lg border border-[#243B61] bg-[#0A1628] px-4 py-2 text-xs font-semibold text-slate-200"
+                        >
+                          Band Karo
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPendingDeleteSubCat(null)}
+                        className="rounded-lg border border-[#243B61] bg-[#0A1628] px-4 py-2 text-xs text-slate-200"
+                      >
+                        Nahi
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleConfirmDeleteSubCategory}
+                        className="rounded-lg bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-500"
+                      >
+                        Haan, Delete Karo
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Category / Unit / Supplier Delete Confirmation Modal */}
+          {pendingDeleteMaster && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+              onClick={() => setPendingDeleteMaster(null)}
+            >
+              <div
+                className="w-full max-w-sm rounded-2xl border border-[#243B61] bg-[#13233F] p-5 space-y-4 shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <h3 className="text-sm font-bold text-white">
+                  Kya aap waqai &ldquo;{pendingDeleteMaster.value}&rdquo; delete karna chahte hain?
+                </h3>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPendingDeleteMaster(null)}
+                    className="rounded-lg border border-[#243B61] bg-[#0A1628] px-4 py-2 text-xs text-slate-200"
+                  >
+                    Nahi
+                  </button>
+                  <button
+                    type="button"
+                    onClick={confirmDeleteMasterValue}
+                    className="rounded-lg bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-500"
+                  >
+                    Haan, Delete Karo
+                  </button>
+                </div>
+              </div>
+            </div>
           )}
         </div>
       )}
