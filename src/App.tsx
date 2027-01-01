@@ -153,6 +153,16 @@ import {
   restoreInventoryForCarryInvoice,
 } from './utils/calculations';
 import { formatDateDDMMYYYY, formatPKTDateTime } from './utils/dateUtils';
+import {
+  applyThemeToDocument,
+  DEFAULT_DARK_THEME_ID,
+  DEFAULT_LIGHT_THEME_ID,
+  getThemeDefinition,
+  getThemeModeForId,
+  getWorkspaceThemeStorageKey,
+  isValidThemeId,
+  type ThemeId,
+} from './utils/themes';
 import { getTranslations, UIPreferencesProvider } from './utils/i18n';
 import {
   extractSkuNumber,
@@ -183,9 +193,12 @@ import {
   removeDuplicateNa221,
 } from './utils/purchaseDedupe';
 import {
+  applyNaGemsTargetVendorRmbRate,
   linkNaGemsBatchToVendor,
   NA_GEMS_ANGOOTHI_TO_RING_SYNC_KEY,
   NA_GEMS_BATCH_VENDOR_LINK_SYNC_KEY,
+  NA_GEMS_RMB_RATE_SYNC_KEY,
+  NA_GEMS_TARGET_RMB_RATE,
   runNaGemsAngoothiToRing,
   runNaGemsBatchVendorAutoLink,
   type BatchVendorResolution,
@@ -381,10 +394,27 @@ function ABMSAppContent() {
     const saved = localStorage.getItem(PREF_LANG_KEY);
     return saved === 'ur' ? 'ur' : 'en';
   });
-  const [theme, setTheme] = useState<ThemeMode>(() => {
-    const saved = localStorage.getItem(PREF_THEME_KEY);
-    return saved === 'dark' ? 'dark' : 'light';
+  const [themeId, setThemeId] = useState<ThemeId>(() => {
+    const wsId = getActiveWorkspaceId();
+    if (wsId) {
+      const wsSaved = localStorage.getItem(getWorkspaceThemeStorageKey(wsId));
+      if (isValidThemeId(wsSaved)) return wsSaved;
+    }
+    const modeSaved = localStorage.getItem(PREF_THEME_KEY);
+    return modeSaved === 'light' ? DEFAULT_LIGHT_THEME_ID : DEFAULT_DARK_THEME_ID;
   });
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    const wsId = getActiveWorkspaceId();
+    if (wsId) {
+      const wsSaved = localStorage.getItem(getWorkspaceThemeStorageKey(wsId));
+      if (isValidThemeId(wsSaved)) return getThemeModeForId(wsSaved);
+    }
+    const saved = localStorage.getItem(PREF_THEME_KEY);
+    return saved === 'light' ? 'light' : 'dark';
+  });
+  const [settingsInitialTab, setSettingsInitialTab] = useState<
+    'roles' | 'accounts' | 'company' | 'appearance' | 'master' | 'online' | 'backup' | 'audit' | undefined
+  >(undefined);
   const [openInvoiceId, setOpenInvoiceId] = useState<string | null>(null);
   const [pendingCarryInvoiceNo, setPendingCarryInvoiceNo] = useState<string | null>(null);
   const [openReturnInvoice, setOpenReturnInvoice] = useState<SaleReturnInvoice | null>(null);
@@ -688,6 +718,10 @@ function ABMSAppContent() {
             ...(typeof wsData.city === 'string' ? { city: wsData.city } : {}),
             ...(typeof wsData.ntnGst === 'string' ? { ntnGst: wsData.ntnGst } : {}),
             ...(typeof wsData.logoUrl === 'string' ? { logoUrl: wsData.logoUrl } : {}),
+            ...(isValidThemeId(wsData.themeId) ? { themeId: wsData.themeId } : {}),
+            ...(typeof wsData.showLogoOnInvoice === 'boolean'
+              ? { showLogoOnInvoice: wsData.showLogoOnInvoice }
+              : {}),
             ...(typeof wsData.rmbRate === 'number' ? { rmbRate: wsData.rmbRate } : {}),
             ...(typeof wsData.lowStockLimit === 'number' ? { lowStockLimit: wsData.lowStockLimit } : {}),
             ...(typeof wsData.defaultCourierCharges === 'number'
@@ -945,16 +979,19 @@ function ABMSAppContent() {
   }, [currentUser?.email, currentUser?.name, flushOfflineSyncQueue, showRemoteConflictNotice]);
 
   // Reactive N.A Gems safeguard: whenever Firestore snapshots update inventory, purchases, parties, or categories,
-  // immediately eliminate any remaining Angoothi -> Ring and auto-link exact existing Batch IM / Aam vendors.
+  // immediately eliminate any remaining Angoothi -> Ring, auto-link exact existing Batch IM / Aam / PB:9 AZM vendors,
+  // and ensure RMB exchange rate 45.1 is set on those 3 vendors' zero-rate bills.
   useEffect(() => {
     if (!isNaGemsOwnerWorkspace || naGemsAutoHealBusyRef.current) return;
     const angoothiRes = runNaGemsAngoothiToRing(db, true);
     const baseDb = angoothiRes.changed ? angoothiRes.db : db;
     const vendorLinkRes = runNaGemsBatchVendorAutoLink(baseDb, true);
+    const postLinkDb = vendorLinkRes.changed ? vendorLinkRes.db : baseDb;
+    const rmbRateRes = applyNaGemsTargetVendorRmbRate(postLinkDb, true, NA_GEMS_TARGET_RMB_RATE);
 
-    if (angoothiRes.changed || vendorLinkRes.changed) {
+    if (angoothiRes.changed || vendorLinkRes.changed || rmbRateRes.changed) {
       naGemsAutoHealBusyRef.current = true;
-      const nextDb = vendorLinkRes.changed ? vendorLinkRes.db : baseDb;
+      const nextDb = rmbRateRes.changed ? rmbRateRes.db : postLinkDb;
       setDb(nextDb);
       saveLocalDatabase(nextDb);
 
@@ -964,6 +1001,7 @@ function ABMSAppContent() {
       const purMap = new Map<string, ABMSDatabase['purchases'][number]>();
       angoothiRes.updatedPurchases.forEach((p) => purMap.set(p.id, p));
       vendorLinkRes.updatedPurchases.forEach((p) => purMap.set(p.id, p));
+      rmbRateRes.updatedPurchases.forEach((p) => purMap.set(p.id, p));
 
       const tasks: Promise<unknown>[] = [];
       if (invMap.size > 0) {
@@ -1192,13 +1230,29 @@ function ABMSAppContent() {
           id: `audit_na_gems_batch_vendor_${Date.now()}`,
           time: formatPKTDateTime(),
           user: 'System',
-          action: `N.A Gems Batch Vendor Auto-Link: ${vendorLinkRes.updatedInventory.length} items, ${vendorLinkRes.updatedPurchases.length} purchases linked (IM -> ${vendorLinkRes.imResolution.status}, Aam -> ${vendorLinkRes.aamResolution.status})`,
+          action: `N.A Gems Batch Vendor Auto-Link: ${vendorLinkRes.updatedInventory.length} items, ${vendorLinkRes.updatedPurchases.length} purchases linked (IM -> ${vendorLinkRes.imResolution.status}, Aam -> ${vendorLinkRes.aamResolution.status}${vendorLinkRes.pb9AzmInspection.found ? `, PB:9 AZM -> ${vendorLinkRes.pb9AzmResolution.status}` : ''})`,
         });
       }
       setNaGemsVendorReview(isOwnerOrStaff ? vendorLinkRes.pendingManualReview : []);
-      const effectiveDb: ABMSDatabase = vendorLinkRes.changed
+      const postVendorLinkDb: ABMSDatabase = vendorLinkRes.changed
         ? { ...vendorLinkRes.db, auditLogs: nextAuditLogs.slice(0, 300) }
         : postAngoothiDb;
+      const rmbRateRes = applyNaGemsTargetVendorRmbRate(
+        postVendorLinkDb,
+        isOwnerOrStaff,
+        NA_GEMS_TARGET_RMB_RATE,
+      );
+      if (rmbRateRes.changed) {
+        nextAuditLogs.unshift({
+          id: `audit_na_gems_rmb_rate_${Date.now()}`,
+          time: formatPKTDateTime(),
+          user: 'System',
+          action: `N.A Gems RMB->PKR rate ${NA_GEMS_TARGET_RMB_RATE} applied to ${rmbRateRes.updatedCount} bill(s) (IM: ${rmbRateRes.batchImUpdatedCount}, Aam: ${rmbRateRes.batchAamUpdatedCount}, PB:9 AZM: ${rmbRateRes.batchPb9UpdatedCount}) — stock, qty & centRmb unchanged`,
+        });
+      }
+      const effectiveDb: ABMSDatabase = rmbRateRes.changed
+        ? { ...rmbRateRes.db, auditLogs: nextAuditLogs.slice(0, 300) }
+        : postVendorLinkDb;
       if (legacyLinkRes.changed && fbUser.emailVerified) {
         syncItemsInChunks(legacyLinkRes.autoLinkedPurchases, syncPurchaseToFirestore, 20).catch(() => {});
       }
@@ -1358,6 +1412,15 @@ function ABMSAppContent() {
               } catch {
                 // Ignore storage quota errors
               }
+            }
+          });
+        }
+        if (rmbRateRes.changed || localStorage.getItem(NA_GEMS_RMB_RATE_SYNC_KEY) !== 'done') {
+          syncItemsInChunks(rmbRateRes.updatedPurchases, syncPurchaseToFirestore, 20).then(() => {
+            try {
+              localStorage.setItem(NA_GEMS_RMB_RATE_SYNC_KEY, 'done');
+            } catch {
+              // Ignore storage quota errors
             }
           });
         }
@@ -1581,12 +1644,39 @@ function ABMSAppContent() {
     }
   }, [currentUser, handledUrlQr, db.sales, db.carryInvoices]);
 
+  // Sync active themeId whenever the signed-in company/workspace or its saved themeId changes
   useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    document.documentElement.classList.toggle('dark', theme === 'dark');
+    const wsId = getActiveWorkspaceId();
+    if (!currentUser || !wsId) return;
+    if (isValidThemeId(db.settings.themeId)) {
+      setThemeId(db.settings.themeId);
+      setTheme(getThemeModeForId(db.settings.themeId));
+      try {
+        localStorage.setItem(getWorkspaceThemeStorageKey(wsId), db.settings.themeId);
+      } catch {
+        // ignore quota errors
+      }
+      return;
+    }
+    const wsSaved = localStorage.getItem(getWorkspaceThemeStorageKey(wsId));
+    if (isValidThemeId(wsSaved)) {
+      setThemeId(wsSaved);
+      setTheme(getThemeModeForId(wsSaved));
+    } else {
+      const modeFallback = localStorage.getItem(PREF_THEME_KEY) === 'light' ? 'light' : 'dark';
+      const fallbackId =
+        modeFallback === 'light' ? DEFAULT_LIGHT_THEME_ID : DEFAULT_DARK_THEME_ID;
+      setThemeId(fallbackId);
+      setTheme(modeFallback);
+    }
+  }, [currentUser, db.settings.themeId]);
+
+  useEffect(() => {
+    const def = applyThemeToDocument(themeId, theme);
+    document.documentElement.classList.toggle('dark', def.mode === 'dark');
     document.documentElement.lang = language;
     document.documentElement.dir = language === 'ur' ? 'rtl' : 'ltr';
-  }, [theme, language]);
+  }, [themeId, theme, language]);
 
   const handleFontSizeChange = (size: FontSizeOption) => {
     setFontSize(size);
@@ -1598,18 +1688,57 @@ function ABMSAppContent() {
     localStorage.setItem(PREF_LANG_KEY, lang);
   }, []);
 
+  const handleSelectTheme = (nextId: ThemeId) => {
+    const def = getThemeDefinition(nextId);
+    setThemeId(def.id);
+    setTheme(def.mode);
+    applyThemeToDocument(def.id, def.mode);
+    const wsId = getActiveWorkspaceId();
+    try {
+      if (wsId) {
+        localStorage.setItem(getWorkspaceThemeStorageKey(wsId), def.id);
+      }
+      localStorage.setItem(PREF_THEME_KEY, def.mode);
+    } catch {
+      // ignore storage errors
+    }
+    if (currentUser && currentUser.role === 'Owner') {
+      updateDatabase(
+        (prev) => ({
+          ...prev,
+          settings: {
+            ...prev.settings,
+            themeId: def.id,
+          },
+        }),
+        `Changed company theme to ${def.name} (${def.nameUr})`,
+      );
+    }
+  };
+
   const handleThemeChange = useCallback((next: ThemeMode) => {
+    const nextId = next === 'light' ? DEFAULT_LIGHT_THEME_ID : DEFAULT_DARK_THEME_ID;
     setTheme(next);
+    setThemeId(nextId);
     localStorage.setItem(PREF_THEME_KEY, next);
   }, []);
 
-  const handleToggleTheme = useCallback(() => {
-    setTheme((prev) => {
-      const next: ThemeMode = prev === 'dark' ? 'light' : 'dark';
-      localStorage.setItem(PREF_THEME_KEY, next);
-      return next;
-    });
-  }, []);
+  const handleToggleTheme = () => {
+    const pairedMap: Record<ThemeId, ThemeId> = {
+      light_safed: 'dark_gehra_neela',
+      light_neela: 'dark_gehra_neela',
+      light_hara: 'dark_gehra_hara',
+      light_sunehra: 'dark_kaala',
+      light_gulabi: 'dark_gehra_lal',
+      dark_gehra_neela: 'light_safed',
+      dark_kaala: 'light_sunehra',
+      dark_gehra_hara: 'light_hara',
+      dark_baingani: 'light_gulabi',
+      dark_gehra_lal: 'light_gulabi',
+    };
+    const nextId = pairedMap[themeId] || (theme === 'dark' ? DEFAULT_LIGHT_THEME_ID : DEFAULT_DARK_THEME_ID);
+    handleSelectTheme(nextId);
+  };
 
   const registerPopupCloser = useCallback((id: string, close: () => void) => {
     popupClosersRef.current = [
@@ -2060,13 +2189,29 @@ function ABMSAppContent() {
           id: `audit_na_gems_batch_vendor_${Date.now()}`,
           time: formatPKTDateTime(),
           user: 'System',
-          action: `N.A Gems Batch Vendor Auto-Link: ${vendorLinkLoginRes.updatedInventory.length} items, ${vendorLinkLoginRes.updatedPurchases.length} purchases linked (IM -> ${vendorLinkLoginRes.imResolution.status}, Aam -> ${vendorLinkLoginRes.aamResolution.status})`,
+          action: `N.A Gems Batch Vendor Auto-Link: ${vendorLinkLoginRes.updatedInventory.length} items, ${vendorLinkLoginRes.updatedPurchases.length} purchases linked (IM -> ${vendorLinkLoginRes.imResolution.status}, Aam -> ${vendorLinkLoginRes.aamResolution.status}${vendorLinkLoginRes.pb9AzmInspection.found ? `, PB:9 AZM -> ${vendorLinkLoginRes.pb9AzmResolution.status}` : ''})`,
         });
       }
       setNaGemsVendorReview(belongsToOwner ? vendorLinkLoginRes.pendingManualReview : []);
-      let effectiveDb: ABMSDatabase = vendorLinkLoginRes.changed
+      const postVendorLinkLoginDb: ABMSDatabase = vendorLinkLoginRes.changed
         ? { ...vendorLinkLoginRes.db, auditLogs: loginAuditLogs.slice(0, 300) }
         : postAngoothiLoginDb;
+      const rmbRateLoginRes = applyNaGemsTargetVendorRmbRate(
+        postVendorLinkLoginDb,
+        belongsToOwner,
+        NA_GEMS_TARGET_RMB_RATE,
+      );
+      if (rmbRateLoginRes.changed) {
+        loginAuditLogs.unshift({
+          id: `audit_na_gems_rmb_rate_${Date.now()}`,
+          time: formatPKTDateTime(),
+          user: 'System',
+          action: `N.A Gems RMB->PKR rate ${NA_GEMS_TARGET_RMB_RATE} applied to ${rmbRateLoginRes.updatedCount} bill(s) (IM: ${rmbRateLoginRes.batchImUpdatedCount}, Aam: ${rmbRateLoginRes.batchAamUpdatedCount}, PB:9 AZM: ${rmbRateLoginRes.batchPb9UpdatedCount}) — stock, qty & centRmb unchanged`,
+        });
+      }
+      let effectiveDb: ABMSDatabase = rmbRateLoginRes.changed
+        ? { ...rmbRateLoginRes.db, auditLogs: loginAuditLogs.slice(0, 300) }
+        : postVendorLinkLoginDb;
       if (legacyLinkLoginRes.changed && cred.user.emailVerified) {
         syncItemsInChunks(legacyLinkLoginRes.autoLinkedPurchases, syncPurchaseToFirestore, 20).catch(() => {});
       }
@@ -2229,6 +2374,15 @@ function ABMSAppContent() {
             }
           });
         }
+        if (rmbRateLoginRes.changed || localStorage.getItem(NA_GEMS_RMB_RATE_SYNC_KEY) !== 'done') {
+          syncItemsInChunks(rmbRateLoginRes.updatedPurchases, syncPurchaseToFirestore, 20).then(() => {
+            try {
+              localStorage.setItem(NA_GEMS_RMB_RATE_SYNC_KEY, 'done');
+            } catch {
+              // Ignore storage quota errors
+            }
+          });
+        }
       }
       if (na221LoginRes.deleted) {
         setQrBanner(
@@ -2343,6 +2497,10 @@ function ABMSAppContent() {
     setActiveWorkspaceContext(null, null);
     setActiveUserEmail(null);
     setDb(createEmptyWorkspaceDatabase());
+    setSettingsInitialTab(undefined);
+    const savedMode = localStorage.getItem(PREF_THEME_KEY) === 'light' ? 'light' : 'dark';
+    setTheme(savedMode);
+    setThemeId(savedMode === 'light' ? DEFAULT_LIGHT_THEME_ID : DEFAULT_DARK_THEME_ID);
     setOpenInvoiceId(null);
     setOpenReturnInvoice(null);
     setStickerItem(null);
@@ -2465,6 +2623,9 @@ function ABMSAppContent() {
       return;
     }
     if (screen === 'sale_return' && !canUserViewSaleReturn(currentUser)) return;
+    if (screen !== 'settings') {
+      setSettingsInitialTab(undefined);
+    }
     setActiveScreen(screen);
     if (screen === 'rozana_entry') {
       setRozanaViewMode('list');
@@ -3532,6 +3693,10 @@ function ABMSAppContent() {
         onGoBack={handleGoBack}
         onOpenAutoResolve={() => setShowAutoResolve(true)}
         onOpenManual={() => setShowManual(true)}
+        onOpenThemeSettings={() => {
+          setSettingsInitialTab('appearance');
+          handleNavigate('settings');
+        }}
         onLogout={handleLogout}
       >
         {remoteUpdateNotice && (
@@ -3629,6 +3794,9 @@ function ABMSAppContent() {
                         : 'Vendor list me nahi mila'}
                     </span>
                   </div>
+                  {item.note && (
+                    <p className="text-[11px] font-semibold text-amber-200">{item.note}</p>
+                  )}
                   {item.candidates.length > 0 ? (
                     <div className="flex flex-wrap gap-2">
                       {item.candidates.map((cand) => {
@@ -4250,6 +4418,34 @@ function ABMSAppContent() {
             mode="vendor"
             db={db}
             currentUser={currentUser}
+            isNaGemsWorkspace={isNaGemsOwnerWorkspace}
+            onUpdatePurchaseRmbRates={
+              isNaGemsOwnerWorkspace
+                ? async ({ purchaseIds, rmbRate, label }) => {
+                    const cleanRate = Number(rmbRate);
+                    if (!Number.isFinite(cleanRate) || cleanRate <= 0 || purchaseIds.length === 0) {
+                      return;
+                    }
+                    const idSet = new Set(purchaseIds);
+                    const updatedPurchases: ABMSDatabase['purchases'] = [];
+                    updateDatabase(
+                      (prev) => ({
+                        ...prev,
+                        purchases: prev.purchases.map((p) => {
+                          if (!idSet.has(p.id)) return p;
+                          const next = { ...p, rmbRate: cleanRate };
+                          updatedPurchases.push(next);
+                          return next;
+                        }),
+                      }),
+                      `N.A Gems RMB->PKR rate set to ${cleanRate} on ${purchaseIds.length} purchase(s)${label ? ` (${label})` : ''} — qty, RMB amount & batch unchanged`,
+                    );
+                    if (updatedPurchases.length > 0) {
+                      await syncItemsInChunks(updatedPurchases, syncPurchaseToFirestore, 20);
+                    }
+                  }
+                : undefined
+            }
             onAddParty={(party) =>
               updateDatabase(
                 (prev) => ({ ...prev, parties: [party, ...prev.parties] }),
@@ -4370,6 +4566,9 @@ function ABMSAppContent() {
           <SettingsScreen
             db={db}
             currentUser={currentUser}
+            activeThemeId={themeId}
+            onSelectTheme={handleSelectTheme}
+            initialTab={settingsInitialTab}
             onSaveStaff={(staff) =>
               updateDatabase((prev) => {
                 const exists = prev.users.some((u) => u.id === staff.id);

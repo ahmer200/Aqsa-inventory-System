@@ -114,21 +114,32 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             data-testid="login-logo-status-ring"
             data-online={isOnline ? 'true' : 'false'}
             title={isOnline ? 'Online' : 'Offline'}
-            className={`flex h-20 w-20 sm:h-24 sm:w-24 shrink-0 items-center justify-center rounded-full bg-[#0a1628] shadow-md overflow-hidden transition-colors duration-300 ${
+            className={`flex h-20 w-20 sm:h-24 sm:w-24 shrink-0 items-center justify-center rounded-full shadow-md overflow-hidden transition-colors duration-300 ${
+              companySettings.logoUrl ? 'bg-white p-1.5' : 'bg-[#0a1628]'
+            } ${
               isOnline
                 ? 'border-2 border-emerald-400 ring-2 ring-emerald-400/60'
                 : 'border-2 border-slate-400 ring-2 ring-slate-400/50'
             }`}
           >
             <img
-              src="/assets/aistudio/ic_aqsa_launcher_98dccb69.png"
-              alt="Aqsa Inventory System"
-              className="h-full w-full object-cover"
+              src={companySettings.logoUrl || '/assets/aistudio/ic_aqsa_launcher_98dccb69.png'}
+              alt={companySettings.companyName || 'Aqsa Inventory System'}
+              className={
+                companySettings.logoUrl
+                  ? 'max-h-full max-w-full object-contain'
+                  : 'h-full w-full object-cover'
+              }
             />
           </div>
           <h1 className="mt-3.5 text-xl sm:text-2xl font-bold tracking-tight text-white">
             {language === 'ur' ? 'اقصٰی انوینٹری سسٹم' : 'Aqsa Inventory System'}
           </h1>
+          {companySettings.companyName && (
+            <p className="mt-0.5 text-xs font-bold text-[#D4AF37]">
+              {companySettings.companyName}
+            </p>
+          )}
           <p className="mt-0.5 text-xs sm:text-sm text-[#D4AF37] font-semibold">
             {t.loginSubtitle}
           </p>

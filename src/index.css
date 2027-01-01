@@ -7,18 +7,37 @@
     --font-urdu: 'Noto Sans Arabic', 'Tahoma', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
     --font-serif-invoice: 'Libre Baskerville', Georgia, 'Times New Roman', serif;
+
+    /* Default Dark Theme: Gehra Neela (Royal Navy) */
+    --th-bg: #0A1628;
+    --th-surface: #13233F;
+    --th-surface-alt: #0F1E36;
+    --th-header: rgba(10, 22, 40, 0.95);
+    --th-border: #243B61;
+    --th-border-soft: rgba(36, 59, 97, 0.65);
+    --th-text: #F8FAFC;
+    --th-text-2: #E2E8F0;
+    --th-text-3: #CBD5E1;
+    --th-muted: #94A3B8;
+    --th-accent: #D4AF37;
+    --th-accent-text: #0A1628;
+    --th-accent-label: #D4AF37;
+    --th-accent-soft: rgba(212, 175, 55, 0.16);
+    --th-input-bg: #0A1628;
+    --th-input-text: #F8FAFC;
+    --th-hover-bg: #1C3156;
   }
 
   body {
     font-family: var(--font-body);
-    background-color: #0A1628;
-    color: #F1F5F9;
+    background-color: var(--th-bg);
+    color: var(--th-text);
     transition: background-color 0.2s ease, color 0.2s ease;
   }
 
   html[data-theme="light"] body {
-    background-color: #F1F5F9;
-    color: #0F172A;
+    background-color: var(--th-bg);
+    color: var(--th-text);
   }
 
   html[lang="ur"] body,
@@ -64,90 +83,134 @@
 }
 
 /* =====================================================================
-   Global Light Mode Theme Mapping (switches EVERY screen cleanly)
+   Global Dynamic Theme Mapping (5 Light + 5 Dark themes across ALL screens)
    ===================================================================== */
-html[data-theme="light"] .bg-\[\#0A1628\] {
-  background-color: #F1F5F9;
+html[data-theme-id] .bg-\[\#0A1628\],
+html[data-theme-id] .bg-\[\#0a1628\],
+html[data-theme-id] .bg-\[\#0A1628\]\/80,
+html[data-theme-id] .bg-\[\#0A1628\]\/70,
+html[data-theme-id] .bg-\[\#0A1628\]\/60 {
+  background-color: var(--th-bg);
 }
-html[data-theme="light"] .bg-\[\#0A1628\]\/95 {
-  background-color: rgba(255, 255, 255, 0.96);
+html[data-theme-id] .bg-\[\#0A1628\]\/95 {
+  background-color: var(--th-header);
 }
-html[data-theme="light"] .bg-\[\#0a1628\] {
-  background-color: #F1F5F9;
+html[data-theme-id] .bg-\[\#13233F\],
+html[data-theme-id] .bg-\[\#1A2236\],
+html[data-theme-id] .bg-\[\#1B2235\] {
+  background-color: var(--th-surface);
 }
-html[data-theme="light"] .bg-\[\#13233F\] {
-  background-color: #FFFFFF;
+html[data-theme-id] .bg-\[\#13233F\]\/50,
+html[data-theme-id] .bg-\[\#13233F\]\/60,
+html[data-theme-id] .bg-\[\#0F1E36\],
+html[data-theme-id] .bg-\[\#0F172A\] {
+  background-color: var(--th-surface-alt);
 }
-html[data-theme="light"] .bg-\[\#13233F\]\/50 {
-  background-color: #F8FAFC;
+html[data-theme-id] .border-\[\#243B61\] {
+  border-color: var(--th-border);
 }
-html[data-theme="light"] .bg-\[\#13233F\]\/60 {
-  background-color: #F8FAFC;
+html[data-theme-id] .border-\[\#243B61\]\/70,
+html[data-theme-id] .border-\[\#243B61\]\/60 {
+  border-color: var(--th-border-soft);
 }
-html[data-theme="light"] .border-\[\#243B61\] {
-  border-color: #CBD5E1;
-}
-html[data-theme="light"] .border-\[\#243B61\]\/70 {
-  border-color: #E2E8F0;
-}
-html[data-theme="light"] .border-\[\#243B61\]\/60 {
-  border-color: #E2E8F0;
-}
-html[data-theme="light"] .hover\:bg-\[\#13233F\]:hover {
-  background-color: #E2E8F0;
-}
-html[data-theme="light"] .hover\:bg-\[\#0A1628\]:hover {
-  background-color: #E2E8F0;
+html[data-theme-id] .hover\:bg-\[\#13233F\]:hover,
+html[data-theme-id] .hover\:bg-\[\#0A1628\]:hover,
+html[data-theme-id] .hover\:bg-\[\#0A1628\]\/60:hover {
+  background-color: var(--th-hover-bg);
 }
 
-/* Typography in Light Mode */
-html[data-theme="light"] .text-white {
-  color: #0F172A;
+/* Primary accent color across buttons, active menu items, borders & headings */
+html[data-theme-id] .bg-\[\#D4AF37\] {
+  background-color: var(--th-accent);
+  color: var(--th-accent-text);
 }
+html[data-theme-id] .bg-\[\#D4AF37\] .text-\[\#0A1628\],
+html[data-theme-id] button.bg-\[\#D4AF37\],
+html[data-theme-id] .text-\[\#0A1628\] {
+  color: var(--th-accent-text);
+}
+html[data-theme-id] .text-\[\#D4AF37\] {
+  color: var(--th-accent-label);
+}
+html[data-theme-id] .border-\[\#D4AF37\],
+html[data-theme-id] .border-\[\#D4AF37\]\/60,
+html[data-theme-id] .border-\[\#D4AF37\]\/40 {
+  border-color: var(--th-accent);
+}
+html[data-theme-id] .hover\:border-\[\#D4AF37\]:hover,
+html[data-theme-id] .focus\:border-\[\#D4AF37\]:focus {
+  border-color: var(--th-accent);
+}
+html[data-theme-id] .hover\:text-\[\#D4AF37\]:hover {
+  color: var(--th-accent-label);
+}
+html[data-theme-id] .bg-\[\#D4AF37\]\/15,
+html[data-theme-id] .bg-\[\#D4AF37\]\/10 {
+  background-color: var(--th-accent-soft);
+}
+
+/* High-contrast typography for EVERY Dark theme */
+html[data-theme="dark"][data-theme-id] .text-white,
+html[data-theme="dark"][data-theme-id] .text-slate-100 {
+  color: var(--th-text);
+}
+html[data-theme="dark"][data-theme-id] .text-slate-200 {
+  color: var(--th-text-2);
+}
+html[data-theme="dark"][data-theme-id] .text-slate-300 {
+  color: var(--th-text-3);
+}
+html[data-theme="dark"][data-theme-id] .text-slate-400,
+html[data-theme="dark"][data-theme-id] .text-slate-500 {
+  color: var(--th-muted);
+}
+html[data-theme="dark"][data-theme-id] input,
+html[data-theme="dark"][data-theme-id] select,
+html[data-theme="dark"][data-theme-id] textarea {
+  background-color: var(--th-input-bg);
+  color: var(--th-input-text);
+  border-color: var(--th-border);
+}
+
+/* High-contrast typography for EVERY Light theme */
+html[data-theme="light"] .text-white,
 html[data-theme="light"] .text-slate-100 {
-  color: #0F172A;
+  color: var(--th-text);
 }
 html[data-theme="light"] .text-slate-200 {
-  color: #1E293B;
+  color: var(--th-text-2);
 }
 html[data-theme="light"] .text-slate-300 {
-  color: #334155;
+  color: var(--th-text-3);
 }
-html[data-theme="light"] .text-slate-400 {
-  color: #475569;
-}
+html[data-theme="light"] .text-slate-400,
 html[data-theme="light"] .text-slate-500 {
-  color: #64748B;
+  color: var(--th-muted);
 }
-html[data-theme="light"] .placeholder-slate-500::placeholder {
-  color: #64748B;
+html[data-theme="light"] .placeholder-slate-500::placeholder,
+html[data-theme="light"] .placeholder-slate-400::placeholder {
+  color: var(--th-muted);
 }
 html[data-theme="light"] .text-\[\#F5E6B3\] {
-  color: #78350F;
+  color: var(--th-accent-label);
 }
-html[data-theme="light"] .text-\[\#D4AF37\] {
-  color: #92660A;
-}
-html[data-theme="light"] .bg-\[\#D4AF37\] {
-  background-color: #D4AF37;
-  color: #0A1628;
-}
-html[data-theme="light"] .bg-\[\#D4AF37\] .text-\[\#0A1628\],
-html[data-theme="light"] button.bg-\[\#D4AF37\],
-html[data-theme="light"] .text-\[\#0A1628\] {
-  color: #0A1628;
-}
-html[data-theme="light"] .bg-\[\#D4AF37\]\/15 {
-  background-color: rgba(212, 175, 55, 0.16);
-}
-html[data-theme="light"] .bg-\[\#D4AF37\]\/10 {
-  background-color: rgba(212, 175, 55, 0.12);
+
+/* Keep solid white text on colored dark badges/buttons in Light Mode */
+html[data-theme="light"] .bg-red-600,
+html[data-theme="light"] .bg-emerald-600,
+html[data-theme="light"] .bg-amber-600,
+html[data-theme="light"] .bg-blue-600,
+html[data-theme="light"] .bg-pink-600,
+html[data-theme="light"] .bg-indigo-600,
+html[data-theme="light"] .bg-purple-600 {
+  color: #FFFFFF;
 }
 
 /* Status tinted cards in Light Mode */
 html[data-theme="light"] .bg-red-950\/50,
 html[data-theme="light"] .bg-red-950\/35,
 html[data-theme="light"] .bg-red-950\/30,
+html[data-theme="light"] .bg-red-950\/40,
 html[data-theme="light"] .bg-red-950\/60 {
   background-color: #FEF2F2;
 }
@@ -202,18 +265,18 @@ html[data-theme="light"] .text-sky-200\/80 {
   color: #0369A1;
 }
 
-/* Form inputs & selects stay crisp white in Light Mode */
+/* Form inputs & selects stay crisp and readable in every Light theme */
 html[data-theme="light"] input,
 html[data-theme="light"] select,
 html[data-theme="light"] textarea {
-  background-color: #FFFFFF;
-  color: #0F172A;
-  border-color: #CBD5E1;
+  background-color: var(--th-input-bg);
+  color: var(--th-input-text);
+  border-color: var(--th-border);
 }
 
 html[data-theme="light"] input::placeholder,
 html[data-theme="light"] textarea::placeholder {
-  color: #64748B;
+  color: var(--th-muted);
 }
 
 /* Sidebar & mobile drawer border adjustments for RTL */
@@ -242,7 +305,7 @@ html[data-theme="light"] .keep-dark-surface {
   color: #F1F5F9;
 }
 
-/* Preserve crisp white text on solid royal-blue buttons/badges in Light Mode */
+/* Preserve crisp white text on solid colored buttons/badges in Light Mode */
 html[data-theme="light"] .keep-white-text,
 html[data-theme="light"] .keep-white-text .text-white {
   color: #FFFFFF;

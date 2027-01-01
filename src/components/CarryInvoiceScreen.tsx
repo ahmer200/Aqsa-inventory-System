@@ -677,7 +677,8 @@ export const CarryInvoiceScreen: React.FC<CarryInvoiceScreenProps> = ({
   );
 
   // Company branding (auto-updates whenever Owner updates Company Profile)
-  const companyLogoUrl = db.settings.logoUrl || '';
+  const companyLogoUrl =
+    db.settings.showLogoOnInvoice === false ? '' : db.settings.logoUrl || '';
   const companyName = db.settings.companyName || '';
   const phoneParts = useMemo(
     () =>

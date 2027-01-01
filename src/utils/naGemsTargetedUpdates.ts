@@ -5,10 +5,20 @@ import { NA_GEMS_BATCH_IM } from './naGemsPurchaseBatchIm';
 import { computeVendorPurchaseRmb } from './stockMovements';
 
 export const NA_GEMS_ANGOOTHI_TO_RING_SYNC_KEY = 'abms_na_gems_angoothi_to_ring_20270101_v2';
-export const NA_GEMS_BATCH_VENDOR_LINK_SYNC_KEY = 'abms_na_gems_batch_vendor_link_20270101_v3';
+export const NA_GEMS_BATCH_VENDOR_LINK_SYNC_KEY = 'abms_na_gems_batch_vendor_link_20270101_v4';
+export const NA_GEMS_RMB_RATE_SYNC_KEY = 'abms_na_gems_rmb_rate_45_1_20270101_v1';
+export const NA_GEMS_TARGET_RMB_RATE = 45.1;
 
 export const TARGET_BATCH_IM_VENDOR_NAME = 'Imran Bhai S.I Gems';
 export const TARGET_BATCH_AAM_VENDOR_NAME = 'Aamir Farooqi Khi';
+export const NA_GEMS_BATCH_PB9_AZM = 'PB:9 AZM';
+export const TARGET_BATCH_PB9_AZM_VENDOR_NAME = 'Aazam Bhai HDD';
+export const BATCH_PB9_AZM_EXPECTED_RMB = 763.6;
+
+export type NaGemsTargetBatchName =
+  | typeof NA_GEMS_BATCH_IM
+  | typeof NA_GEMS_BATCH_AAM
+  | typeof NA_GEMS_BATCH_PB9_AZM;
 
 function normText(value?: string): string {
   return (value || '').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -24,12 +34,12 @@ function normLoose(value?: string): string {
 }
 
 function normBatch(value?: string): string {
-  return (value || '').trim().toLowerCase();
+  return (value || '').trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
 function belongsToBatch(
   record: { id?: string; batch?: string },
-  batchName: typeof NA_GEMS_BATCH_IM | typeof NA_GEMS_BATCH_AAM,
+  batchName: NaGemsTargetBatchName,
 ): boolean {
   const b = normBatch(record.batch);
   const target = normBatch(batchName);
@@ -43,6 +53,69 @@ function belongsToBatch(
     }
   }
   return false;
+}
+
+export interface BatchPb9AzmInspection {
+  found: boolean;
+  entryCount: number;
+  purchaseCount: number;
+  totalPieces: number;
+  rates: number[];
+  totalRmb: number;
+  expectedRmb: number;
+  diffFromExpectedRmb: number;
+  matchesExpectedRmb: boolean;
+}
+
+/**
+ * Inspects Batch PB:9 AZM entries in inventory & purchases without mutating anything
+ * and compares total RMB against the expected 763.60 RMB.
+ */
+export function inspectBatchPb9Azm(database: ABMSDatabase): BatchPb9AzmInspection {
+  const matchingInv = (database.inventory || []).filter((it) =>
+    belongsToBatch(it, NA_GEMS_BATCH_PB9_AZM),
+  );
+  const matchingPur = (database.purchases || []).filter((p) =>
+    belongsToBatch(p, NA_GEMS_BATCH_PB9_AZM),
+  );
+  const sourceRecords = matchingPur.length > 0 ? matchingPur : matchingInv;
+  const totalPieces = sourceRecords.reduce((sum, rec) => {
+    const qty = 'qty' in rec ? Number(rec.qty) || 0 : Number(rec.inHand) || 0;
+    return sum + qty;
+  }, 0);
+  const rateSet = new Set<number>();
+  for (const rec of sourceRecords) {
+    const r = Number(rec.centRmb) || 0;
+    if (r > 0) rateSet.add(r);
+  }
+  let totalRmb = 0;
+  if (matchingPur.length > 0) {
+    totalRmb = matchingPur.reduce((sum, p) => {
+      const amt =
+        typeof p.amountRmb === 'number' && p.amountRmb > 0
+          ? p.amountRmb
+          : (Number(p.qty) || 0) * (Number(p.centRmb) || 0);
+      return sum + amt;
+    }, 0);
+  } else {
+    totalRmb = matchingInv.reduce(
+      (sum, it) => sum + (Number(it.inHand) || 0) * (Number(it.centRmb) || 0),
+      0,
+    );
+  }
+  const roundedTotal = Math.round(totalRmb * 100) / 100;
+  const diff = Math.round((roundedTotal - BATCH_PB9_AZM_EXPECTED_RMB) * 100) / 100;
+  return {
+    found: matchingInv.length > 0 || matchingPur.length > 0,
+    entryCount: matchingInv.length,
+    purchaseCount: matchingPur.length,
+    totalPieces,
+    rates: Array.from(rateSet).sort((a, b) => a - b),
+    totalRmb: roundedTotal,
+    expectedRmb: BATCH_PB9_AZM_EXPECTED_RMB,
+    diffFromExpectedRmb: diff,
+    matchesExpectedRmb: (matchingInv.length > 0 || matchingPur.length > 0) && Math.abs(diff) <= 0.01,
+  };
 }
 
 function levenshtein(a: string, b: string): number {
@@ -325,7 +398,7 @@ export function runNaGemsAngoothiToRing(
 export type BatchVendorMatchStatus = 'exact' | 'ambiguous' | 'similar' | 'missing';
 
 export interface BatchVendorResolution {
-  batch: typeof NA_GEMS_BATCH_IM | typeof NA_GEMS_BATCH_AAM;
+  batch: NaGemsTargetBatchName;
   targetName: string;
   status: BatchVendorMatchStatus;
   vendor?: PartyRecord;
@@ -334,6 +407,8 @@ export interface BatchVendorResolution {
   totalPurchaseCount?: number;
   unlinkedInventoryCount?: number;
   unlinkedPurchaseCount?: number;
+  /** Optional discrepancy note (e.g. PB:9 AZM expected vs found RMB total) */
+  note?: string;
 }
 
 /**
@@ -345,7 +420,7 @@ export interface BatchVendorResolution {
  */
 export function findBatchVendorResolution(
   parties: readonly PartyRecord[],
-  batch: typeof NA_GEMS_BATCH_IM | typeof NA_GEMS_BATCH_AAM,
+  batch: NaGemsTargetBatchName,
   targetName: string,
 ): BatchVendorResolution {
   const byId = new Map<string, PartyRecord>();
@@ -449,7 +524,7 @@ export interface LinkBatchToVendorResult {
  */
 export function linkNaGemsBatchToVendor(
   database: ABMSDatabase,
-  batchName: typeof NA_GEMS_BATCH_IM | typeof NA_GEMS_BATCH_AAM,
+  batchName: NaGemsTargetBatchName,
   vendor: PartyRecord,
   isOwnerWorkspace: boolean,
 ): LinkBatchToVendorResult {
@@ -551,17 +626,25 @@ export interface NaGemsBatchVendorSyncReport {
   updatedPurchases: PurchaseRecord[];
   imResolution: BatchVendorResolution;
   aamResolution: BatchVendorResolution;
+  pb9AzmResolution: BatchVendorResolution;
+  pb9AzmInspection: BatchPb9AzmInspection;
   imLinkResult?: LinkBatchToVendorResult;
   aamLinkResult?: LinkBatchToVendorResult;
+  pb9AzmLinkResult?: LinkBatchToVendorResult;
   pendingManualReview: BatchVendorResolution[];
   batchImInventoryCount: number;
   batchImPurchaseCount: number;
   batchAamInventoryCount: number;
   batchAamPurchaseCount: number;
+  batchPb9AzmInventoryCount: number;
+  batchPb9AzmPurchaseCount: number;
 }
 
 /**
- * Checks & auto-links Batch IM -> 'Imran Bhai S.I Gems' and Batch Aam -> 'Aamir Farooqi Khi'
+ * Checks & auto-links:
+ *   - Batch IM -> 'Imran Bhai S.I Gems'
+ *   - Batch Aam -> 'Aamir Farooqi Khi'
+ *   - Batch PB:9 AZM -> 'Aazam Bhai HDD' (strictly existing entries; never creates new entry/vendor)
  * ONLY when exactly 1 exact normalized existing vendor (`type === 'vendor'`) exists in N.A Gems.
  * If missing, ambiguous, wrong type, or spelled differently, adds to `pendingManualReview` so
  * the owner decides with 1 click without guessing or creating duplicate vendors.
@@ -574,11 +657,19 @@ export function runNaGemsBatchVendorAutoLink(
   const imPur = (database.purchases || []).filter((p) => belongsToBatch(p, NA_GEMS_BATCH_IM));
   const aamInv = (database.inventory || []).filter((it) => belongsToBatch(it, NA_GEMS_BATCH_AAM));
   const aamPur = (database.purchases || []).filter((p) => belongsToBatch(p, NA_GEMS_BATCH_AAM));
+  const pb9Inv = (database.inventory || []).filter((it) =>
+    belongsToBatch(it, NA_GEMS_BATCH_PB9_AZM),
+  );
+  const pb9Pur = (database.purchases || []).filter((p) =>
+    belongsToBatch(p, NA_GEMS_BATCH_PB9_AZM),
+  );
 
   const batchImInventoryCount = imInv.length;
   const batchImPurchaseCount = imPur.length;
   const batchAamInventoryCount = aamInv.length;
   const batchAamPurchaseCount = aamPur.length;
+  const batchPb9AzmInventoryCount = pb9Inv.length;
+  const batchPb9AzmPurchaseCount = pb9Pur.length;
 
   const emptyResIm: BatchVendorResolution = {
     batch: NA_GEMS_BATCH_IM,
@@ -592,6 +683,23 @@ export function runNaGemsBatchVendorAutoLink(
     status: 'missing',
     candidates: [],
   };
+  const emptyResPb9: BatchVendorResolution = {
+    batch: NA_GEMS_BATCH_PB9_AZM,
+    targetName: TARGET_BATCH_PB9_AZM_VENDOR_NAME,
+    status: 'missing',
+    candidates: [],
+  };
+  const emptyInspection: BatchPb9AzmInspection = {
+    found: false,
+    entryCount: 0,
+    purchaseCount: 0,
+    totalPieces: 0,
+    rates: [],
+    totalRmb: 0,
+    expectedRmb: BATCH_PB9_AZM_EXPECTED_RMB,
+    diffFromExpectedRmb: -BATCH_PB9_AZM_EXPECTED_RMB,
+    matchesExpectedRmb: false,
+  };
 
   if (!isOwnerWorkspace) {
     return {
@@ -601,13 +709,19 @@ export function runNaGemsBatchVendorAutoLink(
       updatedPurchases: [],
       imResolution: emptyResIm,
       aamResolution: emptyResAam,
+      pb9AzmResolution: emptyResPb9,
+      pb9AzmInspection: emptyInspection,
       pendingManualReview: [],
       batchImInventoryCount: 0,
       batchImPurchaseCount: 0,
       batchAamInventoryCount: 0,
       batchAamPurchaseCount: 0,
+      batchPb9AzmInventoryCount: 0,
+      batchPb9AzmPurchaseCount: 0,
     };
   }
+
+  const pb9AzmInspection = inspectBatchPb9Azm(database);
 
   const imUnlinkedInv = imInv.filter(
     (it) => normText(it.supplier) !== normText(TARGET_BATCH_IM_VENDOR_NAME),
@@ -620,6 +734,12 @@ export function runNaGemsBatchVendorAutoLink(
   ).length;
   const aamUnlinkedPur = aamPur.filter(
     (p) => normText(p.supplier) !== normText(TARGET_BATCH_AAM_VENDOR_NAME) || !p.vendorId,
+  ).length;
+  const pb9UnlinkedInv = pb9Inv.filter(
+    (it) => normText(it.supplier) !== normText(TARGET_BATCH_PB9_AZM_VENDOR_NAME),
+  ).length;
+  const pb9UnlinkedPur = pb9Pur.filter(
+    (p) => normText(p.supplier) !== normText(TARGET_BATCH_PB9_AZM_VENDOR_NAME) || !p.vendorId,
   ).length;
 
   const imResolution: BatchVendorResolution = {
@@ -644,6 +764,23 @@ export function runNaGemsBatchVendorAutoLink(
     unlinkedInventoryCount: aamUnlinkedInv,
     unlinkedPurchaseCount: aamUnlinkedPur,
   };
+  const pb9Note = pb9AzmInspection.found
+    ? pb9AzmInspection.matchesExpectedRmb
+      ? `Tasdeeq: ${pb9AzmInspection.totalPieces.toLocaleString('en-US')} pcs = ${pb9AzmInspection.totalRmb.toFixed(2)} RMB (763.60 RMB se bilkul barabar)`
+      : `Farq: Mila ${pb9AzmInspection.totalRmb.toFixed(2)} RMB vs Expected ${BATCH_PB9_AZM_EXPECTED_RMB.toFixed(2)} RMB (${pb9AzmInspection.diffFromExpectedRmb >= 0 ? '+' : ''}${pb9AzmInspection.diffFromExpectedRmb.toFixed(2)} RMB)`
+    : undefined;
+  const pb9AzmResolution: BatchVendorResolution = {
+    ...findBatchVendorResolution(
+      database.parties || [],
+      NA_GEMS_BATCH_PB9_AZM,
+      TARGET_BATCH_PB9_AZM_VENDOR_NAME,
+    ),
+    totalInventoryCount: batchPb9AzmInventoryCount,
+    totalPurchaseCount: batchPb9AzmPurchaseCount,
+    unlinkedInventoryCount: pb9UnlinkedInv,
+    unlinkedPurchaseCount: pb9UnlinkedPur,
+    note: pb9Note,
+  };
 
   let workingDb = database;
   const invMap = new Map<string, InventoryItem>();
@@ -651,6 +788,7 @@ export function runNaGemsBatchVendorAutoLink(
   const pendingManualReview: BatchVendorResolution[] = [];
   let imLinkResult: LinkBatchToVendorResult | undefined;
   let aamLinkResult: LinkBatchToVendorResult | undefined;
+  let pb9AzmLinkResult: LinkBatchToVendorResult | undefined;
 
   if (imResolution.status === 'exact' && imResolution.vendor) {
     imLinkResult = linkNaGemsBatchToVendor(
@@ -680,6 +818,22 @@ export function runNaGemsBatchVendorAutoLink(
     pendingManualReview.push(aamResolution);
   }
 
+  if (pb9AzmInspection.found) {
+    if (pb9AzmResolution.status === 'exact' && pb9AzmResolution.vendor) {
+      pb9AzmLinkResult = linkNaGemsBatchToVendor(
+        workingDb,
+        NA_GEMS_BATCH_PB9_AZM,
+        pb9AzmResolution.vendor,
+        true,
+      );
+      workingDb = pb9AzmLinkResult.db;
+      pb9AzmLinkResult.updatedInventory.forEach((it) => invMap.set(it.id, it));
+      pb9AzmLinkResult.updatedPurchases.forEach((p) => purMap.set(p.id, p));
+    } else {
+      pendingManualReview.push(pb9AzmResolution);
+    }
+  }
+
   const updatedInventory = Array.from(invMap.values());
   const updatedPurchases = Array.from(purMap.values());
 
@@ -690,12 +844,141 @@ export function runNaGemsBatchVendorAutoLink(
     updatedPurchases,
     imResolution,
     aamResolution,
+    pb9AzmResolution,
+    pb9AzmInspection,
     imLinkResult,
     aamLinkResult,
+    pb9AzmLinkResult,
     pendingManualReview,
     batchImInventoryCount,
     batchImPurchaseCount,
     batchAamInventoryCount,
     batchAamPurchaseCount,
+    batchPb9AzmInventoryCount,
+    batchPb9AzmPurchaseCount,
+  };
+}
+
+export interface NaGemsRmbRateApplyResult {
+  db: ABMSDatabase;
+  changed: boolean;
+  updatedPurchases: PurchaseRecord[];
+  updatedCount: number;
+  batchImUpdatedCount: number;
+  batchAamUpdatedCount: number;
+  batchPb9UpdatedCount: number;
+  otherTargetUpdatedCount: number;
+}
+
+/**
+ * Strictly scoped to N.A Gems (`na_gems` workspace).
+ * Sets `rmbRate = 45.1` (default `NA_GEMS_TARGET_RMB_RATE`) on RMB purchases belonging to:
+ *   - Imran Bhai S.I Gems (Batch IM)
+ *   - Aamir Farooqi Khi (Batch Aam)
+ *   - Aazam Bhai HDD (Batch PB:9 AZM)
+ * ONLY when `p.rmbRate` is missing or `<= 0`.
+ *
+ * CRITICAL:
+ * - NEVER modifies `centRmb` (e.g. `0.0332` per-piece price on Black Glass OS stays untouched!).
+ * - NEVER modifies `qty`, `amountRmb`, `batch`, `supplier`, `vendorId`, `totalCostPkr`, or inventory stock.
+ * - NEVER overwrites a non-zero `rmbRate` already set on a purchase.
+ * - Non-owner workspaces are returned completely untouched.
+ */
+export function applyNaGemsTargetVendorRmbRate(
+  database: ABMSDatabase,
+  isOwnerWorkspace: boolean,
+  rate = NA_GEMS_TARGET_RMB_RATE,
+): NaGemsRmbRateApplyResult {
+  if (!isOwnerWorkspace || !Number.isFinite(rate) || rate <= 0) {
+    return {
+      db: database,
+      changed: false,
+      updatedPurchases: [],
+      updatedCount: 0,
+      batchImUpdatedCount: 0,
+      batchAamUpdatedCount: 0,
+      batchPb9UpdatedCount: 0,
+      otherTargetUpdatedCount: 0,
+    };
+  }
+
+  const targetVendorNames = new Set([
+    normText(TARGET_BATCH_IM_VENDOR_NAME),
+    normText(TARGET_BATCH_AAM_VENDOR_NAME),
+    normText(TARGET_BATCH_PB9_AZM_VENDOR_NAME),
+  ]);
+  const targetVendorIds = new Set<string>();
+  for (const pt of database.parties || []) {
+    if (pt.type === 'vendor' && pt.id && targetVendorNames.has(normText(pt.name))) {
+      targetVendorIds.add(pt.id);
+    }
+  }
+
+  const updatedPurchases: PurchaseRecord[] = [];
+  let batchImUpdatedCount = 0;
+  let batchAamUpdatedCount = 0;
+  let batchPb9UpdatedCount = 0;
+  let otherTargetUpdatedCount = 0;
+
+  const nextPurchases = (database.purchases || []).map((p) => {
+    const existingRate = Number(p.rmbRate) || 0;
+    if (existingRate > 0) return p;
+
+    const isIm = belongsToBatch(p, NA_GEMS_BATCH_IM);
+    const isAam = belongsToBatch(p, NA_GEMS_BATCH_AAM);
+    const isPb9 = belongsToBatch(p, NA_GEMS_BATCH_PB9_AZM);
+    const matchesTargetVendor =
+      (p.vendorId && targetVendorIds.has(p.vendorId)) ||
+      targetVendorNames.has(normText(p.supplier));
+
+    if (!isIm && !isAam && !isPb9 && !matchesTargetVendor) return p;
+
+    const rawRmb =
+      typeof p.amountRmb === 'number' && p.amountRmb > 0
+        ? p.amountRmb
+        : (Number(p.qty) || 0) * (Number(p.centRmb) || 0);
+    const isRmbPurchase =
+      p.currency === 'RMB' ||
+      ((Number(p.totalCostPkr) || 0) <= 0 && rawRmb > 0 && Number(p.centRmb) > 0);
+    if (!isRmbPurchase) return p;
+
+    if (isIm) batchImUpdatedCount += 1;
+    else if (isAam) batchAamUpdatedCount += 1;
+    else if (isPb9) batchPb9UpdatedCount += 1;
+    else otherTargetUpdatedCount += 1;
+
+    const updated: PurchaseRecord = {
+      ...p,
+      rmbRate: rate,
+    };
+    updatedPurchases.push(updated);
+    return updated;
+  });
+
+  if (updatedPurchases.length === 0) {
+    return {
+      db: database,
+      changed: false,
+      updatedPurchases: [],
+      updatedCount: 0,
+      batchImUpdatedCount: 0,
+      batchAamUpdatedCount: 0,
+      batchPb9UpdatedCount: 0,
+      otherTargetUpdatedCount: 0,
+    };
+  }
+
+  return {
+    db: {
+      ...database,
+      purchases: nextPurchases,
+    },
+    changed: true,
+    updatedPurchases,
+    updatedCount: updatedPurchases.length,
+    batchImUpdatedCount,
+    batchAamUpdatedCount,
+    batchPb9UpdatedCount,
+    otherTargetUpdatedCount,
   };
 }

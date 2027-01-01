@@ -92,7 +92,8 @@ export const InvoicePanelScreen: React.FC<InvoicePanelScreenProps> = ({
   );
 
   // Company branding (matches CarryInvoiceScreen & InvoiceModal)
-  const companyLogoUrl = db.settings.logoUrl || '';
+  const companyLogoUrl =
+    db.settings.showLogoOnInvoice === false ? '' : db.settings.logoUrl || '';
   const companyName = db.settings.companyName || '';
   const phoneParts = useMemo(
     () =>

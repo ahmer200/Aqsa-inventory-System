@@ -582,6 +582,8 @@ export interface CompanySettings {
   city: string;
   ntnGst?: string;
   logoUrl?: string; // undefined => default logo, '' => explicitly removed by Owner
+  themeId?: string; // per-company selected theme ID from APP_THEMES
+  showLogoOnInvoice?: boolean; // undefined/true => show logo on bills/invoices, false => hide on invoices
   lowStockLimit: number;
   rmbRate: number;
   defaultCourierCharges: number;

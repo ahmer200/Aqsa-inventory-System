@@ -96,7 +96,8 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   const companyPhone = companySettings?.phone || '';
   const companyEmail = companySettings?.email || '';
   const companyNtnGst = companySettings?.ntnGst || '';
-  const companyLogo = companySettings?.logoUrl || '';
+  const companyLogo =
+    companySettings?.showLogoOnInvoice === false ? '' : companySettings?.logoUrl || '';
   const isOwnerWs = isOwnerWorkspaceSettings(companySettings);
 
   const canDispatch = canUserDispatch(currentUser);

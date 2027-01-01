@@ -21,6 +21,7 @@ import {
   MessageCircle,
   MessageSquare,
   Newspaper,
+  Palette,
   Receipt,
   RotateCcw,
   Settings,
@@ -79,6 +80,7 @@ interface AppShellProps {
   onGoBack?: () => void;
   onOpenAutoResolve?: () => void;
   onOpenManual?: () => void;
+  onOpenThemeSettings?: () => void;
   onLogout: () => void;
   children: React.ReactNode;
 }
@@ -128,6 +130,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   onGoBack,
   onOpenAutoResolve,
   onOpenManual,
+  onOpenThemeSettings,
   onLogout,
   children,
 }) => {
@@ -374,7 +377,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             {companySettings.logoUrl && (
               <div
                 data-online={isOnline ? 'true' : 'false'}
-                title={isOnline ? 'Online' : 'Offline'}
+                title={companySettings.companyName || (isOnline ? 'Online' : 'Offline')}
                 className={`md:hidden flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white p-0.5 overflow-hidden transition-colors duration-300 ${logoStatusRingClass}`}
               >
                 <img
@@ -396,10 +399,17 @@ export const AppShell: React.FC<AppShellProps> = ({
               </button>
             )}
             <div className="min-w-0 flex items-center gap-2">
-              <h1 className="text-sm sm:text-base font-bold text-white truncate">
-                {translateScreenLabel(activeScreen, language)}
-              </h1>
-              <span className="hidden xl:inline text-xs text-slate-400 truncate">
+              <div className="min-w-0">
+                <h1 className="text-sm sm:text-base font-bold text-white truncate leading-tight">
+                  {translateScreenLabel(activeScreen, language)}
+                </h1>
+                {companySettings.companyName && (
+                  <p className="md:hidden text-[10px] font-semibold text-[#D4AF37] truncate leading-tight">
+                    {companySettings.companyName}
+                  </p>
+                )}
+              </div>
+              <span className="hidden lg:inline text-xs text-slate-400 truncate">
                 · {companySettings.companyName}
               </span>
             </div>
@@ -408,6 +418,18 @@ export const AppShell: React.FC<AppShellProps> = ({
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <PWAInstallButton className="hidden lg:inline-flex" />
             <LanguageToggle language={language} onChange={onLanguageChange} />
+            {onOpenThemeSettings && (
+              <button
+                type="button"
+                data-testid="header-theme-logo-btn"
+                onClick={onOpenThemeSettings}
+                title={language === 'ur' ? 'تھیم اور لوگو' : 'Theme & Logo'}
+                aria-label={language === 'ur' ? 'تھیم اور لوگو' : 'Theme & Logo'}
+                className="inline-flex items-center justify-center rounded-lg border border-[#243B61] bg-[#13233F] px-2 py-1 text-xs font-semibold text-[#D4AF37] hover:border-[#D4AF37] min-h-[34px] min-w-[34px] shrink-0 cursor-pointer"
+              >
+                <Palette className="w-4 h-4" />
+              </button>
+            )}
             <ThemeToggle theme={theme} language={language} onToggle={onToggleTheme} />
             <label htmlFor="header-fontsize" className="sr-only">
               {t.fontSize}

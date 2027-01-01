@@ -76,7 +76,8 @@ export const SaleReturnModal: React.FC<SaleReturnModalProps> = ({
   const companyPhone = companySettings?.phone || '';
   const companyEmail = companySettings?.email || '';
   const companyNtnGst = companySettings?.ntnGst || '';
-  const companyLogo = companySettings?.logoUrl || '';
+  const companyLogo =
+    companySettings?.showLogoOnInvoice === false ? '' : companySettings?.logoUrl || '';
 
   const matchedCustomer = parties.find(
     (p) =>

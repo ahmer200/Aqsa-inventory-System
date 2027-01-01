@@ -378,14 +378,15 @@ export function upsertNaGemsPurchaseBatchAam(
         existingPur.unit === 'Pcs' ||
         /Purana\s*Code:/i.test(existingPur.remarks || '');
       if (!alreadyCleanedPur) {
+        const hasUserRmbRate = Number(existingPur.rmbRate) > 0;
         const needsPurUpdate =
           existingPur.qty !== entry.qty ||
           existingPur.centRmb !== entry.rateRmb ||
           existingPur.batch !== NA_GEMS_BATCH_AAM ||
           existingPur.currency !== 'RMB' ||
           existingPur.amountRmb !== amountRmb ||
-          existingPur.rmbRate !== 0 ||
-          existingPur.totalCostPkr !== 0 ||
+          (!hasUserRmbRate && existingPur.rmbRate !== 0) ||
+          (!hasUserRmbRate && existingPur.totalCostPkr !== 0) ||
           existingPur.name !== entry.name;
         if (needsPurUpdate) {
           const updatedPur: PurchaseRecord = {
@@ -395,9 +396,9 @@ export function upsertNaGemsPurchaseBatchAam(
             qty: entry.qty,
             centRmb: entry.rateRmb,
             batch: NA_GEMS_BATCH_AAM,
-            rmbRate: 0,
-            costPkr: 0,
-            totalCostPkr: 0,
+            rmbRate: hasUserRmbRate ? existingPur.rmbRate : 0,
+            costPkr: hasUserRmbRate ? existingPur.costPkr : 0,
+            totalCostPkr: hasUserRmbRate ? existingPur.totalCostPkr : 0,
             currency: 'RMB',
             amountRmb,
             remarks: `RMB Purchase | Batch: ${NA_GEMS_BATCH_AAM} | ${formatRmbAmount(amountRmb)}`,

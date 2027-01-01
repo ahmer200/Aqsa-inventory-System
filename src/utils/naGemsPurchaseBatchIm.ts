@@ -285,23 +285,24 @@ export function upsertNaGemsPurchaseBatchIm(
       const mergedPurRemarks = legacyPurMatch
         ? `${expectedRemarks} ${legacyPurMatch[0].trim()}`
         : expectedRemarks;
-      // Preserve existing qty, name, unit, SKU, and Purana Code — update ONLY exact 6-decimal rate, amountRmb & remarks
+      // Preserve existing qty, name, unit, SKU, Purana Code, and any user-entered rmbRate > 0
+      const hasUserRmbRate = Number(existingPur.rmbRate) > 0;
       const needsPurUpdate =
         existingPur.centRmb !== entry.rateRmb ||
         existingPur.amountRmb !== amountRmb ||
         (existingPur.remarks || '') !== mergedPurRemarks ||
         existingPur.currency !== 'RMB' ||
-        existingPur.rmbRate !== 0 ||
-        existingPur.totalCostPkr !== 0;
+        (!hasUserRmbRate && existingPur.rmbRate !== 0) ||
+        (!hasUserRmbRate && existingPur.totalCostPkr !== 0);
       if (needsPurUpdate) {
         const updatedPur: PurchaseRecord = {
           ...existingPur,
           centRmb: entry.rateRmb,
           amountRmb,
           currency: 'RMB',
-          rmbRate: 0,
-          costPkr: 0,
-          totalCostPkr: 0,
+          rmbRate: hasUserRmbRate ? existingPur.rmbRate : 0,
+          costPkr: hasUserRmbRate ? existingPur.costPkr : 0,
+          totalCostPkr: hasUserRmbRate ? existingPur.totalCostPkr : 0,
           remarks: mergedPurRemarks,
         };
         nextPurchases[purIdx] = updatedPur;

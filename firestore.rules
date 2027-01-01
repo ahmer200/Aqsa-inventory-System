@@ -46,7 +46,7 @@ service cloud.firestore {
 
     function isValidWorkspace(data) {
       return data.keys().hasAll(['id', 'ownerEmail', 'ownerUid', 'companyName', 'rmbRate', 'lowStockLimit', 'onlineActive']) &&
-        data.keys().hasOnly(['id', 'ownerEmail', 'ownerUid', 'companyName', 'subtitle', 'ownerName', 'address', 'phone', 'email', 'city', 'ntnGst', 'logoUrl', 'rmbRate', 'lowStockLimit', 'defaultCourierCharges', 'onlineActive', 'updatedAt', 'masterData', 'onlineState', 'lastModifiedBy', 'lastModifiedAt', 'lastModifiedAtMs']) &&
+        data.keys().hasOnly(['id', 'ownerEmail', 'ownerUid', 'companyName', 'subtitle', 'ownerName', 'address', 'phone', 'email', 'city', 'ntnGst', 'logoUrl', 'themeId', 'showLogoOnInvoice', 'rmbRate', 'lowStockLimit', 'defaultCourierCharges', 'onlineActive', 'updatedAt', 'masterData', 'onlineState', 'lastModifiedBy', 'lastModifiedAt', 'lastModifiedAtMs']) &&
         data.id is string && data.id.size() <= 128 &&
         data.ownerEmail is string && data.ownerEmail.size() <= 160 &&
         data.ownerUid is string && data.ownerUid.size() <= 128 &&
@@ -59,6 +59,8 @@ service cloud.firestore {
         (!('city' in data) || (data.city is string && data.city.size() <= 100)) &&
         (!('ntnGst' in data) || (data.ntnGst is string && data.ntnGst.size() <= 100)) &&
         (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 900000)) &&
+        (!('themeId' in data) || (data.themeId is string && data.themeId.size() <= 40)) &&
+        (!('showLogoOnInvoice' in data) || data.showLogoOnInvoice is bool) &&
         (!('defaultCourierCharges' in data) || (data.defaultCourierCharges is number && data.defaultCourierCharges >= 0)) &&
         (!('lastModifiedBy' in data) || (data.lastModifiedBy is string && data.lastModifiedBy.size() <= 160)) &&
         (!('lastModifiedAt' in data) || (data.lastModifiedAt is string && data.lastModifiedAt.size() <= 64)) &&

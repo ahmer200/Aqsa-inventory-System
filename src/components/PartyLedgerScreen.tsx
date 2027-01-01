@@ -3,6 +3,8 @@ import { MessageCircle, Pencil, Plus, Printer, Search, Trash2, X } from 'lucide-
 import type { ABMSDatabase, PartyRecord, UserAccount } from '../types/abms';
 import {
   buildVendorLedgerRows,
+  collectNaGemsMissingRateGroups,
+  computeNaGemsVendorPkrSummary,
   computePartyBalance,
   formatPKR,
   getSaleGrandTotal,
@@ -20,6 +22,12 @@ interface PartyLedgerScreenProps {
   mode: 'vendor' | 'customer';
   db: ABMSDatabase;
   currentUser: UserAccount;
+  isNaGemsWorkspace?: boolean;
+  onUpdatePurchaseRmbRates?: (payload: {
+    purchaseIds: string[];
+    rmbRate: number;
+    label?: string;
+  }) => Promise<void> | void;
   onAddParty: (party: PartyRecord) => void;
   onUpdateParty: (party: PartyRecord) => void;
   onDeleteParty: (id: string) => void;
@@ -29,6 +37,8 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
   mode,
   db,
   currentUser,
+  isNaGemsWorkspace = false,
+  onUpdatePurchaseRmbRates,
   onAddParty,
   onUpdateParty,
   onDeleteParty,
@@ -45,6 +55,9 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
   const [ntnCnic, setNtnCnic] = useState('');
   const [ledgerParty, setLedgerParty] = useState<PartyRecord | null>(null);
   const [pendingDeleteParty, setPendingDeleteParty] = useState<PartyRecord | null>(null);
+  const [rateDrafts, setRateDrafts] = useState<Record<string, string>>({});
+  const [savingRateKey, setSavingRateKey] = useState<string | null>(null);
+  const [rateFeedback, setRateFeedback] = useState<string | null>(null);
 
   const canEdit = currentUser.role === 'Owner' || currentUser.permissions.canEdit;
   const canDelete = currentUser.role === 'Owner' || currentUser.permissions.canDelete;
@@ -53,7 +66,50 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
     [db.saleReturns, db.cancelledSaleReturnIds],
   );
   const isCustomer = mode === 'customer';
+  const isNaGemsVendorPkrMode = mode === 'vendor' && isNaGemsWorkspace;
   const title = isCustomer ? t.customersTitle : t.vendorsTitle;
+
+  const missingRateGroups = useMemo(
+    () =>
+      isNaGemsVendorPkrMode
+        ? collectNaGemsMissingRateGroups(db.purchases, db.parties)
+        : [],
+    [isNaGemsVendorPkrMode, db.purchases, db.parties],
+  );
+
+  const totalMissingRateCount = useMemo(
+    () => missingRateGroups.reduce((sum, g) => sum + g.purchaseCount, 0),
+    [missingRateGroups],
+  );
+
+  const handleSaveRmbRate = async (
+    key: string,
+    purchaseIds: string[],
+    rawRate: string,
+    label?: string,
+  ) => {
+    if (!onUpdatePurchaseRmbRates || purchaseIds.length === 0) return;
+    const parsed = Number((rawRate || '').trim());
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setRateFeedback('Sahi positive PKR rate dalein (misal: 43.10).');
+      return;
+    }
+    setSavingRateKey(key);
+    setRateFeedback(null);
+    try {
+      await onUpdatePurchaseRmbRates({ purchaseIds, rmbRate: parsed, label });
+      setRateDrafts((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      setRateFeedback(
+        `${purchaseIds.length} bill par rate ${parsed} PKR/RMB save ho gaya. Asal quantity aur RMB raqam mehfooz hai.`,
+      );
+    } finally {
+      setSavingRateKey(null);
+    }
+  };
 
   const list = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -121,6 +177,14 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
   };
 
   const handleWhatsAppLedger = (party: PartyRecord) => {
+    const pkrSummary = isNaGemsVendorPkrMode
+      ? computeNaGemsVendorPkrSummary(
+          party,
+          db.purchases,
+          db.vendorPayments || [],
+          db.goodsReturns || [],
+        )
+      : null;
     const bal = computePartyBalance(
       party,
       db.sales,
@@ -130,6 +194,9 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
       db.customerReceivings || [],
       db.carryInvoices || [],
     );
+    const billedVal = pkrSummary ? pkrSummary.totalBilledPkr : bal.totalBilled;
+    const paidVal = pkrSummary ? pkrSummary.totalPaidPkr : bal.totalPaid;
+    const closingVal = pkrSummary ? pkrSummary.balancePkr : bal.balance;
     const lines = [
       `*N.A GEM'S — ${mode === 'vendor' ? 'Vendor' : 'Customer'} Ledger*`,
       `Name: ${party.name}`,
@@ -137,12 +204,19 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
       ...(party.billingAddress ? [`Billing Address: ${party.billingAddress}`] : []),
       ...(party.ntnCnic ? [`NTN/CNIC: ${party.ntnCnic}`] : []),
       `Opening Balance: ${formatPKR(party.openingBalance)}`,
-      `Total Billed: ${formatPKR(bal.totalBilled)}`,
+      `Total Billed: ${formatPKR(billedVal)}`,
       ...(mode === 'customer' && bal.totalReturned > 0
         ? [`Sale Returns Credit: -${formatPKR(bal.totalReturned)}`]
         : []),
-      `Total Paid: ${formatPKR(bal.totalPaid)}`,
-      `*Closing Balance: ${formatPKR(bal.balance)}*`,
+      `Total Paid: ${formatPKR(paidVal)}`,
+      `*Closing Balance: ${formatPKR(closingVal)}*`,
+      ...(pkrSummary && pkrSummary.missingRatePurchaseCount > 0
+        ? [
+            `Note: ${pkrSummary.missingRatePurchaseCount} RMB bills (${formatRmbAmountPrecise(
+              pkrSummary.missingRateRmbAmount,
+            )}) ka rate abhi lagana baqi hai.`,
+          ]
+        : []),
     ];
     const anchor = document.createElement('a');
     anchor.href = `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
@@ -302,9 +376,93 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
           </div>
         </div>
 
+        {isNaGemsVendorPkrMode && (missingRateGroups.length > 0 || rateFeedback) && (
+          <div className="rounded-lg border border-amber-400/60 bg-[#1B2235] p-3.5 space-y-2.5 text-xs">
+            {missingRateGroups.length > 0 && (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-amber-300">
+                    RMB → PKR Rate Baqi ({totalMissingRateCount} purchases)
+                  </div>
+                  <span className="text-[11px] text-amber-100/80">
+                    System khud andaza ya aaj ka rate nahi lagata — asli purchase rate dalein:
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {missingRateGroups.map((grp) => {
+                    const draftKey = `grp:${grp.key}`;
+                    const busy = savingRateKey === draftKey;
+                    return (
+                      <div
+                        key={grp.key}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-md border border-[#243B61] bg-[#0A1628] p-2.5"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-white break-words">
+                            {grp.vendorName}{' '}
+                            <span className="text-[#D4AF37]">· Batch {grp.batch}</span>
+                          </div>
+                          <div className="text-[11px] text-slate-300 font-mono-num">
+                            {grp.purchaseCount} bills · {formatRmbAmountPrecise(grp.totalRmb)} (rate nahi laga)
+                          </div>
+                        </div>
+                        {canEdit && onUpdatePurchaseRmbRates && (
+                          <div className="flex items-center gap-2 shrink-0">
+                            <input
+                              type="number"
+                              step="0.0001"
+                              min="0"
+                              aria-label={`PKR rate for ${grp.vendorName} Batch ${grp.batch}`}
+                              value={rateDrafts[draftKey] ?? ''}
+                              onChange={(e) =>
+                                setRateDrafts((prev) => ({
+                                  ...prev,
+                                  [draftKey]: e.target.value,
+                                }))
+                              }
+                              placeholder="PKR rate (e.g. 43.10)"
+                              className="w-36 rounded border border-[#243B61] bg-[#13233F] px-2.5 py-1.5 text-xs font-mono-num text-white placeholder-slate-400 focus:border-[#D4AF37] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                handleSaveRmbRate(
+                                  draftKey,
+                                  grp.purchaseIds,
+                                  rateDrafts[draftKey] ?? '',
+                                  `${grp.vendorName} Batch ${grp.batch}`,
+                                )
+                              }
+                              className="rounded bg-[#D4AF37] px-3 py-1.5 text-[11px] font-bold text-[#0A1628] hover:bg-[#c5a02e] disabled:opacity-60 whitespace-nowrap"
+                            >
+                              {busy ? 'Saving...' : 'Rate Lagao'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+            {rateFeedback && (
+              <div className="text-[11px] font-semibold text-emerald-300">{rateFeedback}</div>
+            )}
+          </div>
+        )}
+
         {/* Mobile Card View: full name visible with zero left/right clipping */}
         <div className="md:hidden space-y-2.5" dir="ltr">
           {list.map((p) => {
+            const pkrSummary = isNaGemsVendorPkrMode
+              ? computeNaGemsVendorPkrSummary(
+                  p,
+                  db.purchases,
+                  db.vendorPayments || [],
+                  db.goodsReturns || [],
+                )
+              : null;
             const bal = computePartyBalance(
               p,
               db.sales,
@@ -315,11 +473,11 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
               db.carryInvoices || [],
             );
             const purRmb =
-              mode === 'vendor'
+              !isNaGemsVendorPkrMode && mode === 'vendor'
                 ? computeVendorPurchaseRmb(p.name, db.purchases, p.id)
                 : 0;
             const retRmb =
-              mode === 'vendor'
+              !isNaGemsVendorPkrMode && mode === 'vendor'
                 ? computeVendorGoodsReturnRmb(p.name, p.id, db.goodsReturns)
                 : 0;
             const netRmb = purRmb - retRmb;
@@ -342,49 +500,81 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
                     </p>
                   </div>
                 </div>
-                <div className="grid grid-cols-3 gap-2 rounded-md border border-[#243B61]/70 bg-[#0F1E36] px-2.5 py-2 text-[11px]">
-                  <div>
-                    <div className="text-[10px] text-slate-400">{t.billed}</div>
-                    {hasPkrBilled && (
+                {pkrSummary ? (
+                  <div className="grid grid-cols-3 gap-2 rounded-md border border-[#243B61]/70 bg-[#0F1E36] px-2.5 py-2 text-[11px]">
+                    <div>
+                      <div className="text-[10px] text-slate-400">{t.billed}</div>
                       <div className="font-mono-num font-semibold text-white">
-                        {formatPKR(bal.totalBilled)}
+                        {formatPKR(pkrSummary.totalBilledPkr)}
                       </div>
-                    )}
-                    {hasRmb && (
-                      <div className="font-mono-num font-semibold text-[#F5E6B3]">
-                        {formatRmbAmountPrecise(purRmb)}
+                      {pkrSummary.missingRatePurchaseCount > 0 && (
+                        <div className="text-[10px] font-semibold text-amber-300 mt-0.5">
+                          {pkrSummary.missingRatePurchaseCount} bill rate baqi
+                        </div>
+                      )}
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-400">{t.paid}</div>
+                      <div className="font-mono-num text-slate-200">
+                        {formatPKR(pkrSummary.totalPaidPkr)}
                       </div>
-                    )}
-                    {!hasPkrBilled && !hasRmb && (
-                      <div className="font-mono-num text-slate-300">{formatPKR(0)}</div>
-                    )}
-                  </div>
-                  <div>
-                    <div className="text-[10px] text-slate-400">{t.paid}</div>
-                    <div className="font-mono-num text-slate-200">{formatPKR(bal.totalPaid)}</div>
-                  </div>
-                  <div className="text-right">
-                    <div className="text-[10px] text-slate-400">{t.balance}</div>
-                    {(hasPkrBal || !hasRmb) && (
+                    </div>
+                    <div className="text-right">
+                      <div className="text-[10px] text-slate-400">{t.balance}</div>
                       <div
                         className={`font-mono-num font-bold ${
-                          bal.balance > 0 ? 'text-red-300' : 'text-emerald-300'
+                          pkrSummary.balancePkr > 0 ? 'text-red-300' : 'text-emerald-300'
                         }`}
                       >
-                        {formatPKR(bal.balance)}
+                        {formatPKR(pkrSummary.balancePkr)}
                       </div>
-                    )}
-                    {hasRmb && (
-                      <div
-                        className={`font-mono-num font-bold ${
-                          netRmb > 0 ? 'text-amber-300' : 'text-emerald-300'
-                        }`}
-                      >
-                        {formatRmbAmountPrecise(netRmb)}
-                      </div>
-                    )}
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="grid grid-cols-3 gap-2 rounded-md border border-[#243B61]/70 bg-[#0F1E36] px-2.5 py-2 text-[11px]">
+                    <div>
+                      <div className="text-[10px] text-slate-400">{t.billed}</div>
+                      {hasPkrBilled && (
+                        <div className="font-mono-num font-semibold text-white">
+                          {formatPKR(bal.totalBilled)}
+                        </div>
+                      )}
+                      {hasRmb && (
+                        <div className="font-mono-num font-semibold text-[#F5E6B3]">
+                          {formatRmbAmountPrecise(purRmb)}
+                        </div>
+                      )}
+                      {!hasPkrBilled && !hasRmb && (
+                        <div className="font-mono-num text-slate-300">{formatPKR(0)}</div>
+                      )}
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-400">{t.paid}</div>
+                      <div className="font-mono-num text-slate-200">{formatPKR(bal.totalPaid)}</div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-[10px] text-slate-400">{t.balance}</div>
+                      {(hasPkrBal || !hasRmb) && (
+                        <div
+                          className={`font-mono-num font-bold ${
+                            bal.balance > 0 ? 'text-red-300' : 'text-emerald-300'
+                          }`}
+                        >
+                          {formatPKR(bal.balance)}
+                        </div>
+                      )}
+                      {hasRmb && (
+                        <div
+                          className={`font-mono-num font-bold ${
+                            netRmb > 0 ? 'text-amber-300' : 'text-emerald-300'
+                          }`}
+                        >
+                          {formatRmbAmountPrecise(netRmb)}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                   {canEdit && (
                     <button
@@ -447,6 +637,14 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
             </thead>
             <tbody>
               {list.map((p) => {
+                const pkrSummary = isNaGemsVendorPkrMode
+                  ? computeNaGemsVendorPkrSummary(
+                      p,
+                      db.purchases,
+                      db.vendorPayments || [],
+                      db.goodsReturns || [],
+                    )
+                  : null;
                 const bal = computePartyBalance(
                   p,
                   db.sales,
@@ -457,11 +655,11 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
                   db.carryInvoices || [],
                 );
                 const purRmb =
-                  mode === 'vendor'
+                  !isNaGemsVendorPkrMode && mode === 'vendor'
                     ? computeVendorPurchaseRmb(p.name, db.purchases, p.id)
                     : 0;
                 const retRmb =
-                  mode === 'vendor'
+                  !isNaGemsVendorPkrMode && mode === 'vendor'
                     ? computeVendorGoodsReturnRmb(p.name, p.id, db.goodsReturns)
                     : 0;
                 const netRmb = purRmb - retRmb;
@@ -491,36 +689,61 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
                         {p.billingAddress || p.email || p.ntnCnic || '—'}
                       </td>
                     )}
-                    <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap">
-                      {(bal.totalBilled > 0 || !hasRmb) && <div>{formatPKR(bal.totalBilled)}</div>}
-                      {hasRmb && (
-                        <div className="text-[10px] font-semibold text-[#F5E6B3]">
-                          {formatRmbAmountPrecise(purRmb)}
-                        </div>
-                      )}
-                    </td>
-                    {isCustomer && (
-                      <td className="py-1.5 px-2 text-right font-mono-num text-sky-300 whitespace-nowrap">
-                        {bal.totalReturned > 0 ? `-${formatPKR(bal.totalReturned)}` : '—'}
-                      </td>
-                    )}
-                    <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap">{formatPKR(bal.totalPaid)}</td>
-                    <td
-                      className={`py-1.5 px-2 text-right font-mono-num font-bold whitespace-nowrap ${
-                        bal.balance > 0 ? 'text-red-300' : 'text-emerald-300'
-                      }`}
-                    >
-                      {(bal.balance !== 0 || !hasRmb) && <div>{formatPKR(bal.balance)}</div>}
-                      {hasRmb && (
-                        <div
-                          className={`text-[10px] font-bold ${
-                            netRmb > 0 ? 'text-amber-300' : 'text-emerald-300'
+                    {pkrSummary ? (
+                      <>
+                        <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap">
+                          <div>{formatPKR(pkrSummary.totalBilledPkr)}</div>
+                          {pkrSummary.missingRatePurchaseCount > 0 && (
+                            <div className="text-[10px] font-semibold text-amber-300">
+                              {pkrSummary.missingRatePurchaseCount} bill rate baqi
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap">
+                          {formatPKR(pkrSummary.totalPaidPkr)}
+                        </td>
+                        <td
+                          className={`py-1.5 px-2 text-right font-mono-num font-bold whitespace-nowrap ${
+                            pkrSummary.balancePkr > 0 ? 'text-red-300' : 'text-emerald-300'
                           }`}
                         >
-                          {formatRmbAmountPrecise(netRmb)}
-                        </div>
-                      )}
-                    </td>
+                          {formatPKR(pkrSummary.balancePkr)}
+                        </td>
+                      </>
+                    ) : (
+                      <>
+                        <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap">
+                          {(bal.totalBilled > 0 || !hasRmb) && <div>{formatPKR(bal.totalBilled)}</div>}
+                          {hasRmb && (
+                            <div className="text-[10px] font-semibold text-[#F5E6B3]">
+                              {formatRmbAmountPrecise(purRmb)}
+                            </div>
+                          )}
+                        </td>
+                        {isCustomer && (
+                          <td className="py-1.5 px-2 text-right font-mono-num text-sky-300 whitespace-nowrap">
+                            {bal.totalReturned > 0 ? `-${formatPKR(bal.totalReturned)}` : '—'}
+                          </td>
+                        )}
+                        <td className="py-1.5 px-2 text-right font-mono-num whitespace-nowrap">{formatPKR(bal.totalPaid)}</td>
+                        <td
+                          className={`py-1.5 px-2 text-right font-mono-num font-bold whitespace-nowrap ${
+                            bal.balance > 0 ? 'text-red-300' : 'text-emerald-300'
+                          }`}
+                        >
+                          {(bal.balance !== 0 || !hasRmb) && <div>{formatPKR(bal.balance)}</div>}
+                          {hasRmb && (
+                            <div
+                              className={`text-[10px] font-bold ${
+                                netRmb > 0 ? 'text-amber-300' : 'text-emerald-300'
+                              }`}
+                            >
+                              {formatRmbAmountPrecise(netRmb)}
+                            </div>
+                          )}
+                        </td>
+                      </>
+                    )}
                     <td className="py-1.5 px-2 whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
                         {canEdit && (
@@ -616,19 +839,82 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
                   {ledgerParty.ntnCnic ? `· ${t.ntnGst}: ${ledgerParty.ntnCnic}` : ''}
                 </p>
               )}
+              {isNaGemsVendorPkrMode &&
+                (() => {
+                  const vSummary = computeNaGemsVendorPkrSummary(
+                    ledgerParty,
+                    db.purchases,
+                    db.vendorPayments || [],
+                    db.goodsReturns || [],
+                  );
+                  if (vSummary.missingRatePurchaseCount === 0) return null;
+                  const bulkKey = `vendor_modal:${ledgerParty.id}`;
+                  const bulkBusy = savingRateKey === bulkKey;
+                  return (
+                    <div className="no-print mt-3 rounded-lg border border-amber-400 bg-amber-50 p-3 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <span className="font-bold">
+                          {vSummary.missingRatePurchaseCount} RMB bill ka rate nahi laga
+                        </span>{' '}
+                        ({formatRmbAmountPrecise(vSummary.missingRateRmbAmount)}). Neeche ek rate sab par lagayein ya har line par alag dalein:
+                      </div>
+                      {canEdit && onUpdatePurchaseRmbRates && (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <input
+                            type="number"
+                            step="0.0001"
+                            min="0"
+                            aria-label={`Bulk PKR rate for ${ledgerParty.name}`}
+                            value={rateDrafts[bulkKey] ?? ''}
+                            onChange={(e) =>
+                              setRateDrafts((prev) => ({ ...prev, [bulkKey]: e.target.value }))
+                            }
+                            placeholder="Rate (e.g. 43.10)"
+                            className="w-32 rounded border border-amber-500 bg-white px-2 py-1 text-xs font-mono-num text-black"
+                          />
+                          <button
+                            type="button"
+                            disabled={bulkBusy}
+                            onClick={() =>
+                              handleSaveRmbRate(
+                                bulkKey,
+                                vSummary.missingRatePurchaseIds,
+                                rateDrafts[bulkKey] ?? '',
+                                ledgerParty.name,
+                              )
+                            }
+                            className="rounded bg-amber-600 px-3 py-1 text-[11px] font-bold text-white disabled:opacity-60 whitespace-nowrap"
+                          >
+                            {bulkBusy ? 'Saving...' : 'Sab par lagao'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               <table className="w-full text-xs border-collapse mt-4">
                 <thead>
                   <tr className="border-y border-black bg-neutral-100 text-left">
                     <th className="py-2 px-2">{t.date}</th>
                     <th className="py-2 px-2">{mode === 'vendor' ? 'Bill No / Detail' : t.ref}</th>
                     <th className="py-2 px-2 text-right">
-                      {mode === 'vendor' ? 'Deni Hai (Purchase)' : t.amount}
+                      {mode === 'vendor'
+                        ? isNaGemsVendorPkrMode
+                          ? 'Deni Hai (PKR)'
+                          : 'Deni Hai (Purchase)'
+                        : t.amount}
                     </th>
                     <th className="py-2 px-2 text-right">
-                      {mode === 'vendor' ? 'Diye (Paid)' : t.paid}
+                      {mode === 'vendor'
+                        ? isNaGemsVendorPkrMode
+                          ? 'Diye (PKR)'
+                          : 'Diye (Paid)'
+                        : t.paid}
                     </th>
                     {mode === 'vendor' && (
-                      <th className="py-2 px-2 text-right">Baqi Balance</th>
+                      <th className="py-2 px-2 text-right">
+                        {isNaGemsVendorPkrMode ? 'Baqi Balance (PKR)' : 'Baqi Balance'}
+                      </th>
                     )}
                   </tr>
                 </thead>
@@ -722,6 +1008,7 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
                         db.purchases,
                         db.vendorPayments || [],
                         db.goodsReturns || [],
+                        isNaGemsVendorPkrMode,
                       );
                       return (
                         <>
@@ -743,43 +1030,120 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
                               </td>
                             </tr>
                           ) : (
-                            statement.rows.map((row) => (
-                              <tr
-                                key={row.id}
-                                className={`border-b border-neutral-300 ${
-                                  row.type === 'purchase_payment'
-                                    ? 'bg-emerald-50/70'
-                                    : row.type === 'vendor_payment'
-                                    ? 'bg-amber-50/60'
-                                    : row.type === 'goods_return'
-                                    ? 'bg-rose-50/70'
-                                    : ''
-                                }`}
-                              >
-                                <td className="py-2 px-2 whitespace-nowrap">{row.date}</td>
-                                <td className="py-2 px-2">
-                                  <span className="font-semibold">{row.ref}</span> · {row.description}
-                                  {row.amountRmb !== undefined && row.amountRmb > 0 && (
-                                    <span className="ml-1 text-[10px] text-neutral-600">
-                                      ({formatRmbAmountPrecise(row.amountRmb)})
-                                    </span>
-                                  )}
-                                </td>
-                                <td className="py-2 px-2 text-right whitespace-nowrap">
-                                  {row.payable > 0 ? formatPKR(row.payable) : '—'}
-                                </td>
-                                <td className="py-2 px-2 text-right whitespace-nowrap font-semibold">
-                                  {row.paid > 0
-                                    ? formatPKR(row.paid)
-                                    : row.returnRmb && row.returnRmb > 0
-                                    ? `- ${formatRmbAmountPrecise(row.returnRmb)}`
-                                    : '—'}
-                                </td>
-                                <td className="py-2 px-2 text-right whitespace-nowrap font-bold">
-                                  {formatPKR(row.balance)}
-                                </td>
-                              </tr>
-                            ))
+                            statement.rows.map((row) => {
+                              const rowRateKey = row.purchaseId ? `pur:${row.purchaseId}` : '';
+                              const rowBusy = savingRateKey === rowRateKey;
+                              return (
+                                <tr
+                                  key={row.id}
+                                  className={`border-b border-neutral-300 ${
+                                    row.type === 'purchase_payment'
+                                      ? 'bg-emerald-50/70'
+                                      : row.type === 'vendor_payment'
+                                      ? 'bg-amber-50/60'
+                                      : row.type === 'goods_return'
+                                      ? 'bg-rose-50/70'
+                                      : row.rmbRateMissing
+                                      ? 'bg-amber-50/40'
+                                      : ''
+                                  }`}
+                                >
+                                  <td className="py-2 px-2 whitespace-nowrap">{row.date}</td>
+                                  <td className="py-2 px-2">
+                                    <div>
+                                      <span className="font-semibold">{row.ref}</span> · {row.description}
+                                    </div>
+                                    {isNaGemsVendorPkrMode &&
+                                      row.type === 'purchase' &&
+                                      row.amountRmb !== undefined &&
+                                      row.amountRmb > 0 && (
+                                        <div className="mt-0.5 text-[10px]">
+                                          {row.rmbRateMissing ? (
+                                            <div className="flex flex-wrap items-center gap-1.5 text-amber-800 font-semibold">
+                                              <span>
+                                                {formatRmbAmountPrecise(row.amountRmb)} · Rate nahi laga
+                                              </span>
+                                              {canEdit &&
+                                                onUpdatePurchaseRmbRates &&
+                                                row.purchaseId && (
+                                                  <span className="no-print inline-flex items-center gap-1">
+                                                    <input
+                                                      type="number"
+                                                      step="0.0001"
+                                                      min="0"
+                                                      aria-label={`Rate for ${row.ref}`}
+                                                      value={rateDrafts[rowRateKey] ?? ''}
+                                                      onChange={(e) =>
+                                                        setRateDrafts((prev) => ({
+                                                          ...prev,
+                                                          [rowRateKey]: e.target.value,
+                                                        }))
+                                                      }
+                                                      placeholder="Rate"
+                                                      className="w-20 rounded border border-amber-500 bg-white px-1.5 py-0.5 text-[10px] font-mono-num text-black"
+                                                    />
+                                                    <button
+                                                      type="button"
+                                                      disabled={rowBusy}
+                                                      onClick={() =>
+                                                        handleSaveRmbRate(
+                                                          rowRateKey,
+                                                          [row.purchaseId!],
+                                                          rateDrafts[rowRateKey] ?? '',
+                                                          row.ref,
+                                                        )
+                                                      }
+                                                      className="rounded bg-amber-600 px-2 py-0.5 text-[10px] font-bold text-white disabled:opacity-60"
+                                                    >
+                                                      {rowBusy ? '...' : 'Save'}
+                                                    </button>
+                                                  </span>
+                                                )}
+                                            </div>
+                                          ) : (
+                                            <span className="text-neutral-700 font-mono-num">
+                                              {formatRmbAmountPrecise(row.amountRmb)}
+                                              {row.rmbRateUsed
+                                                ? ` × ${row.rmbRateUsed} = ${formatPKR(
+                                                    row.convertedPkr ?? row.payable,
+                                                  )}`
+                                                : ` = ${formatPKR(row.payable)}`}
+                                            </span>
+                                          )}
+                                        </div>
+                                      )}
+                                    {!isNaGemsVendorPkrMode &&
+                                      row.amountRmb !== undefined &&
+                                      row.amountRmb > 0 && (
+                                        <span className="ml-1 text-[10px] text-neutral-600">
+                                          ({formatRmbAmountPrecise(row.amountRmb)})
+                                        </span>
+                                      )}
+                                  </td>
+                                  <td className="py-2 px-2 text-right whitespace-nowrap">
+                                    {row.rmbRateMissing ? (
+                                      <span className="text-[10px] font-semibold text-amber-800">
+                                        Rate baqi
+                                      </span>
+                                    ) : row.payable > 0 ? (
+                                      formatPKR(row.payable)
+                                    ) : (
+                                      '—'
+                                    )}
+                                  </td>
+                                  <td className="py-2 px-2 text-right whitespace-nowrap font-semibold">
+                                    {row.paid > 0
+                                      ? formatPKR(row.paid)
+                                      : row.returnRmb && row.returnRmb > 0
+                                      ? `- ${formatRmbAmountPrecise(row.returnRmb)}`
+                                      : '—'}
+                                  </td>
+                                  <td className="py-2 px-2 text-right whitespace-nowrap font-bold">
+                                    {formatPKR(row.balance)}
+                                  </td>
+                                </tr>
+                              );
+                            })
                           )}
                         </>
                       );
@@ -795,28 +1159,43 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
                       db.purchases,
                       db.vendorPayments || [],
                       db.goodsReturns || [],
+                      isNaGemsVendorPkrMode,
                     );
                     return (
-                      <div className="text-xs font-semibold text-neutral-700">
-                        Total Deni Hai: {formatPKR(statement.totalBilled)} · Total Diye:{' '}
-                        {formatPKR(statement.totalPaid)}
-                      </div>
+                      <>
+                        <div className="text-xs font-semibold text-neutral-700">
+                          Total Deni Hai: {formatPKR(statement.totalBilled)} · Total Diye:{' '}
+                          {formatPKR(statement.totalPaid)}
+                        </div>
+                        <div>
+                          {t.closingBalance}: {formatPKR(statement.closingBalance)}
+                        </div>
+                        {isNaGemsVendorPkrMode &&
+                          (statement.missingRatePurchaseCount ?? 0) > 0 && (
+                            <div className="text-[11px] font-semibold text-amber-800">
+                              * {statement.missingRatePurchaseCount} RMB bills (
+                              {formatRmbAmountPrecise(statement.missingRateRmbAmount ?? 0)}) abhi PKR total me shamil nahi kyunke un par rate nahi laga.
+                            </div>
+                          )}
+                      </>
                     );
                   })()}
-                <div>
-                  {t.closingBalance}:{' '}
-                  {formatPKR(
-                    computePartyBalance(
-                      ledgerParty,
-                      db.sales,
-                      db.purchases,
-                      activeSaleReturns,
-                      db.vendorPayments || [],
-                      db.customerReceivings || [],
-                      db.carryInvoices || [],
-                    ).balance,
-                  )}
-                </div>
+                {mode === 'customer' && (
+                  <div>
+                    {t.closingBalance}:{' '}
+                    {formatPKR(
+                      computePartyBalance(
+                        ledgerParty,
+                        db.sales,
+                        db.purchases,
+                        activeSaleReturns,
+                        db.vendorPayments || [],
+                        db.customerReceivings || [],
+                        db.carryInvoices || [],
+                      ).balance,
+                    )}
+                  </div>
+                )}
                 {mode === 'vendor' &&
                   (() => {
                     const purRmb = computeVendorPurchaseRmb(
@@ -832,9 +1211,10 @@ export const PartyLedgerScreen: React.FC<PartyLedgerScreenProps> = ({
                     if (purRmb === 0 && retRmb === 0) return null;
                     return (
                       <div className="text-xs font-semibold text-neutral-700">
-                        RMB Summary: Purchases {formatRmbAmountPrecise(purRmb)} · Goods Return -{' '}
-                        {formatRmbAmountPrecise(retRmb)} · Net RMB{' '}
-                        {formatRmbAmountPrecise(purRmb - retRmb)}
+                        RMB Reference: Purchases {formatRmbAmountPrecise(purRmb)}
+                        {retRmb > 0
+                          ? ` · Goods Return - ${formatRmbAmountPrecise(retRmb)} · Net RMB ${formatRmbAmountPrecise(purRmb - retRmb)}`
+                          : ''}
                       </div>
                     );
                   })()}

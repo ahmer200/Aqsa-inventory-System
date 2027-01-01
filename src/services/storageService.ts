@@ -43,6 +43,7 @@ import {
   repairMisplacedCourierInPaid,
 } from '../utils/calculations';
 import { formatDateDDMMYYYY } from '../utils/dateUtils';
+import { isValidThemeId } from '../utils/themes';
 import { runNaGemsInventoryCleanup, STANDARD_UNITS } from '../utils/naGemsInventoryCleanup';
 import { upsertNaGemsParties } from '../utils/naGemsParties';
 import { upsertNaGemsPurchaseBatchAam } from '../utils/naGemsPurchaseBatchAam';
@@ -243,6 +244,10 @@ function hydrateDatabaseShape(
       companyName: upgradedCompanyName,
       ownerName: upgradedOwnerName,
       logoUrl: resolvedLogoUrl,
+      ...(isValidThemeId(rawSettings?.themeId) ? { themeId: rawSettings.themeId } : {}),
+      ...(typeof rawSettings?.showLogoOnInvoice === 'boolean'
+        ? { showLogoOnInvoice: rawSettings.showLogoOnInvoice }
+        : {}),
     },
     masterData: {
       ...base.masterData,
@@ -576,6 +581,16 @@ export async function syncDatabaseFromFirestore(): Promise<ABMSDatabase | null> 
             : local.settings.logoUrl !== undefined
             ? local.settings.logoUrl
             : seed.settings.logoUrl,
+        ...(isValidThemeId(wsData.themeId)
+          ? { themeId: wsData.themeId }
+          : isValidThemeId(local.settings.themeId)
+          ? { themeId: local.settings.themeId }
+          : {}),
+        ...(typeof wsData.showLogoOnInvoice === 'boolean'
+          ? { showLogoOnInvoice: wsData.showLogoOnInvoice }
+          : typeof local.settings.showLogoOnInvoice === 'boolean'
+          ? { showLogoOnInvoice: local.settings.showLogoOnInvoice }
+          : {}),
         rmbRate: typeof wsData.rmbRate === 'number' ? wsData.rmbRate : seed.settings.rmbRate,
         lowStockLimit:
           typeof wsData.lowStockLimit === 'number'
@@ -970,6 +985,10 @@ export async function pushWorkspaceSnapshotToFirestore(
           city: data.settings.city,
           ntnGst: data.settings.ntnGst || '',
           ...(logoForFirestore !== undefined ? { logoUrl: logoForFirestore } : {}),
+          ...(isValidThemeId(data.settings.themeId) ? { themeId: data.settings.themeId } : {}),
+          ...(typeof data.settings.showLogoOnInvoice === 'boolean'
+            ? { showLogoOnInvoice: data.settings.showLogoOnInvoice }
+            : {}),
           rmbRate: data.settings.rmbRate,
           lowStockLimit: data.settings.lowStockLimit,
           defaultCourierCharges: data.settings.defaultCourierCharges,

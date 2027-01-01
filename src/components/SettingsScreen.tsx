@@ -1,5 +1,5 @@
-import React, { useRef, useState } from 'react';
-import { BookOpen, Download, Pencil, Plus, RefreshCw, RotateCcw, Shield, Trash2, Upload, Wrench, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { BookOpen, Download, Palette, Pencil, Plus, RefreshCw, RotateCcw, Shield, Trash2, Upload, Wrench, X } from 'lucide-react';
 import { syncAlibabaOrders, testAlibabaConnection } from '../services/alibabaService';
 import { syncDarazOrders, testDarazConnection } from '../services/darazService';
 import { syncEbayOrders, testEbayConnection } from '../services/ebayService';
@@ -41,11 +41,14 @@ import {
   isOwnerEmail,
   REPORT_TITLES,
 } from '../utils/seedData';
+import { processLogoImageFile } from '../utils/logoUtils';
+import type { ThemeId } from '../utils/themes';
 import { useUI } from '../utils/i18n';
 import { AccountsOpeningPanel } from './AccountsOpeningPanel';
 import { EmergencyBackupResetCard } from './EmergencyBackupResetCard';
 import { PWAInstallButton } from './PWAInstallButton';
 import { LanguageToggle, ThemeToggle } from './ThemeLangControls';
+import { ThemeLogoPanel } from './ThemeLogoPanel';
 
 interface SettingsScreenProps {
   db: ABMSDatabase;
@@ -74,6 +77,9 @@ interface SettingsScreenProps {
   onDeletePaymentAccount: (accountId: string) => void;
   onResetCompanyData: () => Promise<void> | void;
   onEmergencyResetAll?: () => Promise<void>;
+  activeThemeId: ThemeId;
+  onSelectTheme: (themeId: ThemeId) => void;
+  initialTab?: 'roles' | 'accounts' | 'company' | 'appearance' | 'master' | 'online' | 'backup' | 'audit';
 }
 
 const PLATFORM_DEFS: {
@@ -200,9 +206,17 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onDeletePaymentAccount,
   onResetCompanyData,
   onEmergencyResetAll,
+  activeThemeId,
+  onSelectTheme,
+  initialTab,
 }) => {
   const { language, theme, t: ui, setLanguage, toggleTheme } = useUI();
-  const [tab, setTab] = useState<'roles' | 'accounts' | 'company' | 'master' | 'online' | 'backup' | 'audit'>('roles');
+  const [tab, setTab] = useState<'roles' | 'accounts' | 'company' | 'appearance' | 'master' | 'online' | 'backup' | 'audit'>(
+    initialTab || 'roles',
+  );
+  useEffect(() => {
+    if (initialTab) setTab(initialTab);
+  }, [initialTab]);
   const [showResetModal, setShowResetModal] = useState(false);
   const [resetStep, setResetStep] = useState<1 | 2 | 3>(1);
   const [resetKeyword, setResetKeyword] = useState('');
@@ -326,8 +340,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [compCity, setCompCity] = useState(db.settings.city || '');
   const [compNtnGst, setCompNtnGst] = useState(db.settings.ntnGst || '');
   const [compLogoUrl, setCompLogoUrl] = useState(db.settings.logoUrl || '');
+  const [compShowLogoOnInvoice, setCompShowLogoOnInvoice] = useState(
+    db.settings.showLogoOnInvoice !== false,
+  );
   const [compMsg, setCompMsg] = useState('');
   const [compError, setCompError] = useState('');
+  useEffect(() => {
+    setCompLogoUrl(db.settings.logoUrl || '');
+    setCompShowLogoOnInvoice(db.settings.showLogoOnInvoice !== false);
+  }, [db.settings.logoUrl, db.settings.showLogoOnInvoice]);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const [lowStock, setLowStock] = useState(String(db.settings.lowStockLimit));
   const [rmbRate, setRmbRate] = useState(String(db.settings.rmbRate));
@@ -395,6 +416,16 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           )}
         </div>
 
+        <ThemeLogoPanel
+          companySettings={db.settings}
+          activeThemeId={activeThemeId}
+          currentUserEmail={currentUser.email}
+          language={language}
+          canEditBranding={false}
+          onSelectTheme={onSelectTheme}
+          onSaveLogoSettings={() => {}}
+        />
+
         <AccountsOpeningPanel
           db={db}
           currentUser={currentUser}
@@ -450,33 +481,19 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     setStaffPass('');
   };
 
-  const handleLogoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setCompError('');
     setCompMsg('');
-    if (!file.type.startsWith('image/')) {
-      setCompError('Please choose an image file (PNG, JPG, WebP, or SVG).');
-      e.target.value = '';
+    const res = await processLogoImageFile(file);
+    if (!res.ok) {
+      setCompError(res.error);
       return;
     }
-    if (file.size > 1024 * 1024) {
-      setCompError('Logo file must be 1 MB or smaller.');
-      e.target.value = '';
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setCompLogoUrl(reader.result);
-        setCompMsg('New logo loaded. Click "Save Company Profile" to keep changes.');
-      }
-    };
-    reader.onerror = () => {
-      setCompError('Could not read logo image file.');
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+    setCompLogoUrl(res.dataUrl);
+    setCompMsg('New logo loaded. Click "Save Company Profile" to keep changes.');
   };
 
   const handleSaveCompany = (e: React.FormEvent) => {
@@ -499,6 +516,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       city: compCity.trim(),
       ntnGst: compNtnGst.trim(),
       logoUrl: compLogoUrl,
+      showLogoOnInvoice: compShowLogoOnInvoice,
       lowStockLimit: Math.max(0, Number(lowStock) || 0),
       rmbRate: Math.max(0.1, Number(rmbRate) || 39.5),
       defaultCourierCharges: Math.max(0, Number(defaultCourier) || 0),
@@ -827,6 +845,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         {(
           language === 'ur'
             ? ([
+                { id: 'appearance', label: 'تھیم اور لوگو' },
                 { id: 'roles', label: 'عہدے اور رسائی' },
                 { id: 'accounts', label: 'اوپننگ بیلنس / اکاؤنٹس' },
                 { id: 'company', label: ui.companyProfile },
@@ -836,6 +855,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 { id: 'audit', label: 'آڈٹ لاگ اور معلومات' },
               ] as const)
             : ([
+                { id: 'appearance', label: 'Theme & Logo' },
                 { id: 'roles', label: 'Role Assign' },
                 { id: 'accounts', label: 'Opening Balance & Accounts' },
                 { id: 'company', label: 'Company Profile' },
@@ -848,15 +868,38 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           <button
             key={t.id}
             type="button"
+            data-testid={`settings-tab-${t.id}`}
             onClick={() => setTab(t.id)}
-            className={`rounded-lg px-3.5 py-2 text-xs font-semibold min-h-[40px] ${
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold min-h-[40px] ${
               tab === t.id ? 'bg-[#D4AF37] text-[#0A1628]' : 'text-slate-300 hover:text-white'
             }`}
           >
+            {t.id === 'appearance' && <Palette className="w-3.5 h-3.5 shrink-0" />}
             {t.label}
           </button>
         ))}
       </div>
+
+      {/* 0. Theme & Logo (Available for every company independently) */}
+      {tab === 'appearance' && (
+        <ThemeLogoPanel
+          companySettings={db.settings}
+          activeThemeId={activeThemeId}
+          currentUserEmail={currentUser.email}
+          language={language}
+          canEditBranding={currentUser.role === 'Owner'}
+          onSelectTheme={onSelectTheme}
+          onSaveLogoSettings={({ logoUrl, showLogoOnInvoice }) => {
+            onUpdateCompanySettings({
+              ...db.settings,
+              logoUrl,
+              showLogoOnInvoice,
+            });
+            setCompLogoUrl(logoUrl);
+            setCompShowLogoOnInvoice(showLogoOnInvoice);
+          }}
+        />
+      )}
 
       {/* 1b. Opening Balance & Accounts (Bank, Easypaisa, JazzCash) */}
       {tab === 'accounts' && (
@@ -1146,6 +1189,19 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   Remove Logo
                 </button>
               </div>
+              <label className="mt-1 inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={compShowLogoOnInvoice}
+                  onChange={(e) => setCompShowLogoOnInvoice(e.target.checked)}
+                  className="h-4 w-4 accent-[#D4AF37]"
+                />
+                <span>
+                  {language === 'ur'
+                    ? 'بل / انوائس پر لوگو دکھائیں'
+                    : 'Show logo on Bills / Invoices'}
+                </span>
+              </label>
             </div>
           </div>
 

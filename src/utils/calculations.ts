@@ -1094,6 +1094,12 @@ export interface VendorLedgerRow {
   paid: number;
   /** Optional RMB metadata for RMB purchases */
   amountRmb?: number;
+  /** Stored RMB->PKR rate used on this purchase (only when convertRmbUsingStoredRate is enabled) */
+  rmbRateUsed?: number;
+  /** True when this RMB purchase has no stored rmbRate and no totalCostPkr (never guessed) */
+  rmbRateMissing?: boolean;
+  /** Converted PKR value (amountRmb * rmbRate) when a stored rate exists */
+  convertedPkr?: number;
   /** Optional RMB return metadata */
   returnRmb?: number;
   /** Running vendor payable balance after this row */
@@ -1107,18 +1113,258 @@ export interface VendorLedgerStatement {
   totalBilled: number;
   totalPaid: number;
   closingBalance: number;
+  totalRmbAmount?: number;
+  missingRatePurchaseCount?: number;
+  missingRateRmbAmount?: number;
+  storedRatePurchaseCount?: number;
+}
+
+export interface PurchasePkrResolution {
+  isRmb: boolean;
+  amountRmb: number;
+  pkrAmount: number;
+  rmbRateUsed?: number;
+  rateStatus: 'pkr' | 'stored_pkr' | 'stored_rate' | 'missing_rate';
+}
+
+/**
+ * Resolves the PKR value of a purchase for NA Gems vendor accounting.
+ * STRICT RULE: NEVER guesses a rate and NEVER applies today's settings.rmbRate.
+ * - If totalCostPkr > 0: uses totalCostPkr directly (no double conversion).
+ * - Else if RMB purchase with stored p.rmbRate > 0: returns roundTo(amountRmb * p.rmbRate, 2).
+ * - Else if RMB purchase without stored rate: returns pkrAmount = 0 and rateStatus = 'missing_rate'.
+ */
+export function resolvePurchasePkrForVendorLedger(p: PurchaseRecord): PurchasePkrResolution {
+  const existingPkr = Math.max(0, Number(p.totalCostPkr) || 0);
+  const rawRmb =
+    typeof p.amountRmb === 'number' && p.amountRmb > 0
+      ? p.amountRmb
+      : (Number(p.qty) || 0) * (Number(p.centRmb) || 0);
+  const isRmb = p.currency === 'RMB' || (existingPkr <= 0 && rawRmb > 0 && Number(p.centRmb) > 0);
+  const amountRmb = isRmb ? roundTo(Math.max(0, rawRmb), 6) : 0;
+  const storedRate = Number(p.rmbRate) || 0;
+
+  if (!isRmb) {
+    return {
+      isRmb: false,
+      amountRmb: 0,
+      pkrAmount: existingPkr,
+      rateStatus: 'pkr',
+    };
+  }
+
+  if (existingPkr > 0) {
+    return {
+      isRmb: true,
+      amountRmb,
+      pkrAmount: existingPkr,
+      rmbRateUsed: storedRate > 0 ? storedRate : undefined,
+      rateStatus: 'stored_pkr',
+    };
+  }
+
+  if (storedRate > 0 && amountRmb > 0) {
+    return {
+      isRmb: true,
+      amountRmb,
+      pkrAmount: roundTo(amountRmb * storedRate, 2),
+      rmbRateUsed: storedRate,
+      rateStatus: 'stored_rate',
+    };
+  }
+
+  return {
+    isRmb: true,
+    amountRmb,
+    pkrAmount: 0,
+    rateStatus: 'missing_rate',
+  };
+}
+
+export interface NaGemsVendorPkrSummary {
+  openingBalance: number;
+  totalBilledPkr: number;
+  totalPaidPkr: number;
+  balancePkr: number;
+  totalRmbAmount: number;
+  convertedRmbAmount: number;
+  missingRateRmbAmount: number;
+  missingRatePurchaseCount: number;
+  storedRatePurchaseCount: number;
+  missingRatePurchaseIds: string[];
+  returnRmbTotal: number;
+  hasRmb: boolean;
+}
+
+/**
+ * Computes strictly PKR totals for a vendor in N.A Gems using ONLY each purchase's
+ * stored rmbRate (or existing totalCostPkr). Never guesses a rate and never double-counts.
+ */
+export function computeNaGemsVendorPkrSummary(
+  party: PartyRecord,
+  purchases: PurchaseRecord[],
+  vendorPayments: VendorPaymentEntry[] = [],
+  goodsReturns: ABMSDatabase['goodsReturns'] = [],
+): NaGemsVendorPkrSummary {
+  const cleanName = (party.name || '').trim().toLowerCase();
+  const openingBalance = Number(party.openingBalance) || 0;
+  const seenPurchaseIds = new Set<string>();
+  let totalBilledPkr = 0;
+  let purchasePaidPkr = 0;
+  let totalRmbAmount = 0;
+  let convertedRmbAmount = 0;
+  let missingRateRmbAmount = 0;
+  let missingRatePurchaseCount = 0;
+  let storedRatePurchaseCount = 0;
+  const missingRatePurchaseIds: string[] = [];
+
+  for (const p of purchases) {
+    if (seenPurchaseIds.has(p.id)) continue;
+    if (!doesPurchaseBelongToVendor(p, party)) continue;
+    seenPurchaseIds.add(p.id);
+
+    const res = resolvePurchasePkrForVendorLedger(p);
+    totalBilledPkr = roundTo(totalBilledPkr + res.pkrAmount, 2);
+    purchasePaidPkr = roundTo(purchasePaidPkr + Math.max(0, Number(p.paidAmount) || 0), 2);
+
+    if (res.isRmb && res.amountRmb > 0) {
+      totalRmbAmount += res.amountRmb;
+      if (res.rateStatus === 'missing_rate') {
+        missingRatePurchaseCount += 1;
+        missingRateRmbAmount += res.amountRmb;
+        missingRatePurchaseIds.push(p.id);
+      } else {
+        storedRatePurchaseCount += 1;
+        convertedRmbAmount += res.amountRmb;
+      }
+    }
+  }
+
+  const seenPaymentIds = new Set<string>();
+  let entryPaidPkr = 0;
+  for (const vp of vendorPayments || []) {
+    if (seenPaymentIds.has(vp.id)) continue;
+    const matches = vp.vendorId
+      ? vp.vendorId === party.id
+      : vp.vendorName.trim().toLowerCase() === cleanName;
+    if (!matches) continue;
+    seenPaymentIds.add(vp.id);
+    entryPaidPkr = roundTo(entryPaidPkr + Math.max(0, Number(vp.amount) || 0), 2);
+  }
+
+  const seenReturnIds = new Set<string>();
+  let returnRmbTotal = 0;
+  for (const gr of goodsReturns || []) {
+    if (seenReturnIds.has(gr.id)) continue;
+    const matches = gr.vendorId
+      ? gr.vendorId === party.id
+      : gr.vendorName.trim().toLowerCase() === cleanName;
+    if (!matches) continue;
+    seenReturnIds.add(gr.id);
+    returnRmbTotal += Math.max(0, Number(gr.amountRmb) || 0);
+  }
+
+  const totalPaidPkr = roundTo(purchasePaidPkr + entryPaidPkr, 2);
+  const balancePkr = roundTo(openingBalance + totalBilledPkr - totalPaidPkr, 2);
+  const roundedTotalRmb = roundTo(totalRmbAmount, 2);
+  const roundedConvertedRmb = roundTo(convertedRmbAmount, 2);
+  const roundedMissingRmb = roundTo(missingRateRmbAmount, 2);
+  const roundedReturnRmb = roundTo(returnRmbTotal, 2);
+
+  return {
+    openingBalance,
+    totalBilledPkr,
+    totalPaidPkr,
+    balancePkr,
+    totalRmbAmount: roundedTotalRmb,
+    convertedRmbAmount: roundedConvertedRmb,
+    missingRateRmbAmount: roundedMissingRmb,
+    missingRatePurchaseCount,
+    storedRatePurchaseCount,
+    missingRatePurchaseIds,
+    returnRmbTotal: roundedReturnRmb,
+    hasRmb: roundedTotalRmb > 0 || roundedReturnRmb > 0,
+  };
+}
+
+export interface MissingRmbRateGroup {
+  key: string;
+  vendorId: string;
+  vendorName: string;
+  batch: string;
+  purchaseIds: string[];
+  purchaseCount: number;
+  totalRmb: number;
+}
+
+/**
+ * Groups all RMB purchases that have NO stored rmbRate and NO totalCostPkr by vendor + batch
+ * so the NA Gems owner can enter the exact rate once per batch/vendor without guessing.
+ */
+export function collectNaGemsMissingRateGroups(
+  purchases: PurchaseRecord[],
+  parties: PartyRecord[] = [],
+): MissingRmbRateGroup[] {
+  const vendorById = new Map<string, PartyRecord>();
+  for (const pt of parties) {
+    if (pt.type === 'vendor' && pt.id) vendorById.set(pt.id, pt);
+  }
+
+  const groups = new Map<string, MissingRmbRateGroup>();
+  const seenPurchaseIds = new Set<string>();
+  for (const p of purchases) {
+    if (seenPurchaseIds.has(p.id)) continue;
+    seenPurchaseIds.add(p.id);
+    const res = resolvePurchasePkrForVendorLedger(p);
+    if (res.rateStatus !== 'missing_rate' || res.amountRmb <= 0) continue;
+
+    const vendorObj = p.vendorId ? vendorById.get(p.vendorId) : undefined;
+    const vendorName = (vendorObj?.name || p.supplier || 'Unassigned Vendor').trim();
+    const vendorId = (p.vendorId || '').trim();
+    const batch = (p.batch || 'No Batch').trim();
+    const key = `${vendorId || vendorName.toLowerCase()}__${batch.toLowerCase()}`;
+
+    const existing = groups.get(key);
+    if (existing) {
+      existing.purchaseIds.push(p.id);
+      existing.purchaseCount += 1;
+      existing.totalRmb += res.amountRmb;
+    } else {
+      groups.set(key, {
+        key,
+        vendorId,
+        vendorName,
+        batch,
+        purchaseIds: [p.id],
+        purchaseCount: 1,
+        totalRmb: res.amountRmb,
+      });
+    }
+  }
+
+  return Array.from(groups.values())
+    .map((g) => ({ ...g, totalRmb: roundTo(g.totalRmb, 2) }))
+    .sort((a, b) => {
+      const vCmp = a.vendorName.localeCompare(b.vendorName);
+      if (vCmp !== 0) return vCmp;
+      return a.batch.localeCompare(b.batch);
+    });
 }
 
 /**
  * Builds chronological vendor ledger rows with separate lines for every purchase
  * (payable / deni hai), every payment paid at purchase time, every standalone vendor payment,
  * and every goods return (RMB), computing an exact running balance.
+ *
+ * When `convertRmbUsingStoredRate` is true (strictly N.A Gems only), converts RMB purchases
+ * using ONLY each purchase's stored `rmbRate` (never guesses a rate).
  */
 export function buildVendorLedgerRows(
   party: PartyRecord,
   purchases: PurchaseRecord[],
   vendorPayments: VendorPaymentEntry[] = [],
   goodsReturns: ABMSDatabase['goodsReturns'] = [],
+  convertRmbUsingStoredRate = false,
 ): VendorLedgerStatement {
   const cleanName = party.name.trim().toLowerCase();
   const openingBalance = Number(party.openingBalance) || 0;
@@ -1131,6 +1377,10 @@ export function buildVendorLedgerRows(
   }
 
   const events: DraftEvent[] = [];
+  let totalRmbAmount = 0;
+  let missingRatePurchaseCount = 0;
+  let missingRateRmbAmount = 0;
+  let storedRatePurchaseCount = 0;
 
   const seenPurchaseIds = new Set<string>();
   for (const p of purchases) {
@@ -1139,10 +1389,34 @@ export function buildVendorLedgerRows(
     seenPurchaseIds.add(p.id);
 
     const parsedDate = parseDDMMYYYY(p.date)?.getTime() ?? 0;
-    const billedPkr = Math.max(0, Number(p.totalCostPkr) || 0);
     const paidAtPurchase = Math.max(0, Number(p.paidAmount) || 0);
     const isRmb = p.currency === 'RMB';
-    const rmbAmt = isRmb ? p.amountRmb ?? p.qty * p.centRmb : undefined;
+    const rawRmbAmt = isRmb ? p.amountRmb ?? p.qty * p.centRmb : undefined;
+
+    let billedPkr = Math.max(0, Number(p.totalCostPkr) || 0);
+    let rmbRateUsed: number | undefined;
+    let rmbRateMissing: boolean | undefined;
+    let convertedPkr: number | undefined;
+    let rowRmbAmt = rawRmbAmt;
+
+    if (convertRmbUsingStoredRate) {
+      const res = resolvePurchasePkrForVendorLedger(p);
+      billedPkr = res.pkrAmount;
+      if (res.isRmb && res.amountRmb > 0) {
+        rowRmbAmt = res.amountRmb;
+        totalRmbAmount += res.amountRmb;
+        if (res.rateStatus === 'missing_rate') {
+          rmbRateMissing = true;
+          missingRatePurchaseCount += 1;
+          missingRateRmbAmount += res.amountRmb;
+        } else {
+          rmbRateMissing = false;
+          rmbRateUsed = res.rmbRateUsed;
+          convertedPkr = res.pkrAmount;
+          storedRatePurchaseCount += 1;
+        }
+      }
+    }
 
     events.push({
       sortDate: parsedDate,
@@ -1156,7 +1430,10 @@ export function buildVendorLedgerRows(
         description: `${p.name}${p.batch ? ` (Batch: ${p.batch})` : ''}`,
         payable: billedPkr,
         paid: 0,
-        amountRmb: rmbAmt,
+        amountRmb: rowRmbAmt,
+        rmbRateUsed,
+        rmbRateMissing,
+        convertedPkr,
         purchaseId: p.id,
       },
     });
@@ -1265,6 +1542,14 @@ export function buildVendorLedgerRows(
     totalBilled,
     totalPaid,
     closingBalance: running,
+    ...(convertRmbUsingStoredRate
+      ? {
+          totalRmbAmount: roundTo(totalRmbAmount, 2),
+          missingRatePurchaseCount,
+          missingRateRmbAmount: roundTo(missingRateRmbAmount, 2),
+          storedRatePurchaseCount,
+        }
+      : {}),
   };
 }
 

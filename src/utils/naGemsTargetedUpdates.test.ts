@@ -1,12 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { PartyRecord } from '../types/abms';
-import { computePartyBalance } from './calculations';
+import {
+  buildVendorLedgerRows,
+  collectNaGemsMissingRateGroups,
+  computeNaGemsVendorPkrSummary,
+  computePartyBalance,
+} from './calculations';
 import { upsertNaGemsPurchaseBatchAam } from './naGemsPurchaseBatchAam';
 import { upsertNaGemsPurchaseBatchIm } from './naGemsPurchaseBatchIm';
 import {
+  applyNaGemsTargetVendorRmbRate,
   countRemainingAngoothiInDb,
+  inspectBatchPb9Azm,
   linkNaGemsBatchToVendor,
+  NA_GEMS_TARGET_RMB_RATE,
   replaceAngoothiWithRingInName,
   runNaGemsAngoothiToRing,
   runNaGemsBatchVendorAutoLink,
@@ -279,4 +287,368 @@ test('runNaGemsBatchVendorAutoLink surfaces exact name saved as customer without
   assert.equal(report.imResolution.candidates[0].id, wronglyTypedImran.id);
   assert.equal(report.imResolution.unlinkedPurchaseCount, 59);
   assert.equal(report.aamResolution.unlinkedPurchaseCount, 157);
+});
+
+test('Batch PB:9 AZM links strictly to existing Aazam Bhai HDD, inspects diff vs 763.60 RMB, and stays absent when missing', () => {
+  const aazam: PartyRecord = {
+    id: 'ven_aazam_hdd',
+    type: 'vendor',
+    name: 'Aazam Bhai HDD',
+    phone: '0300-3333333',
+    city: 'Karachi',
+    openingBalance: 0,
+  };
+  const oldVendor: PartyRecord = {
+    id: 'ven_prev_pb9',
+    type: 'vendor',
+    name: 'Purana Vendor PB9',
+    phone: '',
+    city: '',
+    openingBalance: 0,
+  };
+
+  // When PB:9 AZM is missing from database, nothing is created or flagged
+  const emptyDb = buildNaGemsDbWithVendors([aazam]);
+  const emptyInspect = inspectBatchPb9Azm(emptyDb);
+  assert.equal(emptyInspect.found, false);
+  const emptyReport = runNaGemsBatchVendorAutoLink(emptyDb, true);
+  assert.equal(emptyReport.pb9AzmInspection.found, false);
+  assert.equal(emptyReport.pendingManualReview.some((r) => r.batch === 'PB:9 AZM'), false);
+
+  // When PB:9 AZM exists with exact 23,000 pcs @ 0.0332 = 763.60 RMB
+  const exactDb = {
+    ...emptyDb,
+    parties: [...emptyDb.parties, oldVendor],
+    inventory: [
+      ...emptyDb.inventory,
+      {
+        id: 'inv_pb9_1',
+        sku: 'NA-PB9-1',
+        name: 'Black Glass OS',
+        category: 'Glass',
+        subCategory: '',
+        colour: 'Black',
+        size: '',
+        shape: 'OS',
+        oneTp: '',
+        unit: 'Pcs',
+        batch: 'PB:9 AZM',
+        centRmb: 0.0332,
+        freight: 0,
+        freightMode: 'By Sea' as const,
+        rmbRate: 0,
+        costPkr: 0,
+        salePricePkr: 0,
+        inHand: 23000,
+        supplier: oldVendor.name,
+        remarks: '',
+        updatedAt: '01.01.2027',
+      },
+    ],
+    purchases: [
+      ...emptyDb.purchases,
+      {
+        id: 'pur_pb9_1',
+        date: '01.01.2027',
+        sku: 'NA-PB9-1',
+        name: 'Black Glass OS',
+        category: 'Glass',
+        subCategory: '',
+        colour: 'Black',
+        size: '',
+        shape: 'OS',
+        oneTp: '',
+        unit: 'Pcs',
+        batch: 'PB:9 AZM',
+        centRmb: 0.0332,
+        freight: 0,
+        freightMode: 'By Sea' as const,
+        rmbRate: 0,
+        qty: 23000,
+        costPkr: 0,
+        totalCostPkr: 0,
+        currency: 'RMB' as const,
+        amountRmb: 763.6,
+        salePricePkr: 0,
+        vendorId: oldVendor.id,
+        supplier: oldVendor.name,
+        paymentMethod: 'Cash' as const,
+        paidAmount: 0,
+        remarks: '',
+      },
+    ],
+  };
+
+  // Non-owner workspace untouched
+  assert.equal(runNaGemsBatchVendorAutoLink(exactDb, false).changed, false);
+
+  const report = runNaGemsBatchVendorAutoLink(exactDb, true);
+  assert.equal(report.pb9AzmInspection.found, true);
+  assert.equal(report.pb9AzmInspection.totalPieces, 23000);
+  assert.equal(report.pb9AzmInspection.totalRmb, 763.6);
+  assert.equal(report.pb9AzmInspection.matchesExpectedRmb, true);
+  assert.equal(report.pb9AzmInspection.diffFromExpectedRmb, 0);
+  assert.equal(report.db.parties.length, exactDb.parties.length); // no new vendor created!
+
+  const linkedPur = report.db.purchases.find((p) => p.id === 'pur_pb9_1')!;
+  const linkedInv = report.db.inventory.find((i) => i.id === 'inv_pb9_1')!;
+  assert.equal(linkedPur.vendorId, aazam.id);
+  assert.equal(linkedPur.supplier, aazam.name);
+  assert.equal(linkedInv.supplier, aazam.name);
+  assert.equal(linkedPur.qty, 23000);
+  assert.equal(linkedPur.centRmb, 0.0332);
+  assert.equal(linkedPur.amountRmb, 763.6);
+  assert.equal(computeVendorPurchaseRmb(oldVendor.name, report.db.purchases, oldVendor.id), 0);
+  assert.equal(computeVendorPurchaseRmb(aazam.name, report.db.purchases, aazam.id), 763.6);
+
+  // Discrepancy check when amount differs from 763.60 RMB
+  const diffDb = {
+    ...exactDb,
+    purchases: exactDb.purchases.map((p) =>
+      p.id === 'pur_pb9_1' ? { ...p, qty: 20000, amountRmb: 664 } : p,
+    ),
+  };
+  const diffInspect = inspectBatchPb9Azm(diffDb);
+  assert.equal(diffInspect.matchesExpectedRmb, false);
+  assert.equal(diffInspect.diffFromExpectedRmb, -99.6);
+});
+
+test('NA Gems PKR vendor summary never guesses missing rmbRate, converts strictly with stored rate, and preserves rate across batch upserts', () => {
+  const imran: PartyRecord = {
+    id: 'ven_imran_si',
+    type: 'vendor',
+    name: 'Imran Bhai S.I Gems',
+    phone: '',
+    city: 'Lahore',
+    openingBalance: 0,
+  };
+  const aamir: PartyRecord = {
+    id: 'ven_aamir_f',
+    type: 'vendor',
+    name: 'Aamir Farooqi Khi',
+    phone: '',
+    city: 'Karachi',
+    openingBalance: 0,
+  };
+
+  const linked = runNaGemsBatchVendorAutoLink(buildNaGemsDbWithVendors([imran, aamir]), true);
+  // Seed batches have rmbRate: 0 -> MUST NOT guess any PKR rate!
+  const missingSummaryIm = computeNaGemsVendorPkrSummary(imran, linked.db.purchases, []);
+  assert.equal(missingSummaryIm.missingRatePurchaseCount, 59);
+  assert.equal(missingSummaryIm.totalBilledPkr, 0);
+  assert.equal(missingSummaryIm.totalRmbAmount, 26155.14);
+
+  const missingSummaryAam = computeNaGemsVendorPkrSummary(aamir, linked.db.purchases, []);
+  assert.equal(missingSummaryAam.missingRatePurchaseCount, 157);
+  assert.equal(missingSummaryAam.totalBilledPkr, 0);
+  assert.equal(missingSummaryAam.totalRmbAmount, 90484.37);
+
+  const groups = collectNaGemsMissingRateGroups(linked.db.purchases, linked.db.parties);
+  assert.equal(groups.length, 2);
+
+  // Simulate owner entering rate 43.10 ONLY for Batch IM (never mutating qty/centRmb/amountRmb)
+  const ratedPurchases = linked.db.purchases.map((p) =>
+    p.batch === 'IM' ? { ...p, rmbRate: 43.1 } : p,
+  );
+  const payment = {
+    id: 'vp_im_1',
+    date: '01.01.2027',
+    vendorId: imran.id,
+    vendorName: imran.name,
+    amount: 100000,
+    method: 'Cash' as const,
+    note: 'Advance',
+    createdAt: '01.01.2027 10:00 AM',
+    createdAtMs: 1798797600000,
+    createdBy: 'Owner',
+    createdByEmail: 'ahmer.iqbal.khan@gmail.com',
+  };
+  const ratedSummaryIm = computeNaGemsVendorPkrSummary(imran, ratedPurchases, [payment]);
+  assert.equal(ratedSummaryIm.missingRatePurchaseCount, 0);
+  assert.equal(ratedSummaryIm.storedRatePurchaseCount, 59);
+  assert.ok(Math.abs(ratedSummaryIm.totalBilledPkr - 1127286.53) <= 0.5);
+  assert.equal(ratedSummaryIm.totalPaidPkr, 100000);
+  assert.equal(
+    ratedSummaryIm.balancePkr,
+    Math.round((ratedSummaryIm.totalBilledPkr - 100000) * 100) / 100,
+  );
+
+  // Ledger rows with convertRmbUsingStoredRate=true show rate breakdown; false leaves other companies untouched!
+  const naLedger = buildVendorLedgerRows(imran, ratedPurchases, [payment], [], true);
+  assert.equal(naLedger.missingRatePurchaseCount, 0);
+  assert.equal(naLedger.rows.find((r) => r.type === 'purchase')?.rmbRateUsed, 43.1);
+  assert.ok((naLedger.rows.find((r) => r.type === 'purchase')?.payable ?? 0) > 0);
+
+  const otherCompanyLedger = buildVendorLedgerRows(imran, ratedPurchases, [payment], [], false);
+  assert.equal(otherCompanyLedger.totalBilled, 0); // untouched legacy behavior!
+  assert.equal(otherCompanyLedger.rows.find((r) => r.type === 'purchase')?.rmbRateUsed, undefined);
+
+  // Re-running upsert MUST preserve user-entered rmbRate > 0!
+  const reUpsertIm = upsertNaGemsPurchaseBatchIm(linked.db.inventory, ratedPurchases, true);
+  assert.ok(reUpsertIm.purchases.filter((p) => p.batch === 'IM').every((p) => p.rmbRate === 43.1));
+
+  const ratedAamPurchases = ratedPurchases.map((p) =>
+    p.batch === 'Aam' ? { ...p, rmbRate: 42.5 } : p,
+  );
+  const reUpsertAam = upsertNaGemsPurchaseBatchAam(linked.db.inventory, ratedAamPurchases, true);
+  assert.ok(
+    reUpsertAam.purchases.filter((p) => p.batch === 'Aam').every((p) => p.rmbRate === 42.5),
+  );
+});
+
+test('applyNaGemsTargetVendorRmbRate applies 45.1 strictly to IM, Aam, and PB:9 AZM without touching 0.0332 centRmb or other companies', () => {
+  const imran: PartyRecord = {
+    id: 'ven_imran_si',
+    type: 'vendor',
+    name: 'Imran Bhai S.I Gems',
+    phone: '',
+    city: 'Lahore',
+    openingBalance: 0,
+  };
+  const aamir: PartyRecord = {
+    id: 'ven_aamir_f',
+    type: 'vendor',
+    name: 'Aamir Farooqi Khi',
+    phone: '',
+    city: 'Karachi',
+    openingBalance: 0,
+  };
+  const aazam: PartyRecord = {
+    id: 'ven_aazam_hdd',
+    type: 'vendor',
+    name: 'Aazam Bhai HDD',
+    phone: '',
+    city: 'Karachi',
+    openingBalance: 0,
+  };
+  const otherVendor: PartyRecord = {
+    id: 'ven_other',
+    type: 'vendor',
+    name: 'Other Vendor',
+    phone: '',
+    city: 'Lahore',
+    openingBalance: 0,
+  };
+
+  const base = buildNaGemsDbWithVendors([imran, aamir, aazam, otherVendor]);
+  const withPb9AndOther = {
+    ...base,
+    purchases: [
+      ...base.purchases,
+      {
+        id: 'pur_pb9_1',
+        date: '01.01.2027',
+        sku: 'NA-PB9-1',
+        name: 'Black Glass OS',
+        category: 'Glass',
+        subCategory: '',
+        colour: 'Black',
+        size: '',
+        shape: 'OS',
+        oneTp: '',
+        unit: 'Pcs',
+        batch: 'PB:9 AZM',
+        centRmb: 0.0332, // per-piece price — MUST NOT be confused with rmbRate!
+        freight: 0,
+        freightMode: 'By Sea' as const,
+        rmbRate: 0,
+        qty: 23000,
+        costPkr: 0,
+        totalCostPkr: 0,
+        currency: 'RMB' as const,
+        amountRmb: 763.6,
+        salePricePkr: 0,
+        vendorId: aazam.id,
+        supplier: aazam.name,
+        paymentMethod: 'Cash' as const,
+        paidAmount: 0,
+        remarks: '',
+      },
+      {
+        id: 'pur_other_rmb',
+        date: '01.01.2027',
+        sku: 'OTH-1',
+        name: 'Unrelated Item',
+        category: 'Stone',
+        subCategory: '',
+        colour: '',
+        size: '',
+        shape: '',
+        oneTp: '',
+        unit: 'Pcs',
+        batch: 'OtherBatch',
+        centRmb: 5,
+        freight: 0,
+        freightMode: 'By Sea' as const,
+        rmbRate: 0,
+        qty: 10,
+        costPkr: 0,
+        totalCostPkr: 0,
+        currency: 'RMB' as const,
+        amountRmb: 50,
+        salePricePkr: 0,
+        vendorId: otherVendor.id,
+        supplier: otherVendor.name,
+        paymentMethod: 'Cash' as const,
+        paidAmount: 0,
+        remarks: '',
+      },
+    ],
+  };
+
+  // Non-owner workspace MUST remain untouched
+  assert.equal(applyNaGemsTargetVendorRmbRate(withPb9AndOther, false).changed, false);
+
+  const linked = runNaGemsBatchVendorAutoLink(withPb9AndOther, true);
+  const res = applyNaGemsTargetVendorRmbRate(linked.db, true, NA_GEMS_TARGET_RMB_RATE);
+  assert.equal(res.changed, true);
+  assert.equal(res.batchImUpdatedCount, 59);
+  assert.equal(res.batchAamUpdatedCount, 157);
+  assert.equal(res.batchPb9UpdatedCount, 1);
+  assert.equal(res.updatedCount, 217);
+
+  // Unrelated vendor MUST stay at rmbRate: 0
+  assert.equal(res.db.purchases.find((p) => p.id === 'pur_other_rmb')?.rmbRate, 0);
+
+  // PB:9 AZM Black Glass OS keeps centRmb = 0.0332, qty = 23000, amountRmb = 763.60, rmbRate = 45.1
+  const pb9 = res.db.purchases.find((p) => p.id === 'pur_pb9_1')!;
+  assert.equal(pb9.centRmb, 0.0332);
+  assert.equal(pb9.qty, 23000);
+  assert.equal(pb9.amountRmb, 763.6);
+  assert.equal(pb9.rmbRate, 45.1);
+
+  const imSummary = computeNaGemsVendorPkrSummary(imran, res.db.purchases, []);
+  const aamSummary = computeNaGemsVendorPkrSummary(aamir, res.db.purchases, []);
+  const aazamSummary = computeNaGemsVendorPkrSummary(aazam, res.db.purchases, []);
+
+  assert.equal(imSummary.missingRatePurchaseCount, 0);
+  assert.equal(aamSummary.missingRatePurchaseCount, 0);
+  assert.equal(aazamSummary.missingRatePurchaseCount, 0);
+  assert.ok(imSummary.totalBilledPkr > 0);
+  assert.ok(aamSummary.totalBilledPkr > 0);
+  assert.equal(aazamSummary.totalBilledPkr, 34438.36);
+
+  console.log('EXACT PKR SUMMARY @ 45.1:', {
+    imran: { rmb: imSummary.totalRmbAmount, pkr: imSummary.totalBilledPkr },
+    aamir: { rmb: aamSummary.totalRmbAmount, pkr: aamSummary.totalBilledPkr },
+    aazam: { rmb: aazamSummary.totalRmbAmount, pkr: aazamSummary.totalBilledPkr },
+  });
+
+  // Idempotent on second run & never overwrites custom user rate
+  assert.equal(applyNaGemsTargetVendorRmbRate(res.db, true).changed, false);
+  const customDb = {
+    ...res.db,
+    purchases: res.db.purchases.map((p) =>
+      p.id === 'pur_pb9_1' ? { ...p, rmbRate: 44.0 } : p,
+    ),
+  };
+  const afterCustom = applyNaGemsTargetVendorRmbRate(customDb, true);
+  assert.equal(afterCustom.changed, false);
+  assert.equal(afterCustom.db.purchases.find((p) => p.id === 'pur_pb9_1')?.rmbRate, 44.0);
+
+  // Batch upserts preserve rmbRate = 45.1 (never reset to 0!)
+  const reIm = upsertNaGemsPurchaseBatchIm(res.db.inventory, res.db.purchases, true);
+  assert.ok(reIm.purchases.filter((p) => p.batch === 'IM').every((p) => p.rmbRate === 45.1));
+  const reAam = upsertNaGemsPurchaseBatchAam(res.db.inventory, res.db.purchases, true);
+  assert.ok(reAam.purchases.filter((p) => p.batch === 'Aam').every((p) => p.rmbRate === 45.1));
 });
