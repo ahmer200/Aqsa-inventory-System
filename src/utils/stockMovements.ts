@@ -94,14 +94,18 @@ export function computeVendorGoodsReturnRmb(
 export function computeVendorPurchaseRmb(
   vendorName: string,
   purchases: ABMSDatabase['purchases'],
+  vendorId?: string,
 ): number {
   const cleanName = (vendorName || '').trim().toLowerCase();
+  const cleanId = (vendorId || '').trim();
   const sum = purchases
-    .filter(
-      (p) =>
-        p.currency === 'RMB' &&
-        (p.supplier || '').trim().toLowerCase() === cleanName,
-    )
+    .filter((p) => {
+      if (p.currency !== 'RMB') return false;
+      if (p.vendorId && p.vendorId.trim()) {
+        return cleanId ? p.vendorId.trim() === cleanId : false;
+      }
+      return Boolean(cleanName) && (p.supplier || '').trim().toLowerCase() === cleanName;
+    })
     .reduce((acc, p) => acc + (p.amountRmb ?? p.qty * p.centRmb), 0);
   return Number(sum.toFixed(6));
 }

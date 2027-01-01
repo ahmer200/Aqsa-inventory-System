@@ -3,7 +3,10 @@ import type {
   InventoryItem,
   KarigarPaymentRecord,
   KarigarRecord,
+  MakingRateMode,
   PaymentMethod,
+  ProductionLossRecord,
+  ProductionMakingRateHistoryEntry,
   ProductionMaterialLine,
   ProductionOrder,
   ProductionReceiveLineDelta,
@@ -111,12 +114,183 @@ export interface IssueMaterialInput {
   isDana: boolean;
 }
 
+export function formatMakingRateLabel(mode: MakingRateMode, value: number): string {
+  const amt = roundMoney(value).toLocaleString('en-US');
+  if (mode === 'per_gram') return `Rs ${amt} / Gram`;
+  if (mode === 'total') return `Rs ${amt} Total`;
+  return `Rs ${amt} / Piece`;
+}
+
+export function computeMakingAmount(params: {
+  mode: MakingRateMode;
+  rateValue: number;
+  ringsProduced: number;
+  receivedWeightGrams: number;
+  totalIssuedPieces?: number;
+  alreadyAccruedMaking?: number;
+}): number {
+  const rate = Math.max(0, Number(params.rateValue) || 0);
+  const pcs = Math.max(0, Number(params.ringsProduced) || 0);
+  const wt = Math.max(0, Number(params.receivedWeightGrams) || 0);
+  if (params.mode === 'per_gram') {
+    return roundMoney(wt * rate);
+  }
+  if (params.mode === 'total') {
+    const issued = Number(params.totalIssuedPieces) || 0;
+    const prev = Math.max(0, Number(params.alreadyAccruedMaking) || 0);
+    if (issued > 0 && pcs > 0) {
+      const share = roundMoney((pcs / issued) * rate);
+      return roundMoney(Math.max(0, Math.min(rate - prev, share)));
+    }
+    return roundMoney(Math.max(0, rate - prev));
+  }
+  return roundMoney(pcs * rate);
+}
+
+export interface ProductionOrderSummary {
+  isTracked: boolean;
+  issuedPieces: number;
+  issuedWeightGrams: number;
+  receivedPieces: number;
+  receivedWeightGrams: number;
+  lostPieces: number;
+  lostWeightGrams: number;
+  damagePieces: number;
+  damageWeightGrams: number;
+  totalLossPieces: number;
+  totalLossWeightGrams: number;
+  remainingPieces: number;
+  remainingWeightGrams: number;
+  baseMaterialOnlyPkr: number;
+  danaCostPkr: number;
+  totalMaterialCostPkr: number;
+  totalMakingPkr: number;
+  extraLossPkr: number;
+  totalCostPkr: number;
+  perRingCostPkr: number;
+  hypotheticalWithoutLossPerRingPkr: number;
+  lossImpactPerRingPkr: number;
+  pendingCostNote: string;
+}
+
+/**
+ * Computes complete Pieces + Weight balance and exact per-Ring cost breakdown for an order.
+ * Formula:
+ *   Total Cost = Material Cost + Dana Cost + Total Making + Extra Lost/Damage Loss
+ *   Per Ring Cost = Total Cost / Good Received Pieces
+ * When order is Pending, includes a clear note that cost may change once complete.
+ */
+export function computeProductionSummary(order: ProductionOrder): ProductionOrderSummary {
+  const issuedPieces = roundQty(Math.max(0, Number(order.issuedPieces) || 0));
+  const issuedWeightGrams = roundQty(Math.max(0, Number(order.issuedWeightGrams) || 0));
+  const isTracked = issuedPieces > 0 || issuedWeightGrams > 0;
+
+  let receivedPieces = 0;
+  let receivedWeightGrams = 0;
+  let baseMaterialOnlyPkr = 0;
+  let danaCostPkr = 0;
+  let totalMakingPkr = 0;
+  for (const r of order.receives || []) {
+    receivedPieces = roundQty(receivedPieces + (Number(r.ringsProduced) || 0));
+    receivedWeightGrams = roundQty(receivedWeightGrams + (Number(r.receivedWeightGrams) || 0));
+    baseMaterialOnlyPkr = roundMoney(baseMaterialOnlyPkr + (Number(r.materialCostPkr) || 0));
+    danaCostPkr = roundMoney(danaCostPkr + (Number(r.danaCostPkr) || 0));
+    totalMakingPkr = roundMoney(totalMakingPkr + (Number(r.mazdoriTotalPkr) || 0));
+  }
+
+  // Fallback to issued net material value before first receive so live cost preview works
+  if ((order.receives || []).length === 0) {
+    for (const m of order.materials || []) {
+      const netQty = roundQty(Math.max(0, m.issuedQty - m.returnedQty));
+      const cost = roundMoney(netQty * (Number(m.ratePerUnit) || 0));
+      if (m.isDana) {
+        danaCostPkr = roundMoney(danaCostPkr + cost);
+      } else {
+        baseMaterialOnlyPkr = roundMoney(baseMaterialOnlyPkr + cost);
+      }
+    }
+  }
+
+  let lostPieces = 0;
+  let lostWeightGrams = 0;
+  let damagePieces = 0;
+  let damageWeightGrams = 0;
+  let extraLossPkr = 0;
+  for (const l of order.losses || []) {
+    const p = Math.max(0, Number(l.pieces) || 0);
+    const w = Math.max(0, Number(l.weightGrams) || 0);
+    extraLossPkr = roundMoney(extraLossPkr + Math.max(0, Number(l.lossAmountPkr) || 0));
+    if (l.kind === 'lost') {
+      lostPieces = roundQty(lostPieces + p);
+      lostWeightGrams = roundQty(lostWeightGrams + w);
+    } else {
+      damagePieces = roundQty(damagePieces + p);
+      damageWeightGrams = roundQty(damageWeightGrams + w);
+    }
+  }
+
+  const totalLossPieces = roundQty(lostPieces + damagePieces);
+  const totalLossWeightGrams = roundQty(lostWeightGrams + damageWeightGrams);
+  const remainingPieces = roundQty(Math.max(0, issuedPieces - receivedPieces - totalLossPieces));
+  const remainingWeightGrams = roundQty(
+    Math.max(0, issuedWeightGrams - receivedWeightGrams - totalLossWeightGrams),
+  );
+  const totalMaterialCostPkr = roundMoney(baseMaterialOnlyPkr + danaCostPkr);
+  const totalCostPkr = roundMoney(totalMaterialCostPkr + totalMakingPkr + extraLossPkr);
+  const perRingCostPkr = receivedPieces > 0 ? roundMoney(totalCostPkr / receivedPieces) : 0;
+
+  const costBeforeExtraLoss = roundMoney(totalMaterialCostPkr + totalMakingPkr);
+  const totalPiecesIfNoLoss = roundQty(receivedPieces + totalLossPieces);
+  const hypotheticalWithoutLossPerRingPkr =
+    totalPiecesIfNoLoss > 0 ? roundMoney(costBeforeExtraLoss / totalPiecesIfNoLoss) : perRingCostPkr;
+  const lossImpactPerRingPkr =
+    receivedPieces > 0 && (totalLossPieces > 0 || extraLossPkr > 0)
+      ? roundMoney(Math.max(0, perRingCostPkr - hypotheticalWithoutLossPerRingPkr))
+      : 0;
+
+  const pendingCostNote =
+    order.status === 'Pending'
+      ? 'Ye abhi ki cost hai, production complete honay par badal sakti hai.'
+      : '';
+
+  return {
+    isTracked,
+    issuedPieces,
+    issuedWeightGrams,
+    receivedPieces,
+    receivedWeightGrams,
+    lostPieces,
+    lostWeightGrams,
+    damagePieces,
+    damageWeightGrams,
+    totalLossPieces,
+    totalLossWeightGrams,
+    remainingPieces,
+    remainingWeightGrams,
+    baseMaterialOnlyPkr,
+    danaCostPkr,
+    totalMaterialCostPkr,
+    totalMakingPkr,
+    extraLossPkr,
+    totalCostPkr,
+    perRingCostPkr,
+    hypotheticalWithoutLossPerRingPkr,
+    lossImpactPerRingPkr,
+    pendingCostNote,
+  };
+}
+
 export interface CreateProductionOrderParams {
   date?: string;
   karigarId?: string;
   karigarName: string;
   karigarPhone?: string;
   ringDesignName: string;
+  batch?: string;
+  issuedPieces?: number;
+  issuedWeightGrams?: number;
+  makingRateMode?: MakingRateMode;
+  makingRateValue?: number;
   materials: IssueMaterialInput[];
   notes?: string;
 }
@@ -224,6 +398,30 @@ export function applyCreateProductionOrder(
     };
   });
 
+  const issuedPieces =
+    params.issuedPieces !== undefined ? roundQty(Math.max(0, Number(params.issuedPieces) || 0)) : undefined;
+  const issuedWeightGrams =
+    params.issuedWeightGrams !== undefined
+      ? roundQty(Math.max(0, Number(params.issuedWeightGrams) || 0))
+      : undefined;
+  const makingRateMode: MakingRateMode = params.makingRateMode || 'per_piece';
+  const makingRateValue =
+    params.makingRateValue !== undefined
+      ? roundMoney(Math.max(0, Number(params.makingRateValue) || 0))
+      : undefined;
+  const makingRateHistory: ProductionMakingRateHistoryEntry[] =
+    makingRateValue !== undefined && makingRateValue > 0
+      ? [
+          {
+            id: `mrh_${nowMs}`,
+            rateMode: makingRateMode,
+            rateValue: makingRateValue,
+            changedAt: today,
+            note: 'Shuru ka making rate',
+          },
+        ]
+      : [];
+
   const order: ProductionOrder = {
     id: `prd_${nowMs}_${Math.random().toString(36).slice(2, 6)}`,
     prodNo,
@@ -232,13 +430,17 @@ export function applyCreateProductionOrder(
     karigarName: karigar.name,
     ringDesignName: cleanDesignName,
     status: 'Pending',
+    ...(issuedPieces !== undefined ? { issuedPieces } : {}),
+    ...(issuedWeightGrams !== undefined ? { issuedWeightGrams } : {}),
+    ...(makingRateValue !== undefined ? { makingRateMode, makingRateValue, makingRateHistory } : {}),
     materials: materialLines,
     receives: [],
+    losses: [],
     totalRingsProduced: 0,
     totalMazdoriPkr: 0,
-    lastMazdoriPerRing: 0,
+    lastMazdoriPerRing: makingRateMode === 'per_piece' && makingRateValue ? makingRateValue : 0,
     lastCostPerRingPkr: 0,
-    outputBatch: prodNo,
+    outputBatch: params.batch?.trim() || prodNo,
     notes: params.notes?.trim() || '',
     createdAtMs: nowMs,
     updatedAt: today,
@@ -260,7 +462,10 @@ export function applyCreateProductionOrder(
 
 export interface ReceiveCostPreviewInput {
   ringsProduced: number;
+  receivedWeightGrams?: number;
   mazdoriPerRing: number;
+  makingRateMode?: MakingRateMode;
+  makingRateValue?: number;
   danaPerRing: number;
   danaRateOverride?: number;
   returnedByLine: Record<string, number>;
@@ -379,10 +584,50 @@ export function computeReceiveCostPreview(
     validationError = 'Bani hui ring ki tadaad 0 se zyada honi chahiye.';
   }
 
+  const receivedWeightGrams = roundQty(Math.max(0, Number(input.receivedWeightGrams) || 0));
+  const summaryNow = computeProductionSummary(order);
+  if (summaryNow.isTracked && !validationError) {
+    if (summaryNow.issuedPieces > 0 && ringsProduced > summaryNow.remainingPieces + 0.0001) {
+      validationError = `Diye hue Pieces se zyada nahi dal sakte! Baqi Pieces: ${summaryNow.remainingPieces}, aap ${ringsProduced} dal rahe hain.`;
+    } else if (
+      summaryNow.issuedWeightGrams > 0 &&
+      receivedWeightGrams <= 0
+    ) {
+      validationError = 'Received Weight (Gram) likhna zaroori hai.';
+    } else if (
+      summaryNow.issuedWeightGrams > 0 &&
+      receivedWeightGrams > summaryNow.remainingWeightGrams + 0.0001
+    ) {
+      validationError = `Diye hue Weight se zyada nahi dal sakte! Baqi Weight: ${summaryNow.remainingWeightGrams} Gram, aap ${receivedWeightGrams} Gram dal rahe hain.`;
+    }
+  }
+
   const materialCostPkr = roundMoney(Math.max(0, cumulativeNonDanaCost - priorMaterialCost));
   const totalDanaQtyUsed = roundQty(ringsProduced * danaPerRing);
   const danaCostPkr = roundMoney(totalDanaQtyUsed * danaRateUsed);
-  const mazdoriTotalPkr = roundMoney(ringsProduced * mazdoriPerRing);
+  const effectiveMode: MakingRateMode = input.makingRateMode || order.makingRateMode || 'per_piece';
+  const effectiveRateValue =
+    input.makingRateValue !== undefined
+      ? Math.max(0, Number(input.makingRateValue) || 0)
+      : order.makingRateValue !== undefined && !input.mazdoriPerRing
+      ? Math.max(0, Number(order.makingRateValue) || 0)
+      : mazdoriPerRing;
+  const alreadyAccruedMaking = roundMoney(
+    (order.receives || []).reduce((sum, r) => sum + (Number(r.mazdoriTotalPkr) || 0), 0),
+  );
+  const mazdoriTotalPkr =
+    effectiveMode === 'per_piece'
+      ? roundMoney(ringsProduced * effectiveRateValue)
+      : computeMakingAmount({
+          mode: effectiveMode,
+          rateValue: effectiveRateValue,
+          ringsProduced,
+          receivedWeightGrams,
+          totalIssuedPieces: summaryNow.issuedPieces || undefined,
+          alreadyAccruedMaking,
+        });
+  const effectiveMazdoriPerRing =
+    ringsProduced > 0 ? roundMoney(mazdoriTotalPkr / ringsProduced) : effectiveRateValue;
   const totalCostPkr = roundMoney(materialCostPkr + danaCostPkr + mazdoriTotalPkr);
   const costPerRingPkr = ringsProduced > 0 ? roundMoney(totalCostPkr / ringsProduced) : 0;
 
@@ -390,7 +635,7 @@ export function computeReceiveCostPreview(
     valid: !validationError,
     error: validationError || undefined,
     ringsProduced,
-    mazdoriPerRing,
+    mazdoriPerRing: effectiveMazdoriPerRing,
     danaPerRing,
     danaRateUsed,
     totalDanaQtyUsed,
@@ -417,7 +662,8 @@ export function findMatchingProducedRing(
 ): InventoryItem | undefined {
   const cleanName = ringDesignName.trim().replace(/\s+/g, ' ').toLowerCase();
   return inventory.find((it) => {
-    if ((it.category || '').trim().toLowerCase() !== 'angoothi') return false;
+    const cat = (it.category || '').trim().toLowerCase();
+    if (cat !== 'ring' && cat !== 'angoothi') return false;
     const itName = (it.name || '').trim().replace(/\s+/g, ' ').toLowerCase();
     if (itName !== cleanName) return false;
     const meta = parseRingProductionMeta(it.remarks);
@@ -433,7 +679,10 @@ export interface ReceiveProductionParams {
   orderId: string;
   date?: string;
   ringsProduced: number;
+  receivedWeightGrams?: number;
   mazdoriPerRing: number;
+  makingRateMode?: MakingRateMode;
+  makingRateValue?: number;
   danaPerRing: number;
   danaRateOverride?: number;
   returnedByLine: Record<string, number>;
@@ -465,7 +714,10 @@ export function applyReceiveProduction(
 
   const preview = computeReceiveCostPreview(order, {
     ringsProduced: params.ringsProduced,
+    receivedWeightGrams: params.receivedWeightGrams,
     mazdoriPerRing: params.mazdoriPerRing,
+    makingRateMode: params.makingRateMode,
+    makingRateValue: params.makingRateValue,
     danaPerRing: params.danaPerRing,
     danaRateOverride: params.danaRateOverride,
     returnedByLine: params.returnedByLine,
@@ -475,6 +727,14 @@ export function applyReceiveProduction(
   if (!preview.valid) {
     throw new Error(preview.error || 'Production receive data sahi nahi hai.');
   }
+  const receivedWeightGrams = roundQty(Math.max(0, Number(params.receivedWeightGrams) || 0));
+  const usedMakingMode: MakingRateMode = params.makingRateMode || order.makingRateMode || 'per_piece';
+  const usedMakingRateValue =
+    params.makingRateValue !== undefined
+      ? roundMoney(Math.max(0, Number(params.makingRateValue) || 0))
+      : order.makingRateValue !== undefined && !params.mazdoriPerRing
+      ? roundMoney(Math.max(0, Number(order.makingRateValue) || 0))
+      : roundMoney(Math.max(0, Number(params.mazdoriPerRing) || 0));
 
   const today = params.date?.trim() || formatDateDDMMYYYY();
   const nowMs = Date.now();
@@ -527,13 +787,31 @@ export function applyReceiveProduction(
     return nextItem;
   });
 
+  // For tracked partial receives of the SAME order with same making rate, merge into that order's ring SKU
+  // so 60 + 35 stays 1 clean stock line of 95 Pcs (cost recalculates on the combined SKU).
+  const isTrackedOrder =
+    (Number(order.issuedPieces) || 0) > 0 || (Number(order.issuedWeightGrams) || 0) > 0;
+  const sameOrderRingReceive = isTrackedOrder
+    ? order.receives.find(
+        (r) =>
+          !r.createdRingMerged &&
+          r.createdRingItemId &&
+          Math.abs((Number(r.mazdoriPerRing) || 0) - preview.mazdoriPerRing) < 0.01,
+      )
+    : undefined;
+  const existingSameOrderRing = sameOrderRingReceive
+    ? inventoryAfterReturn.find((it) => it.id === sameOrderRingReceive.createdRingItemId)
+    : undefined;
+
   // Check if identical Ring + Mazdori + Cost already exists in Angoothi inventory
-  const existingRing = findMatchingProducedRing(
-    inventoryAfterReturn,
-    order.ringDesignName,
-    preview.mazdoriPerRing,
-    preview.costPerRingPkr,
-  );
+  const existingRing =
+    existingSameOrderRing ||
+    findMatchingProducedRing(
+      inventoryAfterReturn,
+      order.ringDesignName,
+      preview.mazdoriPerRing,
+      preview.costPerRingPkr,
+    );
 
   const maalSummary = order.materials
     .filter((m) => !m.isDana)
@@ -548,9 +826,15 @@ export function applyReceiveProduction(
 
   if (existingRing) {
     mergedIntoExisting = true;
+    const nextPieces = roundQty((Number(existingRing.inHand) || 0) + preview.ringsProduced);
+    const nextWeight =
+      receivedWeightGrams > 0 || (existingRing.totalWeightGrams || 0) > 0
+        ? roundQty((Number(existingRing.totalWeightGrams) || 0) + receivedWeightGrams)
+        : undefined;
     ringItem = {
       ...existingRing,
-      inHand: roundQty((Number(existingRing.inHand) || 0) + preview.ringsProduced),
+      inHand: nextPieces,
+      ...(nextWeight !== undefined ? { pieces: nextPieces, totalWeightGrams: nextWeight } : {}),
       updatedAt: today,
     };
     updatedInventory.push(ringItem);
@@ -567,7 +851,7 @@ export function applyReceiveProduction(
       id: `inv_prd_${nowMs}_${Math.random().toString(36).slice(2, 6)}`,
       sku: newSku,
       name: order.ringDesignName,
-      category: 'Angoothi',
+      category: 'Ring',
       subCategory: '',
       colour: '',
       size: '',
@@ -579,6 +863,9 @@ export function applyReceiveProduction(
       freight: 0,
       freightMode: 'By Sea',
       inHand: roundQty(preview.ringsProduced),
+      ...(receivedWeightGrams > 0
+        ? { pieces: roundQty(preview.ringsProduced), totalWeightGrams: receivedWeightGrams }
+        : {}),
       salePricePkr: 0,
       supplier: order.karigarName,
       remarks: buildRingProductionRemark({
@@ -600,7 +887,10 @@ export function applyReceiveProduction(
     id: `prcv_${nowMs}_${Math.random().toString(36).slice(2, 6)}`,
     date: today,
     ringsProduced: preview.ringsProduced,
+    ...(receivedWeightGrams > 0 ? { receivedWeightGrams } : {}),
     mazdoriPerRing: preview.mazdoriPerRing,
+    makingRateMode: usedMakingMode,
+    makingRateValue: usedMakingRateValue,
     danaPerRing: preview.danaPerRing,
     danaRateUsed: preview.danaRateUsed,
     totalDanaQtyUsed: preview.totalDanaQtyUsed,
@@ -619,12 +909,32 @@ export function applyReceiveProduction(
     createdAtMs: nowMs,
   };
 
-  const nextStatus: ProductionOrder['status'] = params.keepPending ? 'Pending' : 'Completed';
-  const updatedOrder: ProductionOrder = {
+  const nextReceives = [...order.receives, receiveRecord];
+  // Track rate change history if making rate changed
+  const prevHistory = order.makingRateHistory || [];
+  const rateChanged =
+    order.makingRateValue !== undefined &&
+    (order.makingRateMode !== usedMakingMode || order.makingRateValue !== usedMakingRateValue);
+  const nextHistory: ProductionMakingRateHistoryEntry[] = rateChanged
+    ? [
+        ...prevHistory,
+        {
+          id: `mrh_${nowMs}_${Math.random().toString(36).slice(2, 5)}`,
+          rateMode: usedMakingMode,
+          rateValue: usedMakingRateValue,
+          changedAt: today,
+          note: `Receive (${receiveRecord.ringsProduced} Pcs) par rate update hua`,
+        },
+      ]
+    : prevHistory;
+
+  const tentativeOrder: ProductionOrder = {
     ...order,
-    status: nextStatus,
+    makingRateMode: usedMakingMode,
+    makingRateValue: usedMakingRateValue,
+    ...(nextHistory.length > 0 ? { makingRateHistory: nextHistory } : {}),
     materials: nextMaterials,
-    receives: [...order.receives, receiveRecord],
+    receives: nextReceives,
     totalRingsProduced: roundQty(order.totalRingsProduced + preview.ringsProduced),
     totalMazdoriPkr: roundMoney(order.totalMazdoriPkr + preview.mazdoriTotalPkr),
     lastMazdoriPerRing: preview.mazdoriPerRing,
@@ -632,21 +942,59 @@ export function applyReceiveProduction(
     outputBatch,
     updatedAt: today,
   };
+  const nextSummary = computeProductionSummary(tentativeOrder);
+  const autoComplete = nextSummary.isTracked
+    ? (nextSummary.issuedPieces <= 0 || nextSummary.remainingPieces <= 0.0001) &&
+      (nextSummary.issuedWeightGrams <= 0 || nextSummary.remainingWeightGrams <= 0.0001)
+    : !params.keepPending;
+  const nextStatus: ProductionOrder['status'] = autoComplete ? 'Completed' : 'Pending';
+  const finalCostPerRing =
+    nextSummary.isTracked && nextSummary.perRingCostPkr > 0
+      ? nextSummary.perRingCostPkr
+      : preview.costPerRingPkr;
+
+  const updatedOrder: ProductionOrder = {
+    ...tentativeOrder,
+    status: nextStatus,
+    lastCostPerRingPkr: finalCostPerRing,
+  };
+
+  // Sync updated per-ring cost onto all rings produced by this tracked order (without double-counting)
+  if (nextSummary.isTracked && finalCostPerRing > 0) {
+    const ownedRingIds = new Set(
+      nextReceives.filter((r) => !r.createdRingMerged && r.createdRingItemId).map((r) => r.createdRingItemId),
+    );
+    nextInventory = nextInventory.map((it) => {
+      if (!ownedRingIds.has(it.id)) return it;
+      const synced: InventoryItem = {
+        ...it,
+        costPerGramPkr: finalCostPerRing,
+        centRmb: Number((finalCostPerRing / rmbRate).toFixed(6)),
+      };
+      if (it.id === ringItem.id) {
+        ringItem = synced;
+      }
+      const idx = updatedInventory.findIndex((u) => u.id === it.id);
+      if (idx >= 0) updatedInventory[idx] = synced;
+      else updatedInventory.push(synced);
+      return synced;
+    });
+  }
 
   const nextOrders = (database.productionOrders || []).map((o) =>
     o.id === order.id ? updatedOrder : o,
   );
 
-  // Ensure Angoothi category is in masterData
+  // Ensure Ring category is in masterData (without re-introducing Angoothi)
   const prevCats = database.masterData?.categories || [];
-  const hasAngoothi = prevCats.some((c) => c.trim().toLowerCase() === 'angoothi');
+  const hasRing = prevCats.some((c) => c.trim().toLowerCase() === 'ring');
 
   return {
     db: {
       ...database,
       masterData: {
         ...database.masterData,
-        categories: hasAngoothi ? prevCats : [...prevCats, 'Angoothi'],
+        categories: hasRing ? prevCats : [...prevCats, 'Ring'],
         lastSkuNumber: nextLastSku > 0 ? nextLastSku : database.masterData?.lastSkuNumber,
       },
       inventory: nextInventory,
@@ -863,6 +1211,382 @@ export function applyEditProductionOrder(
   };
 }
 
+function syncOrderRingCostsInInventory(
+  database: ABMSDatabase,
+  order: ProductionOrder,
+  today: string,
+): { nextInventory: InventoryItem[]; updatedInventory: InventoryItem[] } {
+  const summary = computeProductionSummary(order);
+  const rmbRate = Number(database.settings?.rmbRate) > 0 ? database.settings.rmbRate : 43;
+  const ownedRingIds = new Set(
+    (order.receives || [])
+      .filter((r) => !r.createdRingMerged && r.createdRingItemId)
+      .map((r) => r.createdRingItemId),
+  );
+  const updatedInventory: InventoryItem[] = [];
+  if (ownedRingIds.size === 0 || summary.perRingCostPkr <= 0) {
+    return { nextInventory: database.inventory, updatedInventory };
+  }
+  const nextInventory = database.inventory.map((it) => {
+    if (!ownedRingIds.has(it.id)) return it;
+    const updated: InventoryItem = {
+      ...it,
+      costPerGramPkr: summary.perRingCostPkr,
+      centRmb: Number((summary.perRingCostPkr / rmbRate).toFixed(6)),
+      updatedAt: today,
+    };
+    updatedInventory.push(updated);
+    return updated;
+  });
+  return { nextInventory, updatedInventory };
+}
+
+/**
+ * Updates the agreed Making Rate on an order while keeping full old -> new history.
+ */
+export function applyUpdateProductionMakingRate(
+  database: ABMSDatabase,
+  params: {
+    orderId: string;
+    rateMode: MakingRateMode;
+    rateValue: number;
+    date?: string;
+    note?: string;
+  },
+): { db: ABMSDatabase; order: ProductionOrder } {
+  const order = (database.productionOrders || []).find((o) => o.id === params.orderId);
+  if (!order) throw new Error('Production order nahi mila.');
+  const rateVal = roundMoney(Math.max(0, Number(params.rateValue) || 0));
+  if (rateVal <= 0) throw new Error('Making rate 0 se zyada honi chahiye.');
+  const today = params.date?.trim() || formatDateDDMMYYYY();
+  const prevHistory = order.makingRateHistory ? [...order.makingRateHistory] : [];
+  // Ensure existing rate is recorded first before pushing the new one
+  if (
+    prevHistory.length === 0 &&
+    order.makingRateValue !== undefined &&
+    order.makingRateValue > 0
+  ) {
+    prevHistory.push({
+      id: `mrh_init_${order.createdAtMs || Date.now()}`,
+      rateMode: order.makingRateMode || 'per_piece',
+      rateValue: order.makingRateValue,
+      changedAt: order.date,
+      note: 'Purana rate',
+    });
+  }
+  prevHistory.push({
+    id: `mrh_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+    rateMode: params.rateMode,
+    rateValue: rateVal,
+    changedAt: today,
+    note: params.note?.trim() || 'Rate tabdeel hua',
+  });
+  const updatedOrder: ProductionOrder = {
+    ...order,
+    makingRateMode: params.rateMode,
+    makingRateValue: rateVal,
+    makingRateHistory: prevHistory,
+    updatedAt: today,
+  };
+  return {
+    db: {
+      ...database,
+      productionOrders: (database.productionOrders || []).map((o) =>
+        o.id === order.id ? updatedOrder : o,
+      ),
+    },
+    order: updatedOrder,
+  };
+}
+
+/**
+ * Adds a separate Lost or Damage entry (NEVER adds to stock, tracked strictly as loss in cost).
+ * Blocks saving if received + lost + damage exceeds issued pieces or weight.
+ */
+export function applyAddProductionLoss(
+  database: ABMSDatabase,
+  params: {
+    orderId: string;
+    date?: string;
+    kind: 'lost' | 'damage';
+    pieces: number;
+    weightGrams: number;
+    lossAmountPkr?: number;
+    reason: string;
+  },
+): {
+  db: ABMSDatabase;
+  order: ProductionOrder;
+  lossRecord: ProductionLossRecord;
+  updatedInventory: InventoryItem[];
+} {
+  const order = (database.productionOrders || []).find((o) => o.id === params.orderId);
+  if (!order) throw new Error('Production order nahi mila.');
+
+  const pieces = roundQty(Math.max(0, Number(params.pieces) || 0));
+  const weightGrams = roundQty(Math.max(0, Number(params.weightGrams) || 0));
+  const lossAmountPkr = roundMoney(Math.max(0, Number(params.lossAmountPkr) || 0));
+  const reason = (params.reason || '').trim();
+  if (pieces <= 0 && weightGrams <= 0) {
+    throw new Error('Lost / Damage Pieces ya Weight me se kam az kam ek value zaroor dalain.');
+  }
+  if (!reason) {
+    throw new Error('Lost / Damage ki wajah (reason) likhna zaroori hai.');
+  }
+
+  const before = computeProductionSummary(order);
+  if (before.isTracked) {
+    if (before.issuedPieces > 0 && pieces > before.remainingPieces + 0.0001) {
+      throw new Error(
+        `Diye hue Pieces se zyada nahi dal sakte! Baqi Pieces: ${before.remainingPieces}, aap ${pieces} dal rahe hain.`,
+      );
+    }
+    if (before.issuedWeightGrams > 0 && weightGrams > before.remainingWeightGrams + 0.0001) {
+      throw new Error(
+        `Diye hue Weight se zyada nahi dal sakte! Baqi Weight: ${before.remainingWeightGrams} Gram, aap ${weightGrams} Gram dal rahe hain.`,
+      );
+    }
+  }
+
+  const today = params.date?.trim() || formatDateDDMMYYYY();
+  const nowMs = Date.now();
+  const lossRecord: ProductionLossRecord = {
+    id: `ploss_${nowMs}_${Math.random().toString(36).slice(2, 6)}`,
+    date: today,
+    kind: params.kind,
+    pieces,
+    weightGrams,
+    lossAmountPkr,
+    reason,
+    createdAtMs: nowMs,
+  };
+
+  const tentativeOrder: ProductionOrder = {
+    ...order,
+    losses: [...(order.losses || []), lossRecord],
+    updatedAt: today,
+  };
+  const after = computeProductionSummary(tentativeOrder);
+  const autoComplete = after.isTracked
+    ? (after.issuedPieces <= 0 || after.remainingPieces <= 0.0001) &&
+      (after.issuedWeightGrams <= 0 || after.remainingWeightGrams <= 0.0001)
+    : order.status === 'Completed';
+  const updatedOrder: ProductionOrder = {
+    ...tentativeOrder,
+    status: autoComplete ? 'Completed' : 'Pending',
+    lastCostPerRingPkr: after.perRingCostPkr > 0 ? after.perRingCostPkr : order.lastCostPerRingPkr,
+  };
+
+  const { nextInventory, updatedInventory } = syncOrderRingCostsInInventory(
+    database,
+    updatedOrder,
+    today,
+  );
+
+  return {
+    db: {
+      ...database,
+      inventory: nextInventory,
+      productionOrders: (database.productionOrders || []).map((o) =>
+        o.id === order.id ? updatedOrder : o,
+      ),
+    },
+    order: updatedOrder,
+    lossRecord,
+    updatedInventory,
+  };
+}
+
+/**
+ * Deletes a single Lost / Damage entry and recalculates status + per-ring cost cleanly.
+ */
+export function applyDeleteProductionLoss(
+  database: ABMSDatabase,
+  orderId: string,
+  lossId: string,
+): { db: ABMSDatabase; order: ProductionOrder; updatedInventory: InventoryItem[] } {
+  const order = (database.productionOrders || []).find((o) => o.id === orderId);
+  if (!order) throw new Error('Production order nahi mila.');
+  const today = formatDateDDMMYYYY();
+  const nextLosses = (order.losses || []).filter((l) => l.id !== lossId);
+  const tentativeOrder: ProductionOrder = {
+    ...order,
+    losses: nextLosses,
+    updatedAt: today,
+  };
+  const after = computeProductionSummary(tentativeOrder);
+  const autoComplete = after.isTracked
+    ? (after.issuedPieces <= 0 || after.remainingPieces <= 0.0001) &&
+      (after.issuedWeightGrams <= 0 || after.remainingWeightGrams <= 0.0001)
+    : order.status === 'Completed';
+  const updatedOrder: ProductionOrder = {
+    ...tentativeOrder,
+    status: autoComplete ? 'Completed' : 'Pending',
+    lastCostPerRingPkr: after.perRingCostPkr > 0 ? after.perRingCostPkr : 0,
+  };
+  const { nextInventory, updatedInventory } = syncOrderRingCostsInInventory(
+    database,
+    updatedOrder,
+    today,
+  );
+  return {
+    db: {
+      ...database,
+      inventory: nextInventory,
+      productionOrders: (database.productionOrders || []).map((o) =>
+        o.id === order.id ? updatedOrder : o,
+      ),
+    },
+    order: updatedOrder,
+    updatedInventory,
+  };
+}
+
+/**
+ * Deletes a single Receive entry: reverses produced ring stock (pieces + weight),
+ * reverses any returned materials from that receive, restores Pending status if remaining > 0,
+ * and recalculates Karigar balance + per-ring cost cleanly.
+ */
+export function applyDeleteProductionReceive(
+  database: ABMSDatabase,
+  orderId: string,
+  receiveId: string,
+): {
+  db: ABMSDatabase;
+  order: ProductionOrder;
+  updatedInventory: InventoryItem[];
+  deletedInventoryIds: string[];
+} {
+  const order = (database.productionOrders || []).find((o) => o.id === orderId);
+  if (!order) throw new Error('Production order nahi mila.');
+  const target = (order.receives || []).find((r) => r.id === receiveId);
+  if (!target) throw new Error('Receive entry nahi mili.');
+  const today = formatDateDDMMYYYY();
+
+  const retByLine = new Map<string, number>();
+  const wstByLine = new Map<string, number>();
+  const retDeductByItem = new Map<string, number>();
+  for (const rl of target.returnedLines || []) {
+    retByLine.set(rl.lineId, roundQty((retByLine.get(rl.lineId) || 0) + rl.qty));
+    retDeductByItem.set(rl.itemId, roundQty((retDeductByItem.get(rl.itemId) || 0) + rl.qty));
+  }
+  for (const wl of target.wastageLines || []) {
+    wstByLine.set(wl.lineId, roundQty((wstByLine.get(wl.lineId) || 0) + wl.qty));
+  }
+
+  const nextMaterials = order.materials.map((line) => ({
+    ...line,
+    returnedQty: roundQty(Math.max(0, line.returnedQty - (retByLine.get(line.id) || 0))),
+    wastageQty: roundQty(Math.max(0, line.wastageQty - (wstByLine.get(line.id) || 0))),
+  }));
+
+  const nextReceives = order.receives.filter((r) => r.id !== receiveId);
+  const tentativeOrder: ProductionOrder = {
+    ...order,
+    materials: nextMaterials,
+    receives: nextReceives,
+    totalRingsProduced: roundQty(
+      nextReceives.reduce((sum, r) => sum + (Number(r.ringsProduced) || 0), 0),
+    ),
+    totalMazdoriPkr: roundMoney(
+      nextReceives.reduce((sum, r) => sum + (Number(r.mazdoriTotalPkr) || 0), 0),
+    ),
+    updatedAt: today,
+  };
+  const after = computeProductionSummary(tentativeOrder);
+  const autoComplete = after.isTracked
+    ? (after.issuedPieces <= 0 || after.remainingPieces <= 0.0001) &&
+      (after.issuedWeightGrams <= 0 || after.remainingWeightGrams <= 0.0001)
+    : false;
+  const lastRcv = nextReceives[nextReceives.length - 1];
+  const updatedOrder: ProductionOrder = {
+    ...tentativeOrder,
+    status: autoComplete ? 'Completed' : 'Pending',
+    lastMazdoriPerRing: lastRcv ? lastRcv.mazdoriPerRing : order.makingRateMode === 'per_piece' ? order.makingRateValue || 0 : 0,
+    lastCostPerRingPkr: after.perRingCostPkr > 0 ? after.perRingCostPkr : 0,
+  };
+
+  let maxSku = Number(database.masterData?.lastSkuNumber) || 0;
+  for (const it of database.inventory) {
+    const n = extractSkuNumber(it.sku, NA_GEMS_SKU_PREFIX);
+    if (n > maxSku) maxSku = n;
+  }
+
+  const ownedRingIds = new Set(
+    nextReceives
+      .filter((r) => !r.createdRingMerged && r.createdRingItemId)
+      .map((r) => r.createdRingItemId),
+  );
+  const rmbRate = Number(database.settings?.rmbRate) > 0 ? database.settings.rmbRate : 43;
+  const updatedInventory: InventoryItem[] = [];
+  const deletedInventoryIds: string[] = [];
+  const nextInventory: InventoryItem[] = [];
+
+  for (const it of database.inventory) {
+    const deductRet = retDeductByItem.get(it.id) || 0;
+    const isTargetRing = it.id === target.createdRingItemId;
+    const isOwnedOtherRing = ownedRingIds.has(it.id);
+
+    if (!deductRet && !isTargetRing && !isOwnedOtherRing) {
+      nextInventory.push(it);
+      continue;
+    }
+
+    let nextInHand = roundQty(Math.max(0, (Number(it.inHand) || 0) - deductRet));
+    let nextWeight = it.totalWeightGrams;
+    let nextPieces = it.pieces;
+    if (isTargetRing) {
+      nextInHand = roundQty(Math.max(0, nextInHand - target.ringsProduced));
+      if (nextWeight !== undefined && target.receivedWeightGrams) {
+        nextWeight = roundQty(Math.max(0, nextWeight - target.receivedWeightGrams));
+      }
+      if (nextPieces !== undefined) {
+        nextPieces = nextInHand;
+      }
+    }
+
+    if (isTargetRing && !target.createdRingMerged && nextInHand <= 0.0001) {
+      deletedInventoryIds.push(it.id);
+      const n = extractSkuNumber(it.sku, NA_GEMS_SKU_PREFIX);
+      if (n > maxSku) maxSku = n;
+      continue;
+    }
+
+    const updatedItem: InventoryItem = {
+      ...it,
+      inHand: nextInHand,
+      ...(nextPieces !== undefined ? { pieces: nextPieces } : {}),
+      ...(nextWeight !== undefined ? { totalWeightGrams: nextWeight } : {}),
+      ...(isOwnedOtherRing && after.perRingCostPkr > 0
+        ? {
+            costPerGramPkr: after.perRingCostPkr,
+            centRmb: Number((after.perRingCostPkr / rmbRate).toFixed(6)),
+          }
+        : {}),
+      updatedAt: today,
+    };
+    updatedInventory.push(updatedItem);
+    nextInventory.push(updatedItem);
+  }
+
+  return {
+    db: {
+      ...database,
+      masterData: {
+        ...database.masterData,
+        lastSkuNumber: maxSku > 0 ? maxSku : database.masterData?.lastSkuNumber,
+      },
+      inventory: nextInventory,
+      productionOrders: (database.productionOrders || []).map((o) =>
+        o.id === order.id ? updatedOrder : o,
+      ),
+    },
+    order: updatedOrder,
+    updatedInventory,
+    deletedInventoryIds,
+  };
+}
+
 export function applyKarigarPayment(
   database: ABMSDatabase,
   params: {
@@ -908,6 +1632,10 @@ export interface KarigarLedgerSummary {
   wastagePcs: number;
   heldGram: number;
   heldPcs: number;
+  remainingOrderPieces: number;
+  remainingOrderWeightGrams: number;
+  lostPieces: number;
+  lostWeightGrams: number;
   totalRingsProduced: number;
   totalMazdoriBani: number;
   totalPaid: number;
@@ -915,7 +1643,7 @@ export interface KarigarLedgerSummary {
   history: {
     id: string;
     date: string;
-    type: 'issue' | 'receive' | 'payment';
+    type: 'issue' | 'receive' | 'loss' | 'payment';
     summary: string;
     amountPkr: number;
     prodNo?: string;
@@ -965,6 +1693,10 @@ export function computeKarigarLedgers(
       let wastagePcs = 0;
       let heldGram = 0;
       let heldPcs = 0;
+      let remainingOrderPieces = 0;
+      let remainingOrderWeightGrams = 0;
+      let lostPieces = 0;
+      let lostWeightGrams = 0;
       let totalRingsProduced = 0;
       let totalMazdoriBani = 0;
       let pendingOrdersCount = 0;
@@ -972,9 +1704,14 @@ export function computeKarigarLedgers(
       const history: KarigarLedgerSummary['history'] = [];
 
       for (const o of myOrders) {
+        const sum = computeProductionSummary(o);
         if (o.status === 'Pending') pendingOrdersCount += 1;
         totalRingsProduced = roundQty(totalRingsProduced + o.totalRingsProduced);
         totalMazdoriBani = roundMoney(totalMazdoriBani + o.totalMazdoriPkr);
+        remainingOrderPieces = roundQty(remainingOrderPieces + sum.remainingPieces);
+        remainingOrderWeightGrams = roundQty(remainingOrderWeightGrams + sum.remainingWeightGrams);
+        lostPieces = roundQty(lostPieces + sum.totalLossPieces);
+        lostWeightGrams = roundQty(lostWeightGrams + sum.totalLossWeightGrams);
 
         const matParts: string[] = [];
         for (const m of o.materials) {
@@ -993,25 +1730,41 @@ export function computeKarigarLedgers(
           matParts.push(`${m.name}: ${m.issuedQty} ${m.unit}`);
         }
 
+        const issueTrack = sum.isTracked
+          ? ` | ${sum.issuedPieces} Pcs, ${sum.issuedWeightGrams}g`
+          : '';
         history.push({
           id: `h_iss_${o.id}`,
           date: o.date,
           type: 'issue',
-          summary: `${o.prodNo} (${o.ringDesignName}) — ${matParts.join(', ')}`,
+          summary: `${o.prodNo} (${o.ringDesignName})${issueTrack} — ${matParts.join(', ')}`,
           amountPkr: 0,
           prodNo: o.prodNo,
           sortMs: o.createdAtMs || 0,
         });
 
         for (const r of o.receives) {
+          const wtPart = r.receivedWeightGrams ? `, ${r.receivedWeightGrams}g` : '';
           history.push({
             id: `h_rcv_${r.id}`,
             date: r.date,
             type: 'receive',
-            summary: `${o.prodNo}: ${r.ringsProduced} Pcs @ Rs ${r.mazdoriPerRing} mazdori (Cost Rs ${r.costPerRingPkr}/ring → ${r.createdRingSku})`,
+            summary: `${o.prodNo}: ${r.ringsProduced} Pcs${wtPart} @ Rs ${r.mazdoriPerRing} making (Cost Rs ${r.costPerRingPkr}/ring → ${r.createdRingSku})`,
             amountPkr: r.mazdoriTotalPkr,
             prodNo: o.prodNo,
             sortMs: r.createdAtMs || 0,
+          });
+        }
+
+        for (const loss of o.losses || []) {
+          history.push({
+            id: `h_loss_${loss.id}`,
+            date: loss.date,
+            type: 'loss',
+            summary: `${o.prodNo} (${loss.kind === 'lost' ? 'Lost' : 'Damage'}): ${loss.pieces} Pcs, ${loss.weightGrams}g — ${loss.reason}`,
+            amountPkr: 0,
+            prodNo: o.prodNo,
+            sortMs: loss.createdAtMs || 0,
           });
         }
       }
@@ -1043,6 +1796,10 @@ export function computeKarigarLedgers(
         wastagePcs,
         heldGram,
         heldPcs,
+        remainingOrderPieces,
+        remainingOrderWeightGrams,
+        lostPieces,
+        lostWeightGrams,
         totalRingsProduced,
         totalMazdoriBani,
         totalPaid,

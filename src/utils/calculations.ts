@@ -121,6 +121,260 @@ export function formatOneTpWeight(grams?: number | null): string {
   })} g`;
 }
 
+export interface UnitBasedPurchaseInput {
+  unit: string;
+  pieces: number;
+  totalWeightGrams: number;
+  rate: number;
+  freightTotal?: number;
+  currencyRate?: number;
+}
+
+export interface UnitBasedPurchaseTotals {
+  unit: 'Pcs' | 'Gram';
+  effectiveQty: number;
+  amountRmb: number;
+  totalAmountPkr: number;
+  totalLotCostAuditPkr: number;
+  costPerGramPkr: number;
+  oneTpWeightGrams: number;
+  rateBasisLabel: string;
+  formulaLabel: string;
+}
+
+function roundTo(val: number, decimals: number): number {
+  const factor = Math.pow(10, decimals);
+  return Math.round(val * factor) / factor;
+}
+
+/**
+ * Unit-based Purchase calculation rule:
+ * - Unit === 'Pcs'  -> Rate applies to Pieces (Total = Pieces × Rate, stock qty = Pieces; weight is saved for record only).
+ * - Unit === 'Gram' -> Rate applies to Total Weight (Total = Total Weight × Rate, stock qty = Total Weight; pieces is saved for record only).
+ */
+export function calcUnitBasedPurchaseTotals(
+  input: UnitBasedPurchaseInput,
+): UnitBasedPurchaseTotals {
+  const normalizedUnit: 'Pcs' | 'Gram' =
+    (input.unit || '').trim().toLowerCase().startsWith('g') ? 'Gram' : 'Pcs';
+  const pieces = Number.isFinite(input.pieces) ? Math.max(0, input.pieces) : 0;
+  const totalWeightGrams = Number.isFinite(input.totalWeightGrams)
+    ? Math.max(0, input.totalWeightGrams)
+    : 0;
+  const rate = Number.isFinite(input.rate) ? Math.max(0, input.rate) : 0;
+  const freightTotal = Number.isFinite(input.freightTotal ?? 0)
+    ? Math.max(0, input.freightTotal ?? 0)
+    : 0;
+  const currencyRate = Number.isFinite(input.currencyRate ?? 0)
+    ? Math.max(0, input.currencyRate ?? 0)
+    : 0;
+
+  const effectiveQty = normalizedUnit === 'Pcs' ? pieces : totalWeightGrams;
+  const amountRmb = roundTo(effectiveQty * rate, 4);
+  const totalAmountPkr = currencyRate > 0 ? roundTo(amountRmb * currencyRate, 2) : 0;
+  const totalLotCostAuditPkr =
+    currencyRate > 0
+      ? roundTo((amountRmb + freightTotal) * currencyRate * COST_AUDIT_MULTIPLIER, 2)
+      : 0;
+  const costPerGramPkr =
+    totalWeightGrams > 0 && currencyRate > 0
+      ? roundTo(totalLotCostAuditPkr / totalWeightGrams, 2)
+      : 0;
+  const oneTpWeightGrams = calcOneTpWeightGrams(totalWeightGrams, pieces);
+
+  return {
+    unit: normalizedUnit,
+    effectiveQty,
+    amountRmb,
+    totalAmountPkr,
+    totalLotCostAuditPkr,
+    costPerGramPkr,
+    oneTpWeightGrams,
+    rateBasisLabel: normalizedUnit === 'Pcs' ? 'per Pcs' : 'per Gram',
+    formulaLabel: normalizedUnit === 'Pcs' ? 'Pieces × Rate' : 'Total Weight × Rate',
+  };
+}
+
+export interface EditPurchaseUpdateResult {
+  nextDb: ABMSDatabase;
+  updatedPurchase: PurchaseRecord;
+  updatedItem?: InventoryItem;
+}
+
+/**
+ * Updates an existing PurchaseRecord and adjusts its linked InventoryItem
+ * by exact deltas (new - old) for inHand, pieces, and totalWeightGrams,
+ * leaving all other inventory, purchases, and sales completely untouched.
+ */
+export function applyEditPurchaseUpdate(
+  db: ABMSDatabase,
+  updatedPurchase: PurchaseRecord,
+): EditPurchaseUpdateResult {
+  const oldPurchase = db.purchases.find((p) => p.id === updatedPurchase.id);
+  if (!oldPurchase) {
+    return { nextDb: db, updatedPurchase };
+  }
+
+  const normalizedUnit: 'Pcs' | 'Gram' =
+    (updatedPurchase.unit || '').trim().toLowerCase().startsWith('g') ? 'Gram' : 'Pcs';
+  const oldQty = Number(oldPurchase.qty) || 0;
+  const newQty = Number(updatedPurchase.qty) || 0;
+  const oldPieces = Number(oldPurchase.pieces ?? (
+    (oldPurchase.unit || '').trim().toLowerCase().startsWith('g') ? 0 : oldQty
+  )) || 0;
+  const newPieces = Number(updatedPurchase.pieces ?? (normalizedUnit === 'Pcs' ? newQty : 0)) || 0;
+  const oldWeight = Number(oldPurchase.totalWeightGrams ?? (
+    (oldPurchase.unit || '').trim().toLowerCase().startsWith('g') ? oldQty : 0
+  )) || 0;
+  const newWeight = Number(updatedPurchase.totalWeightGrams ?? (normalizedUnit === 'Gram' ? newQty : 0)) || 0;
+  const oldFreight = Number(oldPurchase.freight) || 0;
+  const newFreight = Number(updatedPurchase.freight) || 0;
+
+  const targetSku = oldPurchase.sku.trim().toUpperCase();
+  const invIndex = db.inventory.findIndex(
+    (it) => it.sku.trim().toUpperCase() === targetSku,
+  );
+
+  let updatedItem: InventoryItem | undefined;
+  const nextInventory = db.inventory.map((it, idx) => {
+    if (idx !== invIndex) return it;
+    const nextInHand = Math.max(0, roundTo((Number(it.inHand) || 0) + (newQty - oldQty), 4));
+    const nextPieces =
+      it.pieces === undefined || it.pieces === null
+        ? Math.max(0, newPieces)
+        : Math.max(0, roundTo((Number(it.pieces) || 0) + (newPieces - oldPieces), 4));
+    const nextWeight =
+      it.totalWeightGrams === undefined || it.totalWeightGrams === null
+        ? Math.max(0, newWeight)
+        : Math.max(0, roundTo((Number(it.totalWeightGrams) || 0) + (newWeight - oldWeight), 4));
+    const nextFreight = Math.max(
+      0,
+      roundTo((Number(it.freight) || 0) + (newFreight - oldFreight), 2),
+    );
+    const updated: InventoryItem = {
+      ...it,
+      name: updatedPurchase.name,
+      category: updatedPurchase.category,
+      subCategory: updatedPurchase.subCategory,
+      colour: updatedPurchase.colour,
+      size: updatedPurchase.size,
+      shape: updatedPurchase.shape,
+      oneTp: updatedPurchase.oneTp,
+      unit: normalizedUnit,
+      batch: updatedPurchase.batch,
+      centRmb: updatedPurchase.centRmb,
+      freight: nextFreight,
+      freightMode: updatedPurchase.freightMode,
+      inHand: nextInHand,
+      pieces: nextPieces,
+      totalWeightGrams: nextWeight,
+      costPerGramPkr: updatedPurchase.costPerGramPkr ?? it.costPerGramPkr,
+      costAuditMultiplier: updatedPurchase.costAuditMultiplier ?? it.costAuditMultiplier,
+      salePricePkr:
+        updatedPurchase.salePricePkr > 0 ? updatedPurchase.salePricePkr : it.salePricePkr,
+      supplier: updatedPurchase.supplier,
+      updatedAt: formatDateDDMMYYYY(),
+    };
+    updatedItem = updated;
+    return updated;
+  });
+
+  const normalizedVendorId = updatedPurchase.vendorId?.trim() || undefined;
+  const cleanedPurchase: PurchaseRecord = {
+    ...updatedPurchase,
+    vendorId: normalizedVendorId,
+    supplier: (updatedPurchase.supplier || '').trim(),
+    unit: normalizedUnit,
+  };
+
+  const nextPurchases = db.purchases.map((p) =>
+    p.id === cleanedPurchase.id ? cleanedPurchase : p,
+  );
+
+  return {
+    nextDb: {
+      ...db,
+      purchases: nextPurchases,
+      inventory: nextInventory,
+    },
+    updatedPurchase: cleanedPurchase,
+    updatedItem,
+  };
+}
+
+export interface DeletePurchaseResult {
+  deleted: boolean;
+  deletedPurchase?: PurchaseRecord;
+  updatedItem?: InventoryItem;
+  nextDb: ABMSDatabase;
+}
+
+/**
+ * Deletes a single PurchaseRecord by id and subtracts only that purchase's
+ * qty/pieces/weight/freight safely from the linked InventoryItem.
+ * Vendor ledger updates automatically since it derives from db.purchases.
+ */
+export function applyDeletePurchase(
+  db: ABMSDatabase,
+  purchaseId: string,
+): DeletePurchaseResult {
+  const target = db.purchases.find((p) => p.id === purchaseId);
+  if (!target) {
+    return { deleted: false, nextDb: db };
+  }
+
+  const targetUnit: 'Pcs' | 'Gram' =
+    (target.unit || '').trim().toLowerCase().startsWith('g') ? 'Gram' : 'Pcs';
+  const oldQty = Number(target.qty) || 0;
+  const oldPieces =
+    Number(target.pieces ?? (targetUnit === 'Pcs' ? oldQty : 0)) || 0;
+  const oldWeight =
+    Number(target.totalWeightGrams ?? (targetUnit === 'Gram' ? oldQty : 0)) || 0;
+  const oldFreight = Number(target.freight) || 0;
+  const targetSku = target.sku.trim().toUpperCase();
+  const invIndex = db.inventory.findIndex(
+    (it) => it.sku.trim().toUpperCase() === targetSku,
+  );
+
+  let updatedItem: InventoryItem | undefined;
+  const nextInventory = db.inventory.map((it, idx) => {
+    if (idx !== invIndex) return it;
+    const updated: InventoryItem = {
+      ...it,
+      inHand: Math.max(0, roundTo((Number(it.inHand) || 0) - oldQty, 4)),
+      ...(it.pieces !== undefined && it.pieces !== null
+        ? { pieces: Math.max(0, roundTo((Number(it.pieces) || 0) - oldPieces, 4)) }
+        : {}),
+      ...(it.totalWeightGrams !== undefined && it.totalWeightGrams !== null
+        ? {
+            totalWeightGrams: Math.max(
+              0,
+              roundTo((Number(it.totalWeightGrams) || 0) - oldWeight, 4),
+            ),
+          }
+        : {}),
+      ...(oldFreight > 0
+        ? { freight: Math.max(0, roundTo((Number(it.freight) || 0) - oldFreight, 2)) }
+        : {}),
+      updatedAt: formatDateDDMMYYYY(),
+    };
+    updatedItem = updated;
+    return updated;
+  });
+
+  const nextPurchases = db.purchases.filter((p) => p.id !== purchaseId);
+  return {
+    deleted: true,
+    deletedPurchase: target,
+    updatedItem,
+    nextDb: {
+      ...db,
+      purchases: nextPurchases,
+      inventory: nextInventory,
+    },
+  };
+}
+
 export function getShipmentStatus(amount: number, paid: number): 'Paid' | 'Partial' | 'Unpaid' {
   if (amount <= 0) return 'Paid';
   if (paid >= amount) return 'Paid';
@@ -702,24 +956,425 @@ export function computePartyBalance(
       balance: party.openingBalance + totalBilled - totalReturned - totalPaid,
     };
   }
-  const partyPurchases = purchases.filter(
-    (p) => p.supplier.trim().toLowerCase() === cleanName,
+  const seenPurchaseIds = new Set<string>();
+  const partyPurchases = purchases.filter((p) => {
+    if (seenPurchaseIds.has(p.id)) return false;
+    if (!doesPurchaseBelongToVendor(p, party)) return false;
+    seenPurchaseIds.add(p.id);
+    return true;
+  });
+  const seenPaymentIds = new Set<string>();
+  const partyPayments = vendorPayments.filter((vp) => {
+    if (seenPaymentIds.has(vp.id)) return false;
+    const matches = vp.vendorId
+      ? vp.vendorId === party.id
+      : vp.vendorName.trim().toLowerCase() === cleanName;
+    if (!matches) return false;
+    seenPaymentIds.add(vp.id);
+    return true;
+  });
+  const totalBilled = partyPurchases.reduce(
+    (sum, p) => sum + Math.max(0, Number(p.totalCostPkr) || 0),
+    0,
   );
-  const partyPayments = vendorPayments.filter(
-    (vp) =>
-      (vp.vendorId && vp.vendorId === party.id) ||
-      vp.vendorName.trim().toLowerCase() === cleanName,
+  const purchasePaid = partyPurchases.reduce(
+    (sum, p) => sum + Math.max(0, Number(p.paidAmount) || 0),
+    0,
   );
-  const totalBilled = partyPurchases.reduce((sum, p) => sum + p.totalCostPkr, 0);
-  const purchasePaid = partyPurchases.reduce((sum, p) => sum + p.paidAmount, 0);
-  const totalEntryPaid = partyPayments.reduce((sum, vp) => sum + Math.max(0, vp.amount), 0);
+  const totalEntryPaid = partyPayments.reduce(
+    (sum, vp) => sum + Math.max(0, Number(vp.amount) || 0),
+    0,
+  );
   const totalPaid = purchasePaid + totalEntryPaid;
   return {
     totalBilled,
     totalPaid,
     totalReturned: 0,
     totalEntryPaid,
-    balance: party.openingBalance + totalBilled - totalPaid,
+    balance: (Number(party.openingBalance) || 0) + totalBilled - totalPaid,
+  };
+}
+
+/**
+ * Returns the single unified vendor list from db.parties (type === 'vendor'),
+ * deduplicated by id and sorted A-Z by name.
+ */
+export function getUnifiedVendors(parties: PartyRecord[]): PartyRecord[] {
+  const byId = new Map<string, PartyRecord>();
+  for (const p of parties) {
+    if (p.type !== 'vendor' || !p.id || !p.name.trim()) continue;
+    if (!byId.has(p.id)) {
+      byId.set(p.id, p);
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) =>
+    a.name.trim().localeCompare(b.name.trim(), undefined, { sensitivity: 'base' }),
+  );
+}
+
+/**
+ * Matches a purchase to a vendor strictly by vendorId when set.
+ * Falls back to case-insensitive supplier name ONLY for legacy purchases without vendorId.
+ */
+export function doesPurchaseBelongToVendor(
+  purchase: PurchaseRecord,
+  party: Pick<PartyRecord, 'id' | 'name'>,
+): boolean {
+  const pVendorId = (purchase.vendorId || '').trim();
+  const partyId = (party.id || '').trim();
+  if (pVendorId) {
+    return Boolean(partyId && pVendorId === partyId);
+  }
+  const cleanPartyName = (party.name || '').trim().toLowerCase();
+  const cleanSupplier = (purchase.supplier || '').trim().toLowerCase();
+  return Boolean(cleanPartyName && cleanSupplier && cleanSupplier === cleanPartyName);
+}
+
+export function createQuickVendor(
+  parties: PartyRecord[],
+  input: { name: string; phone?: string; city?: string; openingBalance?: number },
+): { ok: boolean; error?: string; created: boolean; vendor?: PartyRecord; nextParties: PartyRecord[] } {
+  const cleanName = (input.name || '').trim();
+  if (!cleanName) {
+    return {
+      ok: false,
+      error: 'Vendor ka naam likhna lazmi hai.',
+      created: false,
+      nextParties: parties,
+    };
+  }
+  const cleanPhone = (input.phone || '').trim();
+  const cleanCity = (input.city || '').trim();
+  const existing = parties.find(
+    (p) =>
+      p.type === 'vendor' &&
+      p.name.trim().toLowerCase() === cleanName.toLowerCase() &&
+      (!cleanPhone || !p.phone.trim() || p.phone.trim() === cleanPhone),
+  );
+  if (existing) {
+    return {
+      ok: true,
+      created: false,
+      vendor: existing,
+      nextParties: parties,
+    };
+  }
+  const vendor: PartyRecord = {
+    id: `vend_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    type: 'vendor',
+    name: cleanName,
+    phone: cleanPhone,
+    city: cleanCity,
+    openingBalance: Number(input.openingBalance) || 0,
+  };
+  return {
+    ok: true,
+    created: true,
+    vendor,
+    nextParties: [...parties, vendor],
+  };
+}
+
+export type VendorLedgerRowType =
+  | 'opening'
+  | 'purchase'
+  | 'purchase_payment'
+  | 'vendor_payment'
+  | 'goods_return';
+
+export interface VendorLedgerRow {
+  id: string;
+  type: VendorLedgerRowType;
+  date: string;
+  ref: string;
+  description: string;
+  /** Payable / deni hai (increases vendor balance) */
+  payable: number;
+  /** Paid / diye (decreases vendor balance) */
+  paid: number;
+  /** Optional RMB metadata for RMB purchases */
+  amountRmb?: number;
+  /** Optional RMB return metadata */
+  returnRmb?: number;
+  /** Running vendor payable balance after this row */
+  balance: number;
+  purchaseId?: string;
+}
+
+export interface VendorLedgerStatement {
+  openingBalance: number;
+  rows: VendorLedgerRow[];
+  totalBilled: number;
+  totalPaid: number;
+  closingBalance: number;
+}
+
+/**
+ * Builds chronological vendor ledger rows with separate lines for every purchase
+ * (payable / deni hai), every payment paid at purchase time, every standalone vendor payment,
+ * and every goods return (RMB), computing an exact running balance.
+ */
+export function buildVendorLedgerRows(
+  party: PartyRecord,
+  purchases: PurchaseRecord[],
+  vendorPayments: VendorPaymentEntry[] = [],
+  goodsReturns: ABMSDatabase['goodsReturns'] = [],
+): VendorLedgerStatement {
+  const cleanName = party.name.trim().toLowerCase();
+  const openingBalance = Number(party.openingBalance) || 0;
+
+  interface DraftEvent {
+    sortDate: number;
+    orderRank: number;
+    tieKey: string;
+    row: Omit<VendorLedgerRow, 'balance'>;
+  }
+
+  const events: DraftEvent[] = [];
+
+  const seenPurchaseIds = new Set<string>();
+  for (const p of purchases) {
+    if (seenPurchaseIds.has(p.id)) continue;
+    if (!doesPurchaseBelongToVendor(p, party)) continue;
+    seenPurchaseIds.add(p.id);
+
+    const parsedDate = parseDDMMYYYY(p.date)?.getTime() ?? 0;
+    const billedPkr = Math.max(0, Number(p.totalCostPkr) || 0);
+    const paidAtPurchase = Math.max(0, Number(p.paidAmount) || 0);
+    const isRmb = p.currency === 'RMB';
+    const rmbAmt = isRmb ? p.amountRmb ?? p.qty * p.centRmb : undefined;
+
+    events.push({
+      sortDate: parsedDate,
+      orderRank: 1,
+      tieKey: `${p.id}_a`,
+      row: {
+        id: `pur_row_${p.id}`,
+        type: 'purchase',
+        date: p.date,
+        ref: p.sku,
+        description: `${p.name}${p.batch ? ` (Batch: ${p.batch})` : ''}`,
+        payable: billedPkr,
+        paid: 0,
+        amountRmb: rmbAmt,
+        purchaseId: p.id,
+      },
+    });
+
+    if (paidAtPurchase > 0) {
+      events.push({
+        sortDate: parsedDate,
+        orderRank: 2,
+        tieKey: `${p.id}_b`,
+        row: {
+          id: `pur_paid_${p.id}`,
+          type: 'purchase_payment',
+          date: p.date,
+          ref: p.sku,
+          description: `Payment at Purchase (${p.paymentMethod})`,
+          payable: 0,
+          paid: paidAtPurchase,
+          purchaseId: p.id,
+        },
+      });
+    }
+  }
+
+  const seenPaymentIds = new Set<string>();
+  for (const vp of vendorPayments || []) {
+    if (seenPaymentIds.has(vp.id)) continue;
+    const matches = vp.vendorId
+      ? vp.vendorId === party.id
+      : vp.vendorName.trim().toLowerCase() === cleanName;
+    if (!matches) continue;
+    seenPaymentIds.add(vp.id);
+
+    const parsedDate = parseDDMMYYYY(vp.date)?.getTime() ?? 0;
+    const amt = Math.max(0, Number(vp.amount) || 0);
+    events.push({
+      sortDate: parsedDate,
+      orderRank: 3,
+      tieKey: vp.id,
+      row: {
+        id: `vp_${vp.id}`,
+        type: 'vendor_payment',
+        date: vp.date,
+        ref: vp.method,
+        description: `Vendor Payment (${vp.method})${vp.note ? ` · ${vp.note}` : ''}${
+          vp.isAdvance ? ' [Advance]' : ''
+        }`,
+        payable: 0,
+        paid: amt,
+      },
+    });
+  }
+
+  const seenReturnIds = new Set<string>();
+  for (const gr of goodsReturns || []) {
+    if (seenReturnIds.has(gr.id)) continue;
+    const matches = gr.vendorId
+      ? gr.vendorId === party.id
+      : gr.vendorName.trim().toLowerCase() === cleanName;
+    if (!matches) continue;
+    seenReturnIds.add(gr.id);
+
+    const parsedDate = parseDDMMYYYY(gr.date)?.getTime() ?? 0;
+    events.push({
+      sortDate: parsedDate,
+      orderRank: 4,
+      tieKey: gr.id,
+      row: {
+        id: `gr_${gr.id}`,
+        type: 'goods_return',
+        date: gr.date,
+        ref: gr.returnNo,
+        description: `Goods Return · ${gr.sku} ${gr.itemName} (Batch: ${gr.batch}, ${gr.qty} ${gr.unit} × ${gr.rateRmb} RMB)${
+          gr.reason ? ` — ${gr.reason}` : ''
+        }`,
+        payable: 0,
+        paid: 0,
+        returnRmb: Math.max(0, Number(gr.amountRmb) || 0),
+      },
+    });
+  }
+
+  events.sort((a, b) => {
+    if (a.sortDate !== b.sortDate) return a.sortDate - b.sortDate;
+    if (a.orderRank !== b.orderRank) return a.orderRank - b.orderRank;
+    return a.tieKey.localeCompare(b.tieKey);
+  });
+
+  let running = openingBalance;
+  let totalBilled = 0;
+  let totalPaid = 0;
+  const rows: VendorLedgerRow[] = [];
+
+  for (const ev of events) {
+    running = roundTo(running + ev.row.payable - ev.row.paid, 2);
+    totalBilled = roundTo(totalBilled + ev.row.payable, 2);
+    totalPaid = roundTo(totalPaid + ev.row.paid, 2);
+    rows.push({
+      ...ev.row,
+      balance: running,
+    });
+  }
+
+  return {
+    openingBalance,
+    rows,
+    totalBilled,
+    totalPaid,
+    closingBalance: running,
+  };
+}
+
+export interface LegacyPurchasePartitionResult {
+  changed: boolean;
+  autoLinkedCount: number;
+  autoLinkedPurchases: PurchaseRecord[];
+  nextPurchases: PurchaseRecord[];
+  unlinkedPurchases: PurchaseRecord[];
+}
+
+/**
+ * Links existing purchases that already have an exact unambiguous vendor name match
+ * in the unified vendor list (db.parties).
+ * Purchases with blank/unknown/ambiguous vendor are NEVER auto-assigned — they are
+ * returned in unlinkedPurchases for manual selection by the user.
+ */
+export function partitionLegacyPurchases(
+  purchases: PurchaseRecord[],
+  parties: PartyRecord[],
+): LegacyPurchasePartitionResult {
+  const vendors = getUnifiedVendors(parties);
+  const vendorById = new Map<string, PartyRecord>();
+  const vendorBucketsByName = new Map<string, PartyRecord[]>();
+  for (const v of vendors) {
+    vendorById.set(v.id, v);
+    const key = v.name.trim().toLowerCase();
+    const list = vendorBucketsByName.get(key) || [];
+    list.push(v);
+    vendorBucketsByName.set(key, list);
+  }
+
+  const autoLinkedPurchases: PurchaseRecord[] = [];
+  const unlinkedPurchases: PurchaseRecord[] = [];
+  let changed = false;
+
+  const nextPurchases = purchases.map((p) => {
+    const existingVendorId = (p.vendorId || '').trim();
+    if (existingVendorId && vendorById.has(existingVendorId)) {
+      return p;
+    }
+
+    const cleanSupplier = (p.supplier || '').trim().toLowerCase();
+    if (cleanSupplier) {
+      const candidates = vendorBucketsByName.get(cleanSupplier) || [];
+      if (candidates.length === 1) {
+        const matched = candidates[0];
+        const linked: PurchaseRecord = {
+          ...p,
+          vendorId: matched.id,
+          supplier: matched.name,
+        };
+        autoLinkedPurchases.push(linked);
+        changed = true;
+        return linked;
+      }
+    }
+
+    unlinkedPurchases.push(p);
+    return p;
+  });
+
+  return {
+    changed,
+    autoLinkedCount: autoLinkedPurchases.length,
+    autoLinkedPurchases,
+    nextPurchases,
+    unlinkedPurchases,
+  };
+}
+
+export function linkLegacyPurchaseToVendor(
+  db: ABMSDatabase,
+  purchaseId: string,
+  vendor: PartyRecord,
+): { linked: boolean; updatedPurchase?: PurchaseRecord; updatedItem?: InventoryItem; nextDb: ABMSDatabase } {
+  const target = db.purchases.find((p) => p.id === purchaseId);
+  if (!target) {
+    return { linked: false, nextDb: db };
+  }
+  const updatedPurchase: PurchaseRecord = {
+    ...target,
+    vendorId: vendor.id,
+    supplier: vendor.name,
+  };
+  const nextPurchases = db.purchases.map((p) =>
+    p.id === purchaseId ? updatedPurchase : p,
+  );
+  let updatedItem: InventoryItem | undefined;
+  const targetSku = target.sku.trim().toUpperCase();
+  const nextInventory = db.inventory.map((it) => {
+    if (
+      it.sku.trim().toUpperCase() === targetSku &&
+      (!(it.supplier || '').trim() ||
+        it.supplier.trim().toLowerCase() === (target.supplier || '').trim().toLowerCase())
+    ) {
+      updatedItem = { ...it, supplier: vendor.name };
+      return updatedItem;
+    }
+    return it;
+  });
+  return {
+    linked: true,
+    updatedPurchase,
+    updatedItem,
+    nextDb: {
+      ...db,
+      purchases: nextPurchases,
+      inventory: nextInventory,
+    },
   };
 }
 

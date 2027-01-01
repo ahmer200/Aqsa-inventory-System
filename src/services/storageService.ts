@@ -5,11 +5,13 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   setDoc,
   where,
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../config/firebaseConfig';
+import type { QueuedSyncOperation, SyncCollectionKey } from '../utils/realtimeSync';
 import type {
   ABMSDatabase,
   CarryInvoice,
@@ -766,6 +768,9 @@ const ALLOWED_SALE_FIRESTORE_KEYS = new Set([
   'createdBy',
   'ownerUid',
   'updatedAt',
+  'lastModifiedBy',
+  'lastModifiedAt',
+  'lastModifiedAtMs',
 ]);
 
 export async function syncSaleInvoiceToFirestore(sale: SaleInvoice): Promise<void> {
@@ -832,8 +837,15 @@ const ALLOWED_INVENTORY_FIRESTORE_KEYS = new Set([
   'salePricePkr',
   'supplier',
   'remarks',
+  'pieces',
+  'totalWeightGrams',
+  'costPerGramPkr',
+  'costAuditMultiplier',
   'ownerUid',
   'updatedAt',
+  'lastModifiedBy',
+  'lastModifiedAt',
+  'lastModifiedAtMs',
 ]);
 
 export async function syncInventoryItemToFirestore(item: InventoryItem): Promise<void> {
@@ -925,7 +937,10 @@ export async function syncItemsInChunks<T>(
   }
 }
 
-export async function pushWorkspaceSnapshotToFirestore(data: ABMSDatabase): Promise<void> {
+export async function pushWorkspaceSnapshotToFirestore(
+  data: ABMSDatabase,
+  meta?: { lastModifiedBy: string; lastModifiedAt: string; lastModifiedAtMs: number },
+): Promise<void> {
   if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
   const uid = auth.currentUser.uid;
   const userEmail = (auth.currentUser.email || '').trim().toLowerCase();
@@ -961,6 +976,13 @@ export async function pushWorkspaceSnapshotToFirestore(data: ABMSDatabase): Prom
           onlineActive: data.onlineState.active,
           masterData: data.masterData,
           updatedAt: new Date().toISOString(),
+          ...(meta
+            ? {
+                lastModifiedBy: meta.lastModifiedBy,
+                lastModifiedAt: meta.lastModifiedAt,
+                lastModifiedAtMs: meta.lastModifiedAtMs,
+              }
+            : {}),
         },
         { merge: true },
       );
@@ -1317,3 +1339,227 @@ export async function clearWorkspaceDataInFirestore(): Promise<void> {
   }
 }
 
+function getFirestoreSubcollectionForSyncKey(col: SyncCollectionKey): string | null {
+  switch (col) {
+    case 'inventory':
+      return 'inventory';
+    case 'sales':
+      return 'sales';
+    case 'saleReturns':
+      return 'saleReturns';
+    case 'purchases':
+      return 'purchases';
+    case 'shipments':
+      return 'shipments';
+    case 'parties':
+      return 'parties';
+    case 'tasks':
+      return 'tasks';
+    case 'chatMessages':
+      return 'chatMessages';
+    case 'onlineOrders':
+      return 'onlineOrders';
+    case 'expenses':
+    case 'carries':
+    case 'vendorPayments':
+    case 'customerReceivings':
+    case 'cashSales':
+    case 'carryInvoices':
+    case 'cashOpening':
+    case 'paymentAccounts':
+    case 'costAuditHistory':
+    case 'goodsReturns':
+    case 'damageEntries':
+    case 'stockAdjustments':
+    case 'karigars':
+    case 'productionOrders':
+    case 'karigarPayments':
+    case 'excelImportBatches':
+    case 'consignmentServices':
+      return 'ledgerEntries';
+    default:
+      return null;
+  }
+}
+
+/**
+ * Flushes a single queued sync operation to Firestore cleanly (idempotent upsert/delete).
+ * Returns true if persisted, false if skipped (unauthenticated), or throws on network/permission error.
+ */
+export async function executeQueuedSyncOperation(
+  op: QueuedSyncOperation,
+  latestDb: ABMSDatabase,
+): Promise<boolean> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return false;
+  const uid = auth.currentUser.uid;
+  const userEmail = (auth.currentUser.email || '').trim().toLowerCase();
+  const isOwnerUser = isOwnerEmail(userEmail);
+  const wsId = getActiveWorkspaceId();
+  const isTenantOwner = wsId === getWorkspaceIdForUser(uid, userEmail);
+
+  if (op.collection === 'workspace') {
+    if (!isOwnerUser && !isTenantOwner) return true;
+    await pushWorkspaceSnapshotToFirestore(latestDb, op.meta);
+    return true;
+  }
+
+  const subCol = getFirestoreSubcollectionForSyncKey(op.collection);
+  if (!subCol || !op.docId) return true;
+  const docPath = `workspaces/${wsId}/${subCol}/${op.docId}`;
+  const ref = doc(db, 'workspaces', wsId, subCol, op.docId);
+
+  if (op.op === 'delete') {
+    if (op.collection === 'saleReturns') return true;
+    if (!isOwnerUser && !isTenantOwner) return true;
+    try {
+      await deleteDoc(ref);
+      return true;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, docPath);
+    }
+  }
+
+  const rawPayload = op.payload || {};
+  const cleanPayload: Record<string, unknown> = {
+    ownerUid: uid,
+  };
+  if (subCol === 'sales') {
+    for (const [k, v] of Object.entries(rawPayload)) {
+      if (ALLOWED_SALE_FIRESTORE_KEYS.has(k) && v !== undefined) {
+        cleanPayload[k] = v;
+      }
+    }
+    if (typeof cleanPayload.updatedAt !== 'string') {
+      cleanPayload.updatedAt = new Date(op.meta.lastModifiedAtMs).toISOString();
+    }
+  } else if (subCol === 'inventory') {
+    for (const [k, v] of Object.entries(rawPayload)) {
+      if (ALLOWED_INVENTORY_FIRESTORE_KEYS.has(k) && v !== undefined) {
+        cleanPayload[k] = v;
+      }
+    }
+    if (typeof cleanPayload.updatedAt !== 'string') {
+      cleanPayload.updatedAt = new Date(op.meta.lastModifiedAtMs).toISOString();
+    }
+  } else {
+    for (const [k, v] of Object.entries(rawPayload)) {
+      if (v !== undefined) {
+        cleanPayload[k] = v;
+      }
+    }
+  }
+
+  try {
+    await setDoc(ref, cleanPayload, { merge: true });
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+export interface WorkspaceRealtimeCallbacks {
+  onWorkspaceDoc: (wsData: Record<string, unknown>, fromCache: boolean) => void;
+  onCollectionSnapshot: (
+    collection: SyncCollectionKey,
+    items: Record<string, unknown>[],
+    fromCache: boolean,
+  ) => void;
+  onLedgerSnapshot: (entries: Record<string, unknown>[], fromCache: boolean) => void;
+  onError?: (err: unknown, path: string) => void;
+}
+
+/**
+ * Attaches bounded real-time onSnapshot listeners for the active workspace so
+ * every price, stock, purchase, sale, vendor, customer, ledger, and settings change
+ * arrives immediately on all connected phones, staff devices, and computers without refresh.
+ */
+export function subscribeToWorkspaceRealtime(
+  wsId: string,
+  callbacks: WorkspaceRealtimeCallbacks,
+): () => void {
+  if (!db || !auth?.currentUser || !wsId) {
+    return () => {};
+  }
+
+  const unsubs: Array<() => void> = [];
+  const wsPath = `workspaces/${wsId}`;
+
+  // 1. Live workspace doc (settings, masterData, onlineActive)
+  try {
+    const unsubWs = onSnapshot(
+      doc(db, 'workspaces', wsId),
+      (snap) => {
+        if (!snap.exists()) return;
+        callbacks.onWorkspaceDoc(snap.data() as Record<string, unknown>, snap.metadata.fromCache);
+      },
+      (err) => {
+        callbacks.onError?.(err, wsPath);
+      },
+    );
+    unsubs.push(unsubWs);
+  } catch (err) {
+    callbacks.onError?.(err, wsPath);
+  }
+
+  // 2. Direct subcollections
+  const directCollections: Array<{ key: SyncCollectionKey; pathName: string }> = [
+    { key: 'inventory', pathName: 'inventory' },
+    { key: 'sales', pathName: 'sales' },
+    { key: 'saleReturns', pathName: 'saleReturns' },
+    { key: 'purchases', pathName: 'purchases' },
+    { key: 'shipments', pathName: 'shipments' },
+    { key: 'parties', pathName: 'parties' },
+    { key: 'tasks', pathName: 'tasks' },
+    { key: 'chatMessages', pathName: 'chatMessages' },
+    { key: 'onlineOrders', pathName: 'onlineOrders' },
+  ];
+
+  for (const entry of directCollections) {
+    const colPath = `${wsPath}/${entry.pathName}`;
+    try {
+      const q = query(collection(db, colPath), where('ownerUid', '!=', ''), limit(500));
+      const unsub = onSnapshot(
+        q,
+        (snap) => {
+          const items = snap.docs.map((d) => d.data() as Record<string, unknown>);
+          callbacks.onCollectionSnapshot(entry.key, items, snap.metadata.fromCache);
+        },
+        (err) => {
+          callbacks.onError?.(err, colPath);
+        },
+      );
+      unsubs.push(unsub);
+    } catch (err) {
+      callbacks.onError?.(err, colPath);
+    }
+  }
+
+  // 3. Multiplexed ledgerEntries subcollection
+  const ledgerPath = `${wsPath}/ledgerEntries`;
+  try {
+    const q = query(collection(db, ledgerPath), where('ownerUid', '!=', ''), limit(500));
+    const unsubLedger = onSnapshot(
+      q,
+      (snap) => {
+        const items = snap.docs.map((d) => d.data() as Record<string, unknown>);
+        callbacks.onLedgerSnapshot(items, snap.metadata.fromCache);
+      },
+      (err) => {
+        callbacks.onError?.(err, ledgerPath);
+      },
+    );
+    unsubs.push(unsubLedger);
+  } catch (err) {
+    callbacks.onError?.(err, ledgerPath);
+  }
+
+  return () => {
+    for (const unsub of unsubs) {
+      try {
+        unsub();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  };
+}

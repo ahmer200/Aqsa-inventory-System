@@ -10,7 +10,7 @@ export const STANDARD_UNITS = ['Pcs', 'Gram'] as const;
 export type StandardUnit = (typeof STANDARD_UNITS)[number];
 
 export const STANDARD_CATEGORIES = [
-  'Angoothi',
+  'Ring',
   'Challa',
   'Bracelet',
   'Tasbeeh',
@@ -143,7 +143,7 @@ export function classifyCategoryFromName(name: string, currentCategory?: string)
   }
   const n = (name || '').toLowerCase();
   // Priority 1: finished jewelry / form types (explicit user examples)
-  if (/\bangoothi\b|\bring\b/.test(n)) return 'Angoothi';
+  if (/\bangoothi\b|\bring\b/.test(n)) return 'Ring';
   if (/\bchalla\b/.test(n)) return 'Challa';
   if (/\bbracelet\b/.test(n)) return 'Bracelet';
   if (/\btasbeeh\b/.test(n)) return 'Tasbeeh';

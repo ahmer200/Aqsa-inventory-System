@@ -485,6 +485,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const handleSaveEdit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingItem || !editingItem.name.trim()) return;
+    const cleanPieces =
+      editingItem.pieces !== undefined && editingItem.pieces !== null
+        ? Math.max(0, Number(editingItem.pieces) || 0)
+        : undefined;
+    const cleanWeight =
+      editingItem.totalWeightGrams !== undefined && editingItem.totalWeightGrams !== null
+        ? Math.max(0, Number(editingItem.totalWeightGrams) || 0)
+        : undefined;
     onUpdateItem({
       ...editingItem,
       name: editingItem.name.trim(),
@@ -494,6 +502,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       shape: (editingItem.shape || '').trim(),
       batch: editingItem.batch.trim(),
       remarks: editingItem.remarks.trim(),
+      ...(cleanPieces !== undefined ? { pieces: cleanPieces } : {}),
+      ...(cleanWeight !== undefined ? { totalWeightGrams: cleanWeight } : {}),
       updatedAt: formatDateDDMMYYYY(),
     });
     setEditingItem(null);
@@ -1180,7 +1190,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </div>
                 </div>
 
-                {/* Line 2: Quantity + colored Unit badge, Rate, Batch # */}
+                {/* Line 2: Quantity + colored Unit badge, Pieces, Weight (g), Rate, Batch # */}
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs pt-0.5">
                   <span className={`font-mono-num font-bold inline-flex items-center gap-1 ${isLow ? 'text-red-400' : 'text-emerald-300'}`}>
                     {item.inHand}
@@ -1188,8 +1198,22 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       {unitLabel}
                     </span>
                   </span>
+                  <span className="font-mono-num text-[11px] text-sky-300">
+                    {item.pieces !== undefined && item.pieces !== null
+                      ? `${item.pieces.toLocaleString('en-US')} Pcs`
+                      : unitLabel === 'Pcs'
+                      ? `${item.inHand.toLocaleString('en-US')} Pcs`
+                      : 'Pcs: —'}
+                  </span>
+                  <span className="font-mono-num text-[11px] text-amber-300">
+                    {item.totalWeightGrams !== undefined && item.totalWeightGrams !== null
+                      ? `${item.totalWeightGrams.toLocaleString('en-US')} g`
+                      : unitLabel === 'Gram'
+                      ? `${item.inHand.toLocaleString('en-US')} g`
+                      : 'Wt: —'}
+                  </span>
                   <span className="font-mono-num text-sky-300 text-[11px]">
-                    {item.centRmb > 0 ? `${formatRmbShort(item.centRmb)} RMB` : '—'}
+                    {item.centRmb > 0 ? `${formatRmbShort(item.centRmb)} RMB/${unitLabel}` : '—'}
                   </span>
                   <span className="text-[11px] text-[#D4AF37]/90 font-medium">
                     Batch: {item.batch || '—'}
@@ -1247,7 +1271,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       {viewMode === 'list' && (
         <div className="hidden md:block rounded-xl border border-[#243B61] bg-[#13233F] overflow-hidden">
           <div className="max-h-[calc(100vh-240px)] overflow-auto">
-            <table className="w-full text-[11px] text-left border-collapse min-w-[1060px]">
+            <table className="w-full text-[11px] text-left border-collapse min-w-[1220px]">
               <thead className="sticky top-0 z-10 bg-[#0A1628] shadow-md">
                 <tr className="border-b-2 border-[#D4AF37]/40 bg-[#0A1628] text-[#D4AF37]">
                   <th className="py-2.5 px-2 bg-[#0A1628] whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('sku')}>
@@ -1274,6 +1298,8 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   <th className="py-2.5 px-2 bg-[#0A1628] text-right whitespace-nowrap cursor-pointer select-none" onClick={() => toggleColumnSort('stock')}>
                     Qty{renderSortArrow('stock')}
                   </th>
+                  <th className="py-2.5 px-2 bg-[#0A1628] text-right whitespace-nowrap">Pieces</th>
+                  <th className="py-2.5 px-2 bg-[#0A1628] text-right whitespace-nowrap">Weight (g)</th>
                   <th className="py-2.5 px-2 bg-[#0A1628] text-center whitespace-nowrap">Unit</th>
                   <th className="py-2.5 px-2 bg-[#0A1628] text-right whitespace-nowrap">Rate (RMB)</th>
                   <th className="py-2.5 px-2 bg-[#0A1628] whitespace-nowrap">Batch #</th>
@@ -1283,7 +1309,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               <tbody>
                 {filtered.length === 0 ? (
                   <tr>
-                    <td colSpan={12} className="py-6 text-center text-slate-400">
+                    <td colSpan={14} className="py-6 text-center text-slate-400">
                       No inventory records match your search or filters.
                     </td>
                   </tr>
@@ -1296,7 +1322,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           onClick={() => toggleCategoryCollapse(grp.key)}
                           className="bg-[#0E1B31] border-y border-[#D4AF37]/30 cursor-pointer hover:bg-[#0A1628]"
                         >
-                          <td colSpan={12} className="py-1.5 px-2.5 text-xs font-bold text-[#D4AF37]">
+                          <td colSpan={14} className="py-1.5 px-2.5 text-xs font-bold text-[#D4AF37]">
                             <span className="inline-flex items-center gap-1.5">
                               {isCollapsed ? (
                                 <ChevronRight className="w-3.5 h-3.5" />
@@ -1352,13 +1378,27 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 >
                                   {item.inHand}
                                 </td>
+                                <td className="py-1.5 px-2 text-right font-mono-num text-sky-300 whitespace-nowrap">
+                                  {item.pieces !== undefined && item.pieces !== null
+                                    ? item.pieces.toLocaleString('en-US')
+                                    : unitLabel === 'Pcs'
+                                    ? item.inHand.toLocaleString('en-US')
+                                    : '—'}
+                                </td>
+                                <td className="py-1.5 px-2 text-right font-mono-num text-amber-300 whitespace-nowrap">
+                                  {item.totalWeightGrams !== undefined && item.totalWeightGrams !== null
+                                    ? `${item.totalWeightGrams.toLocaleString('en-US')} g`
+                                    : unitLabel === 'Gram'
+                                    ? `${item.inHand.toLocaleString('en-US')} g`
+                                    : '—'}
+                                </td>
                                 <td className="py-1.5 px-2 text-center whitespace-nowrap">
                                   <span className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${getUnitBadgeClasses(unitLabel)}`}>
                                     {unitLabel}
                                   </span>
                                 </td>
                                 <td className="py-1.5 px-2 text-right font-mono-num text-sky-300 whitespace-nowrap">
-                                  {item.centRmb > 0 ? formatRmbShort(item.centRmb) : '—'}
+                                  {item.centRmb > 0 ? `${formatRmbShort(item.centRmb)}` : '—'}
                                 </td>
                                 <td className="py-1.5 px-2 text-[#D4AF37]/90 whitespace-nowrap">
                                   {item.batch || '—'}
@@ -1450,6 +1490,20 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           }`}
                         >
                           {item.inHand}
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-mono-num text-sky-300 whitespace-nowrap">
+                          {item.pieces !== undefined && item.pieces !== null
+                            ? item.pieces.toLocaleString('en-US')
+                            : unitLabel === 'Pcs'
+                            ? item.inHand.toLocaleString('en-US')
+                            : '—'}
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-mono-num text-amber-300 whitespace-nowrap">
+                          {item.totalWeightGrams !== undefined && item.totalWeightGrams !== null
+                            ? `${item.totalWeightGrams.toLocaleString('en-US')} g`
+                            : unitLabel === 'Gram'
+                            ? `${item.inHand.toLocaleString('en-US')} g`
+                            : '—'}
                         </td>
                         <td className="py-1.5 px-2 text-center whitespace-nowrap">
                           <span className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${getUnitBadgeClasses(unitLabel)}`}>
@@ -1683,11 +1737,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </option>
                   ))}
                 </select>
+                <p className="mt-1 text-[10px] text-slate-400">
+                  {normalizeUnitLabel(editingItem.unit) === 'Gram'
+                    ? 'Rate per Gram (Total = Weight × Rate)'
+                    : 'Rate per Pcs (Total = Pieces × Rate)'}
+                </p>
               </div>
 
               <div>
                 <label htmlFor="edit-item-inhand" className="block text-xs text-slate-300 mb-1">
-                  In Hand Qty
+                  In Hand Qty ({normalizeUnitLabel(editingItem.unit)})
                 </label>
                 <input
                   id="edit-item-inhand"
@@ -1697,6 +1756,54 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   value={editingItem.inHand}
                   onChange={(e) =>
                     setEditingItem({ ...editingItem, inHand: Math.max(0, Number(e.target.value) || 0) })
+                  }
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="edit-item-pieces" className="block text-xs text-slate-300 mb-1">
+                  Pieces (Whole Lot)
+                </label>
+                <input
+                  id="edit-item-pieces"
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={editingItem.pieces ?? ''}
+                  placeholder="e.g. 10000"
+                  onChange={(e) =>
+                    setEditingItem({
+                      ...editingItem,
+                      pieces:
+                        e.target.value === ''
+                          ? undefined
+                          : Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="edit-item-weight" className="block text-xs text-slate-300 mb-1">
+                  Total Weight (Grams)
+                </label>
+                <input
+                  id="edit-item-weight"
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={editingItem.totalWeightGrams ?? ''}
+                  placeholder="e.g. 500"
+                  onChange={(e) =>
+                    setEditingItem({
+                      ...editingItem,
+                      totalWeightGrams:
+                        e.target.value === ''
+                          ? undefined
+                          : Math.max(0, Number(e.target.value) || 0),
+                    })
                   }
                   className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-sm font-mono-num text-white min-h-[42px]"
                 />

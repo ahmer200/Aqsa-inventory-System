@@ -153,7 +153,7 @@ const RSS_FEEDS: {
   },
 ];
 
-const APP_VERSION = '1.0.32';
+const APP_VERSION = '1.0.40';
 const AUTHORIZED_EXCEL_EMAIL = 'ahmer.iqbal.khan@gmail.com';
 
 async function startServer() {
@@ -163,6 +163,12 @@ async function startServer() {
   app.get('/api/version', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({ version: APP_VERSION });
+  });
+
+  app.get('/api/time', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const now = Date.now();
+    res.json({ ok: true, nowMs: now, iso: new Date(now).toISOString() });
   });
 
   app.post('/api/excel/authorize', (req, res) => {

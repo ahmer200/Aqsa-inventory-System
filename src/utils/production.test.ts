@@ -2,12 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { InventoryItem } from '../types/abms';
 import {
+  applyAddProductionLoss,
   applyCreateProductionOrder,
+  applyDeleteProductionLoss,
   applyDeleteProductionOrder,
+  applyDeleteProductionReceive,
   applyEditProductionOrder,
   applyKarigarPayment,
   applyReceiveProduction,
+  applyUpdateProductionMakingRate,
   computeKarigarLedgers,
+  computeProductionSummary,
   computeReceiveCostPreview,
 } from './production';
 import { createInitialDatabase } from './seedData';
@@ -116,7 +121,7 @@ test('Exact user cost formula: Casting 2000 + Dana (200x40=8000) + Mazdori (200x
   });
   assert.equal(rcv.order.status, 'Completed');
   assert.equal(rcv.ringItem.sku, 'NA-300');
-  assert.equal(rcv.ringItem.category, 'Angoothi');
+  assert.equal(rcv.ringItem.category, 'Ring');
   assert.equal(rcv.ringItem.unit, 'Pcs');
   assert.equal(rcv.ringItem.inHand, 200);
   assert.equal(rcv.ringItem.costPerGramPkr, 150);
@@ -271,4 +276,209 @@ test('Stock over-issue is blocked; edit & delete reverse stock, rings, and karig
   assert.equal(del.db.inventory.find((i) => i.id === 'inv_casting')!.inHand, 1500);
   assert.equal(del.db.inventory.some((i) => i.sku === rcv.ringItem.sku), false);
   assert.equal(del.db.masterData.lastSkuNumber, 300); // Deleted SKU number NEVER reused!
+});
+
+test('Section 8: 100 issued, 95 received, 5 lost/damage -> per-ring cost divides by 95, over-qty blocked, pending note shown', () => {
+  const db = buildProductionTestDb();
+  const issued = applyCreateProductionOrder(db, {
+    date: '01.01.2027',
+    karigarName: 'Ustad Tariq',
+    ringDesignName: 'Ruby Ring 100-Lot',
+    batch: 'BATCH-R1',
+    issuedPieces: 100,
+    issuedWeightGrams: 500,
+    makingRateMode: 'per_piece',
+    makingRateValue: 100,
+    materials: [{ itemId: 'inv_casting', issuedQty: 500, ratePerUnit: 2, isDana: false }], // Material = Rs 1,000
+  });
+  assert.equal(issued.order.outputBatch, 'BATCH-R1');
+  assert.equal(issued.order.issuedPieces, 100);
+  assert.equal(issued.order.issuedWeightGrams, 500);
+  assert.equal(issued.order.makingRateHistory?.length, 1);
+
+  // Over-receive (>100 pcs or >500g) MUST be blocked
+  assert.throws(() =>
+    applyReceiveProduction(issued.db, {
+      orderId: issued.order.id,
+      ringsProduced: 105,
+      receivedWeightGrams: 500,
+      mazdoriPerRing: 100,
+      danaPerRing: 0,
+      returnedByLine: {},
+      wastageByLine: {},
+    }),
+  );
+
+  // Partial receive: 60 pcs, 300g -> stays Pending with warning note
+  const r1 = applyReceiveProduction(issued.db, {
+    orderId: issued.order.id,
+    date: '02.01.2027',
+    ringsProduced: 60,
+    receivedWeightGrams: 300,
+    mazdoriPerRing: 100,
+    danaPerRing: 0,
+    returnedByLine: {},
+    wastageByLine: {},
+  });
+  assert.equal(r1.order.status, 'Pending');
+  const s1 = computeProductionSummary(r1.order);
+  assert.equal(s1.remainingPieces, 40);
+  assert.equal(s1.remainingWeightGrams, 200);
+  assert.ok(s1.pendingCostNote.includes('badal sakti hai'));
+  assert.equal(r1.ringItem.pieces, 60);
+  assert.equal(r1.ringItem.totalWeightGrams, 300);
+
+  // Second receive: 35 pcs, 175g (total received = 95 pcs, 475g)
+  const r2 = applyReceiveProduction(r1.db, {
+    orderId: issued.order.id,
+    date: '03.01.2027',
+    ringsProduced: 35,
+    receivedWeightGrams: 175,
+    mazdoriPerRing: 100,
+    danaPerRing: 0,
+    returnedByLine: {},
+    wastageByLine: {},
+  });
+  assert.equal(r2.order.status, 'Pending');
+
+  // Trying to record 6 lost when only 5 remain MUST be blocked
+  assert.throws(() =>
+    applyAddProductionLoss(r2.db, {
+      orderId: issued.order.id,
+      kind: 'lost',
+      pieces: 6,
+      weightGrams: 25,
+      reason: 'Too many',
+    }),
+  );
+
+  // Record 5 lost/damage (25g) -> 95 + 5 = 100 -> auto Completed!
+  const withLoss = applyAddProductionLoss(r2.db, {
+    orderId: issued.order.id,
+    date: '04.01.2027',
+    kind: 'damage',
+    pieces: 5,
+    weightGrams: 25,
+    lossAmountPkr: 0,
+    reason: 'Casting toot gayi',
+  });
+  assert.equal(withLoss.order.status, 'Completed');
+
+  const finalSum = computeProductionSummary(withLoss.order);
+  assert.equal(finalSum.receivedPieces, 95);
+  assert.equal(finalSum.damagePieces, 5);
+  assert.equal(finalSum.remainingPieces, 0);
+  assert.equal(finalSum.remainingWeightGrams, 0);
+  // Material Rs 1,000 + Making (95 * 100 = 9,500) = Rs 10,500 / 95 = Rs 110.53 (NOT / 100 = 105!)
+  assert.equal(finalSum.totalCostPkr, 10500);
+  assert.equal(finalSum.perRingCostPkr, Number((10500 / 95).toFixed(2)));
+  assert.ok(finalSum.lossImpactPerRingPkr > 0);
+  assert.equal(finalSum.pendingCostNote, '');
+
+  // Finished ring in stock MUST NOT include the 5 damaged pieces
+  const stockRing = withLoss.db.inventory.find((i) => i.id === r1.ringItem.id)!;
+  assert.equal(stockRing.inHand, 95);
+  assert.equal(stockRing.totalWeightGrams, 475);
+  assert.equal(stockRing.costPerGramPkr, finalSum.perRingCostPkr);
+
+  // Delete the loss entry -> returns to Pending with 5 remaining & cost recalculated
+  const afterDelLoss = applyDeleteProductionLoss(
+    withLoss.db,
+    issued.order.id,
+    withLoss.lossRecord.id,
+  );
+  assert.equal(afterDelLoss.order.status, 'Pending');
+  assert.equal(computeProductionSummary(afterDelLoss.order).remainingPieces, 5);
+
+  // Delete second receive (35 pcs, 175g) -> stock drops to 60 pcs / 300g, remaining = 40
+  const afterDelRcv = applyDeleteProductionReceive(
+    afterDelLoss.db,
+    issued.order.id,
+    r2.receiveRecord.id,
+  );
+  assert.equal(computeProductionSummary(afterDelRcv.order).receivedPieces, 60);
+  assert.equal(computeProductionSummary(afterDelRcv.order).remainingPieces, 40);
+  assert.equal(afterDelRcv.db.inventory.find((i) => i.id === r1.ringItem.id)!.inHand, 60);
+});
+
+test('Section 8: per_gram and total making modes + makingRateHistory preserved on change', () => {
+  const db = buildProductionTestDb();
+  const oGram = applyCreateProductionOrder(db, {
+    karigarName: 'Ustad Salman',
+    ringDesignName: 'Heavy Silver Ring',
+    issuedPieces: 10,
+    issuedWeightGrams: 100,
+    makingRateMode: 'per_gram',
+    makingRateValue: 25, // Rs 25 / gram
+    materials: [{ itemId: 'inv_casting', issuedQty: 100, ratePerUnit: 2, isDana: false }],
+  });
+
+  // Update rate later -> history MUST preserve both old (25/g) and new (30/g)
+  const rateUpd = applyUpdateProductionMakingRate(oGram.db, {
+    orderId: oGram.order.id,
+    rateMode: 'per_gram',
+    rateValue: 30,
+    note: 'Design bhari tha',
+  });
+  assert.equal(rateUpd.order.makingRateHistory?.length, 2);
+  assert.equal(rateUpd.order.makingRateHistory![0].rateValue, 25);
+  assert.equal(rateUpd.order.makingRateHistory![1].rateValue, 30);
+
+  const rGram = applyReceiveProduction(rateUpd.db, {
+    orderId: oGram.order.id,
+    ringsProduced: 10,
+    receivedWeightGrams: 100,
+    mazdoriPerRing: 0,
+    makingRateMode: 'per_gram',
+    makingRateValue: 30,
+    danaPerRing: 0,
+    returnedByLine: {},
+    wastageByLine: {},
+  });
+  assert.equal(rGram.receiveRecord.mazdoriTotalPkr, 3000); // 100g * 30 = Rs 3,000
+
+  // 'total' mode split proportionally across partial receives
+  const oTotal = applyCreateProductionOrder(rGram.db, {
+    karigarName: 'Ustad Salman',
+    ringDesignName: 'Lump Sum Ring',
+    issuedPieces: 20,
+    issuedWeightGrams: 200,
+    makingRateMode: 'total',
+    makingRateValue: 4000,
+    materials: [{ itemId: 'inv_casting', issuedQty: 200, ratePerUnit: 2, isDana: false }],
+  });
+  const rt1 = applyReceiveProduction(oTotal.db, {
+    orderId: oTotal.order.id,
+    ringsProduced: 10,
+    receivedWeightGrams: 100,
+    mazdoriPerRing: 0,
+    makingRateMode: 'total',
+    makingRateValue: 4000,
+    danaPerRing: 0,
+    returnedByLine: {},
+    wastageByLine: {},
+  });
+  assert.equal(rt1.receiveRecord.mazdoriTotalPkr, 2000); // Half of Rs 4,000 total!
+  const rt2 = applyReceiveProduction(rt1.db, {
+    orderId: oTotal.order.id,
+    ringsProduced: 10,
+    receivedWeightGrams: 100,
+    mazdoriPerRing: 0,
+    makingRateMode: 'total',
+    makingRateValue: 4000,
+    danaPerRing: 0,
+    returnedByLine: {},
+    wastageByLine: {},
+  });
+  assert.equal(rt2.receiveRecord.mazdoriTotalPkr, 2000);
+  assert.equal(rt2.order.totalMazdoriPkr, 4000);
+  assert.equal(rt2.order.status, 'Completed');
+
+  const ledgers = computeKarigarLedgers(
+    rt2.db.karigars!,
+    rt2.db.productionOrders!,
+    rt2.db.karigarPayments!,
+  );
+  assert.equal(ledgers[0].totalMazdoriBani, 7000); // 3000 + 4000
+  assert.equal(ledgers[0].remainingOrderPieces, 0);
 });

@@ -2,7 +2,7 @@ import React, { useEffect } from 'react';
 import { Image as ImageIcon, Package, TrendingDown, X } from 'lucide-react';
 import type { InventoryItem } from '../types/abms';
 import type { OrderSuggestionRow } from '../utils/ledgerAssistant';
-import { formatPKR } from '../utils/calculations';
+import { calcOneTpWeightGrams, formatOneTpWeight, formatPKR } from '../utils/calculations';
 import {
   extractOldSku,
   getUnitBadgeClasses,
@@ -49,9 +49,26 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
   if (!item) return null;
 
   const unitLabel = normalizeUnitLabel(item.unit);
+  const rateBasis = unitLabel === 'Gram' ? 'per Gram' : 'per Pcs';
   const oldSku = extractOldSku(item.remarks, item.oldSku);
   const rateRmb = Number(item.centRmb) || 0;
   const amountRmb = Number((Math.max(0, item.inHand) * Math.max(0, rateRmb)).toFixed(2));
+  const displayPieces =
+    item.pieces !== undefined && item.pieces !== null
+      ? item.pieces
+      : unitLabel === 'Pcs'
+      ? item.inHand
+      : null;
+  const displayWeight =
+    item.totalWeightGrams !== undefined && item.totalWeightGrams !== null
+      ? item.totalWeightGrams
+      : unitLabel === 'Gram'
+      ? item.inHand
+      : null;
+  const oneTpWeight =
+    displayPieces && displayWeight && displayPieces > 0 && displayWeight > 0
+      ? calcOneTpWeightGrams(displayWeight, displayPieces)
+      : 0;
   const available = Math.max(0, Number((item.inHand - reservedQty).toFixed(3)));
   const last30Sale = suggestion?.last30DaysSaleQty ?? 0;
   const dailyAvg = suggestion?.dailyAvgSale ?? 0;
@@ -174,11 +191,11 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
           </div>
         </div>
 
-        {/* Quantity, Rate, Amount, Sale Price */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+        {/* Quantity, Pieces, Weight, Rate, Amount, Sale Price */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
           <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2.5">
             <p className="text-[10px] text-slate-400 inline-flex items-center gap-1">
-              <Package className="w-3 h-3" /> Quantity
+              <Package className="w-3 h-3" /> In Hand Qty
             </p>
             <p className="mt-0.5 text-sm font-bold font-mono-num text-emerald-300">
               {item.inHand}{' '}
@@ -194,14 +211,33 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
           </div>
 
           <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2.5">
-            <p className="text-[10px] text-slate-400">Rate (RMB)</p>
+            <p className="text-[10px] text-slate-400">Pieces</p>
+            <p className="mt-0.5 text-sm font-bold font-mono-num text-sky-300">
+              {displayPieces !== null ? `${displayPieces.toLocaleString('en-US')} Pcs` : '—'}
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2.5">
+            <p className="text-[10px] text-slate-400">Weight (Gram)</p>
+            <p className="mt-0.5 text-sm font-bold font-mono-num text-amber-300">
+              {displayWeight !== null ? `${displayWeight.toLocaleString('en-US')} g` : '—'}
+            </p>
+            {oneTpWeight > 0 && (
+              <p className="text-[10px] text-[#D4AF37] font-mono-num">
+                1TP: {formatOneTpWeight(oneTpWeight)}
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2.5">
+            <p className="text-[10px] text-slate-400">Rate (RMB) • {rateBasis}</p>
             <p className="mt-0.5 text-sm font-bold font-mono-num text-sky-300 break-all">
               {formatRmbExact(rateRmb)}
             </p>
           </div>
 
           <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2.5">
-            <p className="text-[10px] text-slate-400">Amount (RMB)</p>
+            <p className="text-[10px] text-slate-400">Stock Value (RMB)</p>
             <p className="mt-0.5 text-sm font-bold font-mono-num text-[#D4AF37]">
               {amountRmb > 0 ? `${amountRmb.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} RMB` : '—'}
             </p>

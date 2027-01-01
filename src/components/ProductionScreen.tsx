@@ -17,6 +17,7 @@ import {
 import type {
   ABMSDatabase,
   InventoryItem,
+  MakingRateMode,
   PaymentMethod,
   ProductionOrder,
   ProductionStatus,
@@ -27,7 +28,9 @@ import { formatDateDDMMYYYY } from '../utils/dateUtils';
 import { getUnitBadgeClasses, normalizeUnitLabel } from '../utils/naGemsInventoryCleanup';
 import {
   computeKarigarLedgers,
+  computeProductionSummary,
   computeReceiveCostPreview,
+  formatMakingRateLabel,
   getDefaultStockRatePkr,
   isDanaItem,
   PRODUCTION_MAZ_PRESETS,
@@ -45,6 +48,24 @@ interface ProductionScreenProps {
   onReceiveOrder: (params: ReceiveProductionParams) => Promise<void> | void;
   onEditOrder: (params: EditProductionOrderParams) => Promise<void> | void;
   onDeleteOrder: (orderId: string) => Promise<void> | void;
+  onAddLoss?: (params: {
+    orderId: string;
+    date?: string;
+    kind: 'lost' | 'damage';
+    pieces: number;
+    weightGrams: number;
+    lossAmountPkr?: number;
+    reason: string;
+  }) => Promise<void> | void;
+  onDeleteLoss?: (orderId: string, lossId: string) => Promise<void> | void;
+  onDeleteReceive?: (orderId: string, receiveId: string) => Promise<void> | void;
+  onUpdateMakingRate?: (params: {
+    orderId: string;
+    rateMode: MakingRateMode;
+    rateValue: number;
+    date?: string;
+    note?: string;
+  }) => Promise<void> | void;
   onPayKarigar: (params: {
     karigarId: string;
     karigarName: string;
@@ -80,6 +101,10 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
   onReceiveOrder,
   onEditOrder,
   onDeleteOrder,
+  onAddLoss,
+  onDeleteLoss,
+  onDeleteReceive,
+  onUpdateMakingRate,
   onPayKarigar,
 }) => {
   const isOwner = currentUser.role === 'Owner';
@@ -92,9 +117,12 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
   const [showIssueModal, setShowIssueModal] = useState(false);
   const [editingOrder, setEditingOrder] = useState<ProductionOrder | null>(null);
   const [receivingOrder, setReceivingOrder] = useState<ProductionOrder | null>(null);
+  const [lossOrder, setLossOrder] = useState<ProductionOrder | null>(null);
+  const [rateOrder, setRateOrder] = useState<ProductionOrder | null>(null);
   const [deletingOrder, setDeletingOrder] = useState<ProductionOrder | null>(null);
   const [payingKarigar, setPayingKarigar] = useState<{ id: string; name: string; due: number } | null>(null);
   const [expandedKarigarId, setExpandedKarigarId] = useState<string | null>(null);
+  const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
 
   // Busy locks
   const busyRef = useRef(false);
@@ -106,6 +134,11 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
   const [issueKarigarName, setIssueKarigarName] = useState('');
   const [issueKarigarPhone, setIssueKarigarPhone] = useState('');
   const [issueDesignName, setIssueDesignName] = useState('');
+  const [issueBatch, setIssueBatch] = useState('');
+  const [issuePieces, setIssuePieces] = useState('');
+  const [issueWeightGrams, setIssueWeightGrams] = useState('');
+  const [issueMakingMode, setIssueMakingMode] = useState<MakingRateMode>('per_piece');
+  const [issueMakingRate, setIssueMakingRate] = useState('100');
   const [issueNotes, setIssueNotes] = useState('');
   const [issueRows, setIssueRows] = useState<DraftMaterialRow[]>([makeDraftRow('row_init')]);
   const [issueErr, setIssueErr] = useState('');
@@ -122,6 +155,8 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
   // Receive Ring form state
   const [rcvDate, setRcvDate] = useState(formatDateDDMMYYYY());
   const [rcvRings, setRcvRings] = useState('');
+  const [rcvWeightGrams, setRcvWeightGrams] = useState('');
+  const [rcvMakingMode, setRcvMakingMode] = useState<MakingRateMode>('per_piece');
   const [rcvMazdori, setRcvMazdori] = useState('100');
   const [rcvDanaPerRing, setRcvDanaPerRing] = useState('1');
   const [rcvDanaRateOverride, setRcvDanaRateOverride] = useState('');
@@ -130,6 +165,21 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
   const [rcvKeepPending, setRcvKeepPending] = useState(false);
   const [rcvNotes, setRcvNotes] = useState('');
   const [rcvErr, setRcvErr] = useState('');
+
+  // Lost / Damage form state
+  const [lossDate, setLossDate] = useState(formatDateDDMMYYYY());
+  const [lossKind, setLossKind] = useState<'lost' | 'damage'>('lost');
+  const [lossPieces, setLossPieces] = useState('');
+  const [lossWeightGrams, setLossWeightGrams] = useState('');
+  const [lossAmountPkr, setLossAmountPkr] = useState('0');
+  const [lossReason, setLossReason] = useState('');
+  const [lossErr, setLossErr] = useState('');
+
+  // Making Rate Update form state
+  const [rateModeInput, setRateModeInput] = useState<MakingRateMode>('per_piece');
+  const [rateValueInput, setRateValueInput] = useState('');
+  const [rateNoteInput, setRateNoteInput] = useState('');
+  const [rateErr, setRateErr] = useState('');
 
   // Karigar payment form state
   const [payDate, setPayDate] = useState(formatDateDDMMYYYY());
@@ -204,6 +254,11 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
     }
     setIssueKarigarPhone('');
     setIssueDesignName('');
+    setIssueBatch('');
+    setIssuePieces('');
+    setIssueWeightGrams('');
+    setIssueMakingMode('per_piece');
+    setIssueMakingRate('100');
     setIssueNotes('');
     setIssueRows([makeDraftRow()]);
     setShowIssueModal(true);
@@ -214,7 +269,16 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
     setReceivingOrder(order);
     setRcvDate(formatDateDDMMYYYY());
     setRcvRings('');
-    setRcvMazdori(order.lastMazdoriPerRing > 0 ? String(order.lastMazdoriPerRing) : '100');
+    setRcvWeightGrams('');
+    const mode = order.makingRateMode || 'per_piece';
+    setRcvMakingMode(mode);
+    setRcvMazdori(
+      order.makingRateValue !== undefined && order.makingRateValue > 0
+        ? String(order.makingRateValue)
+        : order.lastMazdoriPerRing > 0
+        ? String(order.lastMazdoriPerRing)
+        : '100',
+    );
     setRcvDanaPerRing('1');
     const danaLine = order.materials.find((m) => m.isDana);
     setRcvDanaRateOverride(danaLine ? String(danaLine.ratePerUnit) : '');
@@ -228,6 +292,31 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
     setRcvWastage(initWst);
     setRcvKeepPending(false);
     setRcvNotes('');
+  };
+
+  const openLossModal = (order: ProductionOrder) => {
+    setLossErr('');
+    setLossOrder(order);
+    setLossDate(formatDateDDMMYYYY());
+    setLossKind('lost');
+    setLossPieces('');
+    setLossWeightGrams('');
+    setLossAmountPkr('0');
+    setLossReason('');
+  };
+
+  const openRateModal = (order: ProductionOrder) => {
+    setRateErr('');
+    setRateOrder(order);
+    setRateModeInput(order.makingRateMode || 'per_piece');
+    setRateValueInput(
+      order.makingRateValue !== undefined && order.makingRateValue > 0
+        ? String(order.makingRateValue)
+        : order.lastMazdoriPerRing > 0
+        ? String(order.lastMazdoriPerRing)
+        : '100',
+    );
+    setRateNoteInput('');
   };
 
   const openEditModal = (order: ProductionOrder) => {
@@ -267,13 +356,16 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
       rcvDanaRateOverride.trim() !== '' ? Math.max(0, Number(rcvDanaRateOverride) || 0) : undefined;
     return computeReceiveCostPreview(receivingOrder, {
       ringsProduced: Number(rcvRings) || 0,
+      receivedWeightGrams: rcvWeightGrams.trim() !== '' ? Number(rcvWeightGrams) || 0 : undefined,
       mazdoriPerRing: Number(rcvMazdori) || 0,
+      makingRateMode: rcvMakingMode,
+      makingRateValue: Number(rcvMazdori) || 0,
       danaPerRing: Number(rcvDanaPerRing) || 0,
       danaRateOverride: overrideNum,
       returnedByLine: retNums,
       wastageByLine: wstNums,
     });
-  }, [receivingOrder, rcvRings, rcvMazdori, rcvDanaPerRing, rcvDanaRateOverride, rcvReturned, rcvWastage]);
+  }, [receivingOrder, rcvRings, rcvWeightGrams, rcvMakingMode, rcvMazdori, rcvDanaPerRing, rcvDanaRateOverride, rcvReturned, rcvWastage]);
 
   const handleSelectIssueItem = (rowId: string, itemId: string) => {
     const it = inventoryById.get(itemId);
@@ -325,6 +417,22 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
       return;
     }
 
+    const issuedPcsNum = Number(issuePieces) || 0;
+    const issuedWtNum = Number(issueWeightGrams) || 0;
+    const makingValNum = Number(issueMakingRate) || 0;
+    if (issuedPcsNum <= 0) {
+      setIssueErr('Pieces likhna zaroori hai (0 se zyada).');
+      return;
+    }
+    if (issuedWtNum <= 0) {
+      setIssueErr('Total Weight (Gram) likhna zaroori hai (0 se zyada).');
+      return;
+    }
+    if (makingValNum <= 0) {
+      setIssueErr('Karigar Making Rate likhna zaroori hai.');
+      return;
+    }
+
     busyRef.current = true;
     setIsBusy(true);
     try {
@@ -334,13 +442,18 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
         karigarName: resolvedName,
         karigarPhone: issueKarigarSelect === '__NEW__' ? issueKarigarPhone.trim() : undefined,
         ringDesignName: issueDesignName.trim(),
+        batch: issueBatch.trim() || undefined,
+        issuedPieces: issuedPcsNum,
+        issuedWeightGrams: issuedWtNum,
+        makingRateMode: issueMakingMode,
+        makingRateValue: makingValNum,
         materials,
         notes: issueNotes.trim(),
       });
       setShowIssueModal(false);
       setFeedback({
         type: 'ok',
-        text: `Nayi Production start ho gayi! Maal "${resolvedName}" ko de diya gaya aur stock se kam ho gaya (Sale nahi likhi gayi).`,
+        text: `Nayi Production start ho gayi! ${issuedPcsNum} Pcs / ${issuedWtNum}g "${resolvedName}" ko diya gaya (Sale nahi likhi gayi).`,
       });
     } catch (err) {
       setIssueErr(err instanceof Error ? err.message : 'Production save nahi ho saki.');
@@ -375,7 +488,10 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
         orderId: receivingOrder.id,
         date: rcvDate.trim() || formatDateDDMMYYYY(),
         ringsProduced: Number(rcvRings) || 0,
+        receivedWeightGrams: rcvWeightGrams.trim() !== '' ? Number(rcvWeightGrams) || 0 : undefined,
         mazdoriPerRing: Number(rcvMazdori) || 0,
+        makingRateMode: rcvMakingMode,
+        makingRateValue: Number(rcvMazdori) || 0,
         danaPerRing: Number(rcvDanaPerRing) || 0,
         danaRateOverride: overrideNum,
         returnedByLine: retNums,
@@ -385,11 +501,66 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
       });
       setFeedback({
         type: 'ok',
-        text: `${rcvPreview.ringsProduced} Pcs "${receivingOrder.ringDesignName}" inventory me Angoothi category me add ho gayi! Ek ring ki cost: Rs ${rcvPreview.costPerRingPkr}. Karigar mazdori: Rs ${rcvPreview.mazdoriTotalPkr}.`,
+        text: `${rcvPreview.ringsProduced} Pcs${rcvWeightGrams ? ` / ${rcvWeightGrams}g` : ''} "${receivingOrder.ringDesignName}" inventory me add ho gayi! Ek ring cost: Rs ${rcvPreview.costPerRingPkr}. Making: Rs ${rcvPreview.mazdoriTotalPkr}.`,
       });
       setReceivingOrder(null);
     } catch (err) {
       setRcvErr(err instanceof Error ? err.message : 'Ring receive save nahi ho saki.');
+    } finally {
+      busyRef.current = false;
+      setIsBusy(false);
+    }
+  };
+
+  const handleSubmitLoss = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!lossOrder || !onAddLoss || busyRef.current) return;
+    setLossErr('');
+    busyRef.current = true;
+    setIsBusy(true);
+    try {
+      await onAddLoss({
+        orderId: lossOrder.id,
+        date: lossDate.trim() || formatDateDDMMYYYY(),
+        kind: lossKind,
+        pieces: Number(lossPieces) || 0,
+        weightGrams: Number(lossWeightGrams) || 0,
+        lossAmountPkr: Number(lossAmountPkr) || 0,
+        reason: lossReason.trim(),
+      });
+      setFeedback({
+        type: 'ok',
+        text: `${lossKind === 'lost' ? 'Lost' : 'Damage'} entry save ho gayi. Stock me add nahi hui, cost recalculate ho gayi.`,
+      });
+      setLossOrder(null);
+    } catch (err) {
+      setLossErr(err instanceof Error ? err.message : 'Lost/Damage entry save nahi hui.');
+    } finally {
+      busyRef.current = false;
+      setIsBusy(false);
+    }
+  };
+
+  const handleSubmitRateUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rateOrder || !onUpdateMakingRate || busyRef.current) return;
+    setRateErr('');
+    busyRef.current = true;
+    setIsBusy(true);
+    try {
+      await onUpdateMakingRate({
+        orderId: rateOrder.id,
+        rateMode: rateModeInput,
+        rateValue: Number(rateValueInput) || 0,
+        note: rateNoteInput.trim() || undefined,
+      });
+      setFeedback({
+        type: 'ok',
+        text: `${rateOrder.prodNo} making rate update ho gaya (purana rate history me mehfooz hai).`,
+      });
+      setRateOrder(null);
+    } catch (err) {
+      setRateErr(err instanceof Error ? err.message : 'Rate update nahi hua.');
     } finally {
       busyRef.current = false;
       setIsBusy(false);
@@ -683,32 +854,83 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
                         <div className="font-bold text-white">{order.totalRingsProduced} Pcs</div>
                       </div>
                       <div className="rounded-lg bg-[#0A1628] border border-[#243B61] p-1.5">
-                        <div className="text-[9px] text-slate-400">Mazdori/Ring</div>
+                        <div className="text-[9px] text-slate-400">Mazdori</div>
                         <div className="font-bold text-amber-300">
-                          {order.lastMazdoriPerRing > 0 ? `Rs ${order.lastMazdoriPerRing}` : '—'}
+                          {order.makingRateValue
+                            ? formatMakingRateLabel(order.makingRateMode || 'per_piece', order.makingRateValue)
+                            : order.lastMazdoriPerRing > 0
+                            ? `Rs ${order.lastMazdoriPerRing}`
+                            : '—'}
                         </div>
                       </div>
                       <div className="rounded-lg bg-[#0A1628] border border-[#243B61] p-1.5">
                         <div className="text-[9px] text-slate-400">Ek Ring Cost</div>
                         <div className="font-bold text-[#D4AF37]">
-                          {order.lastCostPerRingPkr > 0 ? `Rs ${order.lastCostPerRingPkr}` : '—'}
+                          {(() => {
+                            const s = computeProductionSummary(order);
+                            const c = s.perRingCostPkr > 0 ? s.perRingCostPkr : order.lastCostPerRingPkr;
+                            return c > 0 ? `Rs ${c}` : '—';
+                          })()}
                         </div>
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {(() => {
+                      const sum = computeProductionSummary(order);
+                      if (!sum.isTracked && (order.losses?.length || 0) === 0) return null;
+                      return (
+                        <div className="grid grid-cols-4 gap-1 text-center font-mono-num text-[10px]">
+                          <div className="rounded bg-[#0A1628] border border-[#243B61] p-1">
+                            <div className="text-slate-400">Diye</div>
+                            <div className="text-white font-bold">{sum.issuedPieces}p / {sum.issuedWeightGrams}g</div>
+                          </div>
+                          <div className="rounded bg-emerald-950/30 border border-emerald-500/30 p-1">
+                            <div className="text-emerald-300">Wapis</div>
+                            <div className="text-emerald-200 font-bold">{sum.receivedPieces}p / {sum.receivedWeightGrams}g</div>
+                          </div>
+                          <div className="rounded bg-red-950/30 border border-red-500/30 p-1">
+                            <div className="text-red-300">Lost/Dmg</div>
+                            <div className="text-red-200 font-bold">{sum.totalLossPieces}p / {sum.totalLossWeightGrams}g</div>
+                          </div>
+                          <div className="rounded bg-amber-950/30 border border-amber-500/30 p-1">
+                            <div className="text-amber-300">Baqi</div>
+                            <div className="text-amber-200 font-bold">{sum.remainingPieces}p / {sum.remainingWeightGrams}g</div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
                       <button
                         type="button"
                         onClick={() => openReceiveModal(order)}
                         className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-500 min-h-[38px]"
                       >
                         <ArrowDownLeft className="w-3.5 h-3.5" />
-                        Ring Wapis Aayi
+                        Ring Wapis
+                      </button>
+                      {onAddLoss && (
+                        <button
+                          type="button"
+                          onClick={() => openLossModal(order)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-950/40 px-2.5 py-2 text-[11px] font-bold text-red-200 min-h-[38px]"
+                        >
+                          Lost/Dmg
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedOrderId(expandedOrderId === order.id ? null : order.id)
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#D4AF37]/40 bg-[#0A1628] px-2.5 py-2 text-[11px] font-bold text-[#D4AF37] min-h-[38px]"
+                      >
+                        {expandedOrderId === order.id ? 'Chupao' : 'Detail'}
                       </button>
                       <button
                         type="button"
                         onClick={() => openEditModal(order)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs font-bold text-slate-200 min-h-[38px]"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#243B61] bg-[#0A1628] px-2.5 py-2 text-xs font-bold text-slate-200 min-h-[38px]"
                         aria-label={`Edit ${order.prodNo}`}
                       >
                         <Edit3 className="w-3.5 h-3.5" />
@@ -717,13 +939,83 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
                         <button
                           type="button"
                           onClick={() => setDeletingOrder(order)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-950/50 px-3 py-2 text-xs font-bold text-red-300 min-h-[38px]"
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-950/50 px-2.5 py-2 text-xs font-bold text-red-300 min-h-[38px]"
                           aria-label={`Delete ${order.prodNo}`}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       )}
                     </div>
+
+                    {expandedOrderId === order.id && (() => {
+                      const s = computeProductionSummary(order);
+                      return (
+                        <div className="rounded-lg border border-[#D4AF37]/40 bg-[#0A1628] p-2.5 space-y-2.5 text-[11px]">
+                          <div className="space-y-1 font-mono-num">
+                            <div className="font-bold text-[#D4AF37]">Cost Breakdown</div>
+                            <div className="flex justify-between"><span className="text-slate-400">Material Cost:</span><span className="text-white">{formatPKR(s.baseMaterialOnlyPkr)}</span></div>
+                            <div className="flex justify-between"><span className="text-slate-400">Dana Cost:</span><span className="text-white">{formatPKR(s.danaCostPkr)}</span></div>
+                            <div className="flex justify-between"><span className="text-slate-400">Total Making:</span><span className="text-amber-300">{formatPKR(s.totalMakingPkr)}</span></div>
+                            {s.extraLossPkr > 0 && <div className="flex justify-between"><span className="text-red-300">Extra Lost/Damage Loss:</span><span className="text-red-300">{formatPKR(s.extraLossPkr)}</span></div>}
+                            <div className="flex justify-between border-t border-[#243B61] pt-1 font-bold"><span className="text-white">Total Cost:</span><span className="text-white">{formatPKR(s.totalCostPkr)}</span></div>
+                            <div className="flex justify-between"><span className="text-slate-400">Good Received Pieces:</span><span className="text-emerald-300">{s.receivedPieces} Pcs</span></div>
+                            <div className="flex justify-between font-bold text-[#D4AF37]"><span>Per Ring Cost:</span><span>{s.perRingCostPkr > 0 ? formatPKR(s.perRingCostPkr) : '—'}</span></div>
+                            {s.lossImpactPerRingPkr > 0 && (
+                              <div className="text-[10px] text-red-300">Lost/Damage ki wajah se per-ring cost +{formatPKR(s.lossImpactPerRingPkr)} barhi.</div>
+                            )}
+                            {s.pendingCostNote && (
+                              <div className="text-[10px] text-amber-300">{s.pendingCostNote}</div>
+                            )}
+                          </div>
+
+                          {onUpdateMakingRate && (
+                            <div className="space-y-1 border-t border-[#243B61] pt-2">
+                              <div className="flex items-center justify-between">
+                                <span className="font-bold text-slate-200">Making Rate History</span>
+                                <button type="button" onClick={() => openRateModal(order)} className="text-[10px] font-bold text-[#D4AF37] underline">Rate Badlo</button>
+                              </div>
+                              {(order.makingRateHistory || []).map((h) => (
+                                <div key={h.id} className="text-[10px] text-slate-300 font-mono-num">
+                                  {h.changedAt}: <strong className="text-amber-300">{formatMakingRateLabel(h.rateMode, h.rateValue)}</strong>{h.note ? ` — ${h.note}` : ''}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {order.receives.length > 0 && (
+                            <div className="space-y-1 border-t border-[#243B61] pt-2">
+                              <div className="font-bold text-emerald-300">Received Entries ({order.receives.length})</div>
+                              {order.receives.map((r) => (
+                                <div key={r.id} className="flex items-center justify-between gap-2 text-[10px] font-mono-num">
+                                  <span className="text-slate-200">
+                                    {r.date}: {r.ringsProduced} Pcs{r.receivedWeightGrams ? ` / ${r.receivedWeightGrams}g` : ''} • Rs {r.mazdoriTotalPkr} making
+                                  </span>
+                                  {isOwner && onDeleteReceive && (
+                                    <button type="button" onClick={() => void onDeleteReceive(order.id, r.id)} className="text-red-300 underline">Delete</button>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {(order.losses || []).length > 0 && (
+                            <div className="space-y-1 border-t border-[#243B61] pt-2">
+                              <div className="font-bold text-red-300">Lost / Damage ({order.losses!.length})</div>
+                              {order.losses!.map((l) => (
+                                <div key={l.id} className="flex items-center justify-between gap-2 text-[10px] font-mono-num">
+                                  <span className="text-red-200">
+                                    {l.date} [{l.kind === 'lost' ? 'Lost' : 'Damage'}]: {l.pieces}p / {l.weightGrams}g — {l.reason}
+                                  </span>
+                                  {isOwner && onDeleteLoss && (
+                                    <button type="button" onClick={() => void onDeleteLoss(order.id, l.id)} className="text-red-300 underline">Delete</button>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 ))}
               </div>
@@ -746,83 +1038,205 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredOrders.map((order) => (
-                      <tr key={order.id} className="border-b border-[#243B61]/60 hover:bg-[#0A1628]/60 align-top">
-                        <td className="py-2 px-2.5 font-mono-num whitespace-nowrap text-slate-300">{order.date}</td>
-                        <td className="py-2 px-2.5 font-mono-num font-bold text-[#D4AF37] whitespace-nowrap">{order.prodNo}</td>
-                        <td className="py-2 px-2.5 font-semibold text-white whitespace-nowrap">{order.karigarName}</td>
-                        <td className="py-2 px-2.5 text-white font-semibold max-w-[200px] break-words">
-                          {order.ringDesignName}
-                          {order.receives.length > 0 && (
-                            <div className="text-[10px] text-slate-400 font-normal mt-0.5">
-                              Stock Code: {order.receives.map((r) => r.createdRingSku).join(', ')}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2 px-2.5 space-y-1">
-                          {order.materials.map((m) => (
-                            <div key={m.id} className="flex items-center gap-1.5 whitespace-nowrap">
-                              <span className="text-slate-200">{m.name}:</span>
-                              <strong className="font-mono-num text-white">{m.issuedQty}</strong>
-                              <span className={`inline-block rounded px-1 py-0.5 text-[9px] font-bold ${getUnitBadgeClasses(m.unit)}`}>
-                                {m.unit}
-                              </span>
-                              {m.isDana && <span className="text-[9px] text-[#D4AF37] font-bold">Dana</span>}
-                            </div>
-                          ))}
-                        </td>
-                        <td className="py-2 px-2.5 text-right font-mono-num whitespace-nowrap text-white font-bold">
-                          {order.totalRingsProduced} Pcs
-                        </td>
-                        <td className="py-2 px-2.5 text-right font-mono-num whitespace-nowrap text-amber-300">
-                          {order.lastMazdoriPerRing > 0 ? formatPKR(order.lastMazdoriPerRing) : '—'}
-                        </td>
-                        <td className="py-2 px-2.5 text-right font-mono-num whitespace-nowrap font-bold text-[#D4AF37]">
-                          {order.lastCostPerRingPkr > 0 ? formatPKR(order.lastCostPerRingPkr) : '—'}
-                        </td>
-                        <td className="py-2 px-2.5 whitespace-nowrap">
-                          <span
-                            className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-bold ${
-                              order.status === 'Pending'
-                                ? 'bg-amber-950/80 border border-amber-500/50 text-amber-300'
-                                : 'bg-emerald-950/80 border border-emerald-500/50 text-emerald-300'
-                            }`}
-                          >
-                            {order.status === 'Pending' ? 'Pending' : 'Mukammal'}
-                          </span>
-                        </td>
-                        <td className="py-2 px-2.5 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openReceiveModal(order)}
-                              className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1.5 text-[10px] font-bold text-white hover:bg-emerald-500"
-                            >
-                              <ArrowDownLeft className="w-3 h-3" />
-                              Ring Wapis
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openEditModal(order)}
-                              className="rounded border border-[#243B61] bg-[#0A1628] p-1.5 text-slate-200 hover:text-white"
-                              aria-label={`Edit ${order.prodNo}`}
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            {isOwner && (
-                              <button
-                                type="button"
-                                onClick={() => setDeletingOrder(order)}
-                                className="rounded border border-red-500/40 bg-red-950/50 p-1.5 text-red-300 hover:bg-red-900/60"
-                                aria-label={`Delete ${order.prodNo}`}
+                    {filteredOrders.map((order) => {
+                      const sum = computeProductionSummary(order);
+                      const isExp = expandedOrderId === order.id;
+                      return (
+                        <React.Fragment key={order.id}>
+                          <tr className="border-b border-[#243B61]/60 hover:bg-[#0A1628]/60 align-top">
+                            <td className="py-2 px-2.5 font-mono-num whitespace-nowrap text-slate-300">{order.date}</td>
+                            <td className="py-2 px-2.5 font-mono-num font-bold text-[#D4AF37] whitespace-nowrap">
+                              {order.prodNo}
+                              {order.outputBatch && order.outputBatch !== order.prodNo && (
+                                <div className="text-[9px] text-slate-400 font-normal">Batch: {order.outputBatch}</div>
+                              )}
+                            </td>
+                            <td className="py-2 px-2.5 font-semibold text-white whitespace-nowrap">{order.karigarName}</td>
+                            <td className="py-2 px-2.5 text-white font-semibold max-w-[200px] break-words">
+                              {order.ringDesignName}
+                              {sum.isTracked && (
+                                <div className="text-[10px] text-slate-300 font-mono-num font-normal mt-0.5">
+                                  Diye: {sum.issuedPieces}p/{sum.issuedWeightGrams}g • Baqi: <strong className="text-amber-300">{sum.remainingPieces}p/{sum.remainingWeightGrams}g</strong>
+                                </div>
+                              )}
+                              {sum.totalLossPieces > 0 && (
+                                <div className="text-[10px] text-red-300 font-mono-num font-normal">
+                                  Lost/Dmg: {sum.totalLossPieces}p/{sum.totalLossWeightGrams}g
+                                </div>
+                              )}
+                              {order.receives.length > 0 && (
+                                <div className="text-[10px] text-slate-400 font-normal mt-0.5">
+                                  Stock Code: {order.receives.map((r) => r.createdRingSku).join(', ')}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2 px-2.5 space-y-1">
+                              {order.materials.map((m) => (
+                                <div key={m.id} className="flex items-center gap-1.5 whitespace-nowrap">
+                                  <span className="text-slate-200">{m.name}:</span>
+                                  <strong className="font-mono-num text-white">{m.issuedQty}</strong>
+                                  <span className={`inline-block rounded px-1 py-0.5 text-[9px] font-bold ${getUnitBadgeClasses(m.unit)}`}>
+                                    {m.unit}
+                                  </span>
+                                  {m.isDana && <span className="text-[9px] text-[#D4AF37] font-bold">Dana</span>}
+                                </div>
+                              ))}
+                            </td>
+                            <td className="py-2 px-2.5 text-right font-mono-num whitespace-nowrap text-white font-bold">
+                              {order.totalRingsProduced} Pcs
+                              {sum.receivedWeightGrams > 0 && (
+                                <div className="text-[10px] text-slate-400 font-normal">{sum.receivedWeightGrams}g</div>
+                              )}
+                            </td>
+                            <td className="py-2 px-2.5 text-right font-mono-num whitespace-nowrap text-amber-300">
+                              {order.makingRateValue
+                                ? formatMakingRateLabel(order.makingRateMode || 'per_piece', order.makingRateValue)
+                                : order.lastMazdoriPerRing > 0
+                                ? formatPKR(order.lastMazdoriPerRing)
+                                : '—'}
+                            </td>
+                            <td className="py-2 px-2.5 text-right font-mono-num whitespace-nowrap font-bold text-[#D4AF37]">
+                              {sum.perRingCostPkr > 0
+                                ? formatPKR(sum.perRingCostPkr)
+                                : order.lastCostPerRingPkr > 0
+                                ? formatPKR(order.lastCostPerRingPkr)
+                                : '—'}
+                              {sum.pendingCostNote && (
+                                <div className="text-[9px] text-amber-300 font-normal">Pending</div>
+                              )}
+                            </td>
+                            <td className="py-2 px-2.5 whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-bold ${
+                                  order.status === 'Pending'
+                                    ? 'bg-amber-950/80 border border-amber-500/50 text-amber-300'
+                                    : 'bg-emerald-950/80 border border-emerald-500/50 text-emerald-300'
+                                }`}
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                                {order.status === 'Pending' ? 'Pending' : 'Mukammal'}
+                              </span>
+                            </td>
+                            <td className="py-2 px-2.5 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => openReceiveModal(order)}
+                                  className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1.5 text-[10px] font-bold text-white hover:bg-emerald-500"
+                                >
+                                  <ArrowDownLeft className="w-3 h-3" />
+                                  Ring Wapis
+                                </button>
+                                {onAddLoss && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openLossModal(order)}
+                                    className="rounded border border-red-500/40 bg-red-950/40 px-2 py-1.5 text-[10px] font-bold text-red-200 hover:bg-red-900/50"
+                                  >
+                                    Lost/Dmg
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedOrderId(isExp ? null : order.id)}
+                                  className="rounded border border-[#D4AF37]/40 bg-[#0A1628] px-2 py-1.5 text-[10px] font-bold text-[#D4AF37]"
+                                >
+                                  {isExp ? 'Hide' : 'Detail'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(order)}
+                                  className="rounded border border-[#243B61] bg-[#0A1628] p-1.5 text-slate-200 hover:text-white"
+                                  aria-label={`Edit ${order.prodNo}`}
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                {isOwner && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeletingOrder(order)}
+                                    className="rounded border border-red-500/40 bg-red-950/50 p-1.5 text-red-300 hover:bg-red-900/60"
+                                    aria-label={`Delete ${order.prodNo}`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                          {isExp && (
+                            <tr className="bg-[#0A1628]/90 border-b border-[#243B61]">
+                              <td colSpan={10} className="p-3">
+                                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[11px]">
+                                  <div className="rounded-lg border border-[#D4AF37]/30 bg-[#13233F] p-2.5 space-y-1 font-mono-num">
+                                    <div className="font-bold text-[#D4AF37]">Auto Cost Breakdown</div>
+                                    <div className="flex justify-between"><span className="text-slate-400">Material Cost:</span><span className="text-white">{formatPKR(sum.baseMaterialOnlyPkr)}</span></div>
+                                    <div className="flex justify-between"><span className="text-slate-400">Dana Cost:</span><span className="text-white">{formatPKR(sum.danaCostPkr)}</span></div>
+                                    <div className="flex justify-between"><span className="text-slate-400">Total Making:</span><span className="text-amber-300">{formatPKR(sum.totalMakingPkr)}</span></div>
+                                    {sum.extraLossPkr > 0 && <div className="flex justify-between"><span className="text-red-300">Extra Lost/Damage:</span><span className="text-red-300">{formatPKR(sum.extraLossPkr)}</span></div>}
+                                    <div className="flex justify-between border-t border-[#243B61] pt-1 font-bold"><span className="text-white">Total Cost:</span><span className="text-white">{formatPKR(sum.totalCostPkr)}</span></div>
+                                    <div className="flex justify-between"><span className="text-slate-400">Good Received:</span><span className="text-emerald-300">{sum.receivedPieces} Pcs</span></div>
+                                    <div className="flex justify-between font-bold text-[#D4AF37]"><span>Per Ring Cost:</span><span>{sum.perRingCostPkr > 0 ? formatPKR(sum.perRingCostPkr) : '—'}</span></div>
+                                    {sum.lossImpactPerRingPkr > 0 && (
+                                      <div className="text-[10px] text-red-300">Lost/Damage se +{formatPKR(sum.lossImpactPerRingPkr)} / ring cost barhi.</div>
+                                    )}
+                                    {sum.pendingCostNote && (
+                                      <div className="text-[10px] text-amber-300">{sum.pendingCostNote}</div>
+                                    )}
+                                  </div>
+
+                                  <div className="rounded-lg border border-[#243B61] bg-[#13233F] p-2.5 space-y-1.5">
+                                    <div className="flex items-center justify-between">
+                                      <span className="font-bold text-emerald-300">Received Entries ({order.receives.length})</span>
+                                      {onUpdateMakingRate && (
+                                        <button type="button" onClick={() => openRateModal(order)} className="text-[10px] font-bold text-[#D4AF37] underline">Rate Badlo</button>
+                                      )}
+                                    </div>
+                                    {order.receives.length === 0 ? (
+                                      <div className="text-slate-400 text-[10px]">Abhi koi receive entry nahi.</div>
+                                    ) : (
+                                      order.receives.map((r) => (
+                                        <div key={r.id} className="flex items-center justify-between gap-2 text-[10px] font-mono-num">
+                                          <span className="text-slate-200">{r.date}: {r.ringsProduced}p{r.receivedWeightGrams ? `/${r.receivedWeightGrams}g` : ''} • {formatPKR(r.mazdoriTotalPkr)}</span>
+                                          {isOwner && onDeleteReceive && (
+                                            <button type="button" onClick={() => void onDeleteReceive(order.id, r.id)} className="text-red-300 underline">Delete</button>
+                                          )}
+                                        </div>
+                                      ))
+                                    )}
+                                    {(order.makingRateHistory || []).length > 0 && (
+                                      <div className="border-t border-[#243B61] pt-1.5 space-y-0.5">
+                                        <div className="text-[10px] font-bold text-amber-300">Making Rate History</div>
+                                        {order.makingRateHistory!.map((h) => (
+                                          <div key={h.id} className="text-[10px] text-slate-300 font-mono-num">
+                                            {h.changedAt}: {formatMakingRateLabel(h.rateMode, h.rateValue)}{h.note ? ` (${h.note})` : ''}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  <div className="rounded-lg border border-red-500/30 bg-[#13233F] p-2.5 space-y-1.5">
+                                    <div className="font-bold text-red-300">Lost / Damage ({(order.losses || []).length})</div>
+                                    {(order.losses || []).length === 0 ? (
+                                      <div className="text-slate-400 text-[10px]">Koi Lost/Damage entry nahi.</div>
+                                    ) : (
+                                      order.losses!.map((l) => (
+                                        <div key={l.id} className="flex items-center justify-between gap-2 text-[10px] font-mono-num">
+                                          <span className="text-red-200">{l.date} [{l.kind === 'lost' ? 'Lost' : 'Damage'}]: {l.pieces}p/{l.weightGrams}g — {l.reason}</span>
+                                          {isOwner && onDeleteLoss && (
+                                            <button type="button" onClick={() => void onDeleteLoss(order.id, l.id)} className="text-red-300 underline">Delete</button>
+                                          )}
+                                        </div>
+                                      ))
+                                    )}
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -890,6 +1304,16 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
                       <div className="text-amber-200 font-bold mt-0.5">
                         {l.heldGram}g • {l.heldPcs} Pcs
                       </div>
+                      {(l.remainingOrderPieces > 0 || l.remainingOrderWeightGrams > 0) && (
+                        <div className="text-[10px] text-amber-300">
+                          Order Baqi: {l.remainingOrderPieces} Pcs / {l.remainingOrderWeightGrams}g
+                        </div>
+                      )}
+                      {(l.lostPieces > 0 || l.lostWeightGrams > 0) && (
+                        <div className="text-[10px] text-red-300">
+                          Lost/Damage: {l.lostPieces} Pcs / {l.lostWeightGrams}g
+                        </div>
+                      )}
                       {(l.wastageGram > 0 || l.wastagePcs > 0) && (
                         <div className="text-[10px] text-red-300">
                           Wastage: {l.wastageGram}g • {l.wastagePcs} Pcs
@@ -924,10 +1348,18 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
                                   ? 'bg-sky-950 text-sky-300 border border-sky-500/40'
                                   : h.type === 'receive'
                                   ? 'bg-emerald-950 text-emerald-300 border border-emerald-500/40'
+                                  : h.type === 'loss'
+                                  ? 'bg-red-950 text-red-300 border border-red-500/40'
                                   : 'bg-amber-950 text-amber-300 border border-amber-500/40'
                               }`}
                             >
-                              {h.type === 'issue' ? 'Maal Diya' : h.type === 'receive' ? 'Ring Aayi' : 'Payment'}
+                              {h.type === 'issue'
+                                ? 'Maal Diya'
+                                : h.type === 'receive'
+                                ? 'Ring Aayi'
+                                : h.type === 'loss'
+                                ? 'Lost/Damage'
+                                : 'Payment'}
                             </span>
                             <span className="text-slate-200">{h.summary}</span>
                           </div>
@@ -1036,6 +1468,68 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
                   placeholder="e.g. Aqeeq Oval Silver Ring Design #12"
                   className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs text-white min-h-[40px]"
                   required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-[#D4AF37] font-semibold mb-1">Issued Pieces (Lazmi) *</label>
+                <input
+                  type="number"
+                  step="any"
+                  min="1"
+                  value={issuePieces}
+                  onChange={(e) => setIssuePieces(e.target.value)}
+                  placeholder="e.g. 100"
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs font-mono-num text-white min-h-[40px]"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-[#D4AF37] font-semibold mb-1">Issued Weight Gram (Lazmi) *</label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0.01"
+                  value={issueWeightGrams}
+                  onChange={(e) => setIssueWeightGrams(e.target.value)}
+                  placeholder="e.g. 500"
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs font-mono-num text-white min-h-[40px]"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">Making Rate Mode *</label>
+                <select
+                  value={issueMakingMode}
+                  onChange={(e) => setIssueMakingMode(e.target.value as MakingRateMode)}
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs text-white min-h-[40px]"
+                >
+                  <option value="per_piece">Per Piece (PKR)</option>
+                  <option value="per_gram">Per Gram (PKR)</option>
+                  <option value="total">Total Lump Sum (PKR)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">Making Rate (PKR) *</label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0.01"
+                  value={issueMakingRate}
+                  onChange={(e) => setIssueMakingRate(e.target.value)}
+                  placeholder="e.g. 100"
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs font-mono-num text-white min-h-[40px]"
+                  required
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs text-slate-300 mb-1">Batch # (Optional)</label>
+                <input
+                  type="text"
+                  value={issueBatch}
+                  onChange={(e) => setIssueBatch(e.target.value)}
+                  placeholder="Khali chhorein to PRD-XXX khud banega"
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs text-white min-h-[38px]"
                 />
               </div>
             </div>
@@ -1216,7 +1710,17 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {(() => {
+              const s = computeProductionSummary(receivingOrder);
+              if (!s.isTracked) return null;
+              return (
+                <div className="rounded-lg border border-amber-500/40 bg-amber-950/20 px-3 py-2 text-[11px] font-mono-num text-amber-200">
+                  Baqi Balance: <strong>{s.remainingPieces} Pieces</strong> / <strong>{s.remainingWeightGrams} Gram</strong> (Diye: {s.issuedPieces}p/{s.issuedWeightGrams}g • Received: {s.receivedPieces}p/{s.receivedWeightGrams}g • Lost/Dmg: {s.totalLossPieces}p/{s.totalLossWeightGrams}g)
+                </div>
+              );
+            })()}
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-[11px] text-slate-300 mb-1">Date</label>
                 <input
@@ -1227,20 +1731,46 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-slate-300 mb-1">Kitni Ring Bani (Pcs) *</label>
+                <label className="block text-[11px] text-slate-300 mb-1">Received Pieces *</label>
                 <input
                   type="number"
                   step="any"
                   min="1"
                   value={rcvRings}
                   onChange={(e) => setRcvRings(e.target.value)}
-                  placeholder="e.g. 200"
+                  placeholder="e.g. 95"
                   className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-2.5 py-2 text-xs font-mono-num text-white"
                   required
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-slate-300 mb-1">Mazdori / Ring (PKR) *</label>
+                <label className="block text-[11px] text-[#D4AF37] mb-1">Received Weight (Gram) *</label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={rcvWeightGrams}
+                  onChange={(e) => setRcvWeightGrams(e.target.value)}
+                  placeholder="e.g. 475"
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-2.5 py-2 text-xs font-mono-num text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-300 mb-1">Making Mode</label>
+                <select
+                  value={rcvMakingMode}
+                  onChange={(e) => setRcvMakingMode(e.target.value as MakingRateMode)}
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-2.5 py-2 text-xs text-white"
+                >
+                  <option value="per_piece">Per Piece</option>
+                  <option value="per_gram">Per Gram</option>
+                  <option value="total">Total</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-300 mb-1">
+                  Making Rate ({rcvMakingMode === 'per_gram' ? '/g' : rcvMakingMode === 'total' ? 'Total' : '/Pc'}) *
+                </label>
                 <input
                   type="number"
                   step="any"
@@ -1398,7 +1928,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
                 </div>
               </div>
               <p className="text-[10px] text-slate-400">
-                Save karte hi ye ring Inventory me <strong>Angoothi</strong> category me add hogi (alag mazdori/cost ka alag code banega).
+                Save karte hi ye ring Inventory me <strong>Ring</strong> category me add hogi (alag mazdori/cost ka alag code banega).
               </p>
             </div>
 
@@ -1648,6 +2178,174 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
               </button>
               <button type="submit" disabled={isBusy} className="rounded-lg bg-[#D4AF37] px-4 py-2 text-xs font-bold text-[#0A1628] disabled:opacity-60">
                 {isBusy ? 'Saving...' : 'Save Payment'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {/* MODAL 6: LOST / DAMAGE ENTRY */}
+      {lossOrder && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleSubmitLoss}
+            className="w-full max-w-md rounded-xl border border-red-500/50 bg-[#13233F] p-5 space-y-3 shadow-2xl"
+          >
+            <div className="flex items-start justify-between">
+              <div>
+                <h3 className="text-base font-bold text-white">Lost / Damage Entry — {lossOrder.prodNo}</h3>
+                <p className="text-[11px] text-slate-300">Ye stock me add nahi hoga — sirf loss &amp; cost me shamil hoga.</p>
+              </div>
+              <button type="button" onClick={() => setLossOrder(null)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">Type *</label>
+                <select
+                  value={lossKind}
+                  onChange={(e) => setLossKind(e.target.value as 'lost' | 'damage')}
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs text-white"
+                >
+                  <option value="lost">Lost (Gum Hua)</option>
+                  <option value="damage">Damage (Toot/Kharab)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-300 mb-1">Date</label>
+                <input
+                  type="text"
+                  value={lossDate}
+                  onChange={(e) => setLossDate(e.target.value)}
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs font-mono-num text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-red-300 mb-1">Pieces</label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={lossPieces}
+                  onChange={(e) => setLossPieces(e.target.value)}
+                  placeholder="e.g. 5"
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs font-mono-num text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-red-300 mb-1">Weight (Gram)</label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={lossWeightGrams}
+                  onChange={(e) => setLossWeightGrams(e.target.value)}
+                  placeholder="e.g. 25"
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs font-mono-num text-white"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="block text-xs text-slate-300 mb-1">Extra Direct Loss PKR (Optional)</label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={lossAmountPkr}
+                  onChange={(e) => setLossAmountPkr(e.target.value)}
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs font-mono-num text-white"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="block text-xs text-slate-300 mb-1">Wajah (Reason) *</label>
+                <input
+                  type="text"
+                  value={lossReason}
+                  onChange={(e) => setLossReason(e.target.value)}
+                  placeholder="e.g. Casting toot gayi / stone gum hua"
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs text-white"
+                  required
+                />
+              </div>
+            </div>
+            {lossErr && (
+              <p className="text-xs text-red-300 bg-red-950/60 border border-red-500/40 rounded-lg px-3 py-2" role="alert">
+                {lossErr}
+              </p>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" onClick={() => setLossOrder(null)} className="rounded-lg border border-[#243B61] bg-[#0A1628] px-4 py-2 text-xs font-bold text-slate-200">
+                Cancel
+              </button>
+              <button type="submit" disabled={isBusy} className="rounded-lg bg-red-600 px-4 py-2 text-xs font-bold text-white disabled:opacity-60">
+                {isBusy ? 'Saving...' : 'Save Lost / Damage'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL 7: MAKING RATE UPDATE (WITH HISTORY) */}
+      {rateOrder && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleSubmitRateUpdate}
+            className="w-full max-w-sm rounded-xl border border-[#D4AF37]/50 bg-[#13233F] p-5 space-y-3 shadow-2xl"
+          >
+            <h3 className="text-base font-bold text-white">Making Rate Badlo — {rateOrder.prodNo}</h3>
+            <p className="text-[11px] text-slate-300">Purana rate delete nahi hoga — history me dono rates nazar aayenge.</p>
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">Mode</label>
+              <select
+                value={rateModeInput}
+                onChange={(e) => setRateModeInput(e.target.value as MakingRateMode)}
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs text-white"
+              >
+                <option value="per_piece">Per Piece (PKR)</option>
+                <option value="per_gram">Per Gram (PKR)</option>
+                <option value="total">Total Lump Sum (PKR)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">Naya Rate (PKR) *</label>
+              <input
+                type="number"
+                step="any"
+                min="0.01"
+                value={rateValueInput}
+                onChange={(e) => setRateValueInput(e.target.value)}
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs font-mono-num text-white"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">Note (Optional)</label>
+              <input
+                type="text"
+                value={rateNoteInput}
+                onChange={(e) => setRateNoteInput(e.target.value)}
+                placeholder="Wajah likhein..."
+                className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs text-white"
+              />
+            </div>
+            {rateErr && (
+              <p className="text-xs text-red-300 bg-red-950/60 border border-red-500/40 rounded-lg px-3 py-2" role="alert">
+                {rateErr}
+              </p>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" onClick={() => setRateOrder(null)} className="rounded-lg border border-[#243B61] bg-[#0A1628] px-4 py-2 text-xs font-bold text-slate-200">
+                Cancel
+              </button>
+              <button type="submit" disabled={isBusy} className="rounded-lg bg-[#D4AF37] px-4 py-2 text-xs font-bold text-[#0A1628] disabled:opacity-60">
+                {isBusy ? 'Saving...' : 'Save Rate'}
               </button>
             </div>
           </form>

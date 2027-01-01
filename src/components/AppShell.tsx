@@ -8,7 +8,10 @@ import {
   CalendarCheck,
   Check,
   ChevronDown,
+  Clock,
   Copy,
+  CreditCard,
+  Crown,
   FileText,
   Gem,
   Globe,
@@ -43,10 +46,21 @@ import type {
   UserAccount,
 } from '../types/abms';
 import { canUserViewSaleReturn } from '../utils/calculations';
+import type { LiveSyncStatus } from '../utils/realtimeSync';
+import {
+  canAccessOwnerSubscriptionPanel,
+  isSubscriptionExemptOwner,
+} from '../utils/subscription';
 import { getTranslations, translateScreenLabel, usePopupBackGuard } from '../utils/i18n';
 import { useOnlineStatus } from '../hooks/usePWAInstall';
 import { PWAInstallButton } from './PWAInstallButton';
 import { LanguageToggle, ThemeToggle } from './ThemeLangControls';
+
+interface TrialBannerInfo {
+  text: string;
+  urgent: boolean;
+  onSubscribe: () => void;
+}
 
 interface AppShellProps {
   companySettings: CompanySettings;
@@ -56,6 +70,8 @@ interface AppShellProps {
   fontSize: FontSizeOption;
   language: LanguageOption;
   theme: ThemeMode;
+  trialBanner?: TrialBannerInfo | null;
+  liveSyncStatus?: LiveSyncStatus;
   onFontSizeChange: (size: FontSizeOption) => void;
   onLanguageChange: (lang: LanguageOption) => void;
   onToggleTheme: () => void;
@@ -89,6 +105,8 @@ const NAV_ITEMS: {
   { id: 'customer', icon: UserCheck },
   { id: 'chat', icon: MessageSquare },
   { id: 'news_rates', icon: Newspaper },
+  { id: 'subscription', icon: CreditCard },
+  { id: 'owner_subscriptions', icon: Crown },
   { id: 'settings', icon: Settings },
   { id: 'online', icon: Globe },
 ];
@@ -101,6 +119,8 @@ export const AppShell: React.FC<AppShellProps> = ({
   fontSize,
   language,
   theme,
+  trialBanner,
+  liveSyncStatus,
   onFontSizeChange,
   onLanguageChange,
   onToggleTheme,
@@ -202,6 +222,12 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const allowedItems = NAV_ITEMS.filter((item) => {
     if (item.id === 'online' && !onlineActive) return false;
+    if (item.id === 'owner_subscriptions') {
+      return canAccessOwnerSubscriptionPanel(currentUser.email);
+    }
+    if (item.id === 'subscription') {
+      return !isSubscriptionExemptOwner(currentUser.email);
+    }
     if (item.id === 'settings') return true;
     if (item.id === 'news_rates') return true;
     if (item.id === 'rozana_entry') return true;
@@ -507,6 +533,30 @@ export const AppShell: React.FC<AppShellProps> = ({
             </div>
           </div>
         </header>
+
+        {trialBanner && (
+          <div
+            role="status"
+            data-testid="free-trial-banner"
+            className={`no-print px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-bold border-b ${
+              trialBanner.urgent
+                ? 'bg-red-950/90 border-red-500/60 text-red-100'
+                : 'bg-amber-950/85 border-[#D4AF37]/50 text-[#F5E6B3]'
+            }`}
+          >
+            <span className="inline-flex items-center gap-2">
+              <Clock className="w-4 h-4 shrink-0 text-[#D4AF37]" />
+              <span>{trialBanner.text}</span>
+            </span>
+            <button
+              type="button"
+              onClick={trialBanner.onSubscribe}
+              className="rounded-lg bg-[#D4AF37] px-3 py-1 text-xs font-extrabold text-[#0A1628] hover:bg-[#c5a02e] shrink-0 cursor-pointer"
+            >
+              Abhi Subscribe Karo
+            </button>
+          </div>
+        )}
 
         <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
           {children}

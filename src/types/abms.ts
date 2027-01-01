@@ -18,7 +18,9 @@ export type ScreenId =
   | 'invoice_panel'
   | 'ledger_assistant'
   | 'birthstone_zaicha'
-  | 'production';
+  | 'production'
+  | 'subscription'
+  | 'owner_subscriptions';
 
 export type RozanaTabId =
   | 'cash_sale'
@@ -275,6 +277,7 @@ export interface PurchaseRecord {
   costPkr: number;
   totalCostPkr: number;
   salePricePkr: number;
+  vendorId?: string;
   supplier: string;
   paymentMethod: PaymentMethod;
   paidAmount: number;
@@ -797,11 +800,35 @@ export interface ProductionReceiveLineDelta {
   qty: number;
 }
 
+export type MakingRateMode = 'per_piece' | 'per_gram' | 'total';
+
+export interface ProductionMakingRateHistoryEntry {
+  id: string;
+  rateMode: MakingRateMode;
+  rateValue: number; // PKR
+  changedAt: string; // DD.MM.YYYY
+  note?: string;
+}
+
+export interface ProductionLossRecord {
+  id: string;
+  date: string; // DD.MM.YYYY
+  kind: 'lost' | 'damage';
+  pieces: number;
+  weightGrams: number;
+  lossAmountPkr: number; // Extra direct PKR loss (optional; 0 when material loss is absorbed across good rings)
+  reason: string;
+  createdAtMs: number;
+}
+
 export interface ProductionReceiveRecord {
   id: string;
   date: string; // DD.MM.YYYY
   ringsProduced: number; // Pcs
-  mazdoriPerRing: number; // PKR per ring
+  receivedWeightGrams?: number; // Weight received (Grams)
+  mazdoriPerRing: number; // PKR effective rate per ring
+  makingRateMode?: MakingRateMode;
+  makingRateValue?: number;
   danaPerRing: number;
   danaRateUsed: number; // PKR per dana
   totalDanaQtyUsed: number;
@@ -830,8 +857,14 @@ export interface ProductionOrder {
   karigarName: string;
   ringDesignName: string;
   status: ProductionStatus;
+  issuedPieces?: number;
+  issuedWeightGrams?: number;
+  makingRateMode?: MakingRateMode;
+  makingRateValue?: number;
+  makingRateHistory?: ProductionMakingRateHistoryEntry[];
   materials: ProductionMaterialLine[];
   receives: ProductionReceiveRecord[];
+  losses?: ProductionLossRecord[];
   totalRingsProduced: number;
   totalMazdoriPkr: number;
   lastMazdoriPerRing: number;

@@ -1,6 +1,14 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, onAuthStateChanged, signInWithPopup, type Auth } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
 import rawAppletConfig from '../../firebase-applet-config.json';
 
 /**
@@ -59,7 +67,18 @@ if (isFirebaseConfigured) {
       'firestoreDatabaseId' in activeConfig && typeof activeConfig.firestoreDatabaseId === 'string'
         ? activeConfig.firestoreDatabaseId
         : undefined;
-    dbInstance = firestoreDbId ? getFirestore(app, firestoreDbId) : getFirestore(app);
+    try {
+      const settings = {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      };
+      dbInstance = firestoreDbId
+        ? initializeFirestore(app, settings, firestoreDbId)
+        : initializeFirestore(app, settings);
+    } catch {
+      dbInstance = firestoreDbId ? getFirestore(app, firestoreDbId) : getFirestore(app);
+    }
     googleProviderInstance = new GoogleAuthProvider();
     googleProviderInstance.addScope('https://www.googleapis.com/auth/gmail.send');
     googleProviderInstance.setCustomParameters({ prompt: 'select_account' });

@@ -50,12 +50,15 @@ import {
   deletePaymentAccountFromFirestore,
   deletePurchaseFromFirestore,
   deleteRozanaEntryFromFirestore,
+  executeQueuedSyncOperation,
   findLocalOwnerUserMatch,
   loadDatabaseForAccount,
+  getActiveWorkspaceId,
   loadLocalDatabase,
   pushWorkspaceSnapshotToFirestore,
   saveLocalDatabase,
   setActiveWorkspaceContext,
+  subscribeToWorkspaceRealtime,
   syncCashOpeningToFirestore,
   syncConsignmentServiceToFirestore,
   syncCostAuditToFirestore,
@@ -77,6 +80,17 @@ import {
   syncSaleInvoiceToFirestore,
   syncStockAdjustmentToFirestore,
 } from './services/storageService';
+import {
+  computeDatabaseSyncDiff,
+  dequeueConfirmedOperations,
+  enqueueSyncOperations,
+  loadOfflineSyncQueue,
+  mergeRemoteCollectionById,
+  saveOfflineSyncQueue,
+  type LiveSyncStatus,
+  type QueuedSyncOperation,
+  type SyncConflictInfo,
+} from './utils/realtimeSync';
 import type {
   ABMSDatabase,
   CarryInvoice,
@@ -122,7 +136,9 @@ import type { ExcelImportMode } from './types/abms';
 import { hashPassword, verifyPassword } from './utils/authCrypto';
 import {
   applyCreateSaleReturn,
+  applyDeletePurchase,
   applyDispatchInvoice,
+  applyEditPurchaseUpdate,
   applyStaffPermissionUpdate,
   applyUpdateInvoiceDeliveryDate,
   canUserDispatch,
@@ -130,7 +146,9 @@ import {
   deductInventoryForCarryInvoice,
   generateNextInvoiceNo,
   getSaleGrandTotal,
+  linkLegacyPurchaseToVendor,
   moveSubCategoryItems,
+  partitionLegacyPurchases,
   repairMisplacedCourierInPaid,
   restoreInventoryForCarryInvoice,
 } from './utils/calculations';
@@ -165,11 +183,23 @@ import {
   removeDuplicateNa221,
 } from './utils/purchaseDedupe';
 import {
+  linkNaGemsBatchToVendor,
+  NA_GEMS_ANGOOTHI_TO_RING_SYNC_KEY,
+  NA_GEMS_BATCH_VENDOR_LINK_SYNC_KEY,
+  runNaGemsAngoothiToRing,
+  runNaGemsBatchVendorAutoLink,
+  type BatchVendorResolution,
+} from './utils/naGemsTargetedUpdates';
+import {
+  applyAddProductionLoss,
   applyCreateProductionOrder,
+  applyDeleteProductionLoss,
   applyDeleteProductionOrder,
+  applyDeleteProductionReceive,
   applyEditProductionOrder,
   applyKarigarPayment,
   applyReceiveProduction,
+  applyUpdateProductionMakingRate,
 } from './utils/production';
 import {
   createEmptyWorkspaceDatabase,
@@ -187,6 +217,25 @@ import {
   applyCreateStockAdjustment,
   getActiveSaleReturns,
 } from './utils/stockMovements';
+import {
+  canAccessOwnerSubscriptionPanel,
+  evaluateSubscriptionAccess,
+  isSubscriptionExemptOwner,
+  shouldTriggerAdForAuditAction,
+  type CompanySubscriptionRecord,
+  type PendingPlanRequest,
+  type SubscriptionPricing,
+} from './utils/subscription';
+import {
+  ensureCompanySubscription,
+  fetchAuthoritativeNowMs,
+  fetchSubscriptionPricing,
+  readCachedPricing,
+  submitSubscriptionPlanRequest,
+} from './services/subscriptionService';
+import { SubscriptionScreen } from './components/SubscriptionScreen';
+import { YearlyOfferAdModal } from './components/YearlyOfferAdModal';
+import { OwnerSubscriptionPanel } from './components/OwnerSubscriptionPanel';
 
 const SESSION_KEY = 'abms_active_user_email_v1';
 const PREF_FONT_KEY = 'abms_font_size_v1';
@@ -346,7 +395,21 @@ function ABMSAppContent() {
   const [showManual, setShowManual] = useState(false);
   const [qrBanner, setQrBanner] = useState<string>('');
   const [excelErrorBanner, setExcelErrorBanner] = useState<string>('');
+  const [naGemsVendorReview, setNaGemsVendorReview] = useState<BatchVendorResolution[]>([]);
+  const [linkingBatchVendor, setLinkingBatchVendor] = useState<string>('');
+  const naGemsVendorDismissedRef = useRef<Set<string>>(new Set());
+  const naGemsAutoHealBusyRef = useRef<boolean>(false);
   const [updateAvailableVersion, setUpdateAvailableVersion] = useState<string | null>(null);
+  const [serverNowMs, setServerNowMs] = useState<number>(() => Date.now());
+  const [subscriptionPricing, setSubscriptionPricing] = useState<SubscriptionPricing>(() =>
+    readCachedPricing(),
+  );
+  const [subscriptionRecord, setSubscriptionRecord] = useState<CompanySubscriptionRecord | null>(
+    null,
+  );
+  const [showYearlyAdModal, setShowYearlyAdModal] = useState(false);
+  const shownLoginAdForEmailRef = useRef<string | null>(null);
+  const showYearlyAdAllowedRef = useRef(false);
   const [updateInProgress, setUpdateInProgress] = useState(false);
   const updateRequiredRef = useRef<boolean>(false);
   const [updatedVersionNotice, setUpdatedVersionNotice] = useState<string | null>(() => {
@@ -388,8 +451,571 @@ function ABMSAppContent() {
     [db.users],
   );
 
-  // Persist database changes locally and sync to Firestore when authenticated
+  const isNaGemsOwnerWorkspace = useMemo(() => {
+    const email = currentUser?.email?.trim().toLowerCase() || '';
+    if (!email) return false;
+    return isOwnerEmail(email) || Boolean(findLocalOwnerUserMatch(email));
+  }, [currentUser?.email]);
+
+  const subscriptionEval = useMemo(
+    () =>
+      evaluateSubscriptionAccess(
+        subscriptionRecord,
+        serverNowMs,
+        currentUser?.email,
+        subscriptionPricing,
+      ),
+    [subscriptionRecord, serverNowMs, currentUser?.email, subscriptionPricing],
+  );
+  showYearlyAdAllowedRef.current = subscriptionEval.showYearlyAd;
+
+  const refreshSubscriptionState = async (showAdOnLogin = false) => {
+    const email = currentUser?.email?.trim().toLowerCase() || '';
+    if (!email) return;
+    const [nowMs, livePricing] = await Promise.all([
+      fetchAuthoritativeNowMs(),
+      fetchSubscriptionPricing(),
+    ]);
+    setServerNowMs(nowMs);
+    setSubscriptionPricing(livePricing);
+
+    if (isSubscriptionExemptOwner(email)) {
+      setSubscriptionRecord(null);
+      setShowYearlyAdModal(false);
+      return;
+    }
+
+    const wsId = getActiveWorkspaceId();
+    const rec = await ensureCompanySubscription({
+      workspaceId: wsId,
+      companyName: db.settings.companyName || currentUser?.name || 'Shop',
+      ownerName: db.settings.ownerName || currentUser?.name || 'Owner',
+      ownerEmail: email,
+      ownerPhone: db.settings.phone || '',
+      isWorkspaceOwnerRole: currentUser?.role === 'Owner',
+      nowMs,
+    });
+    setSubscriptionRecord(rec);
+    const ev = evaluateSubscriptionAccess(rec, nowMs, email, livePricing);
+    if (!ev.showYearlyAd) {
+      setShowYearlyAdModal(false);
+    } else if (showAdOnLogin && shownLoginAdForEmailRef.current !== email) {
+      shownLoginAdForEmailRef.current = email;
+      window.setTimeout(() => setShowYearlyAdModal(true), 250);
+    }
+  };
+
+  useEffect(() => {
+    if (!currentUser?.email) {
+      shownLoginAdForEmailRef.current = null;
+      setShowYearlyAdModal(false);
+      setSubscriptionRecord(null);
+      return;
+    }
+    void refreshSubscriptionState(true);
+    const interval = window.setInterval(() => {
+      void refreshSubscriptionState(false);
+    }, 5 * 60 * 1000);
+    return () => window.clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.email]);
+
+  const handleRequestSubscriptionPlan = async (
+    plan: Exclude<PendingPlanRequest, 'none'>,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const wsId = getActiveWorkspaceId();
+    const nowMs = await fetchAuthoritativeNowMs();
+    setServerNowMs(nowMs);
+    const res = await submitSubscriptionPlanRequest({ workspaceId: wsId, plan, nowMs });
+    if (res.record) setSubscriptionRecord(res.record);
+    return { ok: res.ok, error: res.error };
+  };
+
+  // Live auto-publish, auto-sync, persistent offline queue & conflict tracking
+  const syncQueueRef = useRef<QueuedSyncOperation[]>(loadOfflineSyncQueue());
+  const isFlushingSyncRef = useRef(false);
+  const dbRef = useRef<ABMSDatabase>(db);
+  const remoteNoticeTimerRef = useRef<number | null>(null);
+  const [remoteUpdateNotice, setRemoteUpdateNotice] = useState<SyncConflictInfo | null>(null);
+  const [liveSyncStatus, setLiveSyncStatus] = useState<LiveSyncStatus>(() => ({
+    kind:
+      typeof navigator !== 'undefined' && !navigator.onLine
+        ? 'offline_pending'
+        : syncQueueRef.current.length > 0
+        ? 'syncing'
+        : 'saved',
+    pendingCount: syncQueueRef.current.length,
+  }));
+
+  useEffect(() => {
+    dbRef.current = db;
+  }, [db]);
+
+  const showRemoteConflictNotice = useCallback((info: SyncConflictInfo) => {
+    setRemoteUpdateNotice(info);
+    setLiveSyncStatus((prev) => ({ ...prev, lastRemoteChange: info }));
+    if (remoteNoticeTimerRef.current) {
+      window.clearTimeout(remoteNoticeTimerRef.current);
+    }
+    remoteNoticeTimerRef.current = window.setTimeout(() => {
+      setRemoteUpdateNotice(null);
+    }, 5000);
+  }, []);
+
+  const flushOfflineSyncQueue = useCallback(async () => {
+    if (isFlushingSyncRef.current) return;
+    if (syncQueueRef.current.length === 0) {
+      setLiveSyncStatus((prev) => ({
+        ...prev,
+        kind: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline_pending' : 'saved',
+        pendingCount: 0,
+      }));
+      return;
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setLiveSyncStatus((prev) => ({
+        ...prev,
+        kind: 'offline_pending',
+        pendingCount: syncQueueRef.current.length,
+      }));
+      return;
+    }
+    if (!isFirebaseConfigured || !auth?.currentUser || !auth.currentUser.emailVerified) {
+      setLiveSyncStatus((prev) => ({
+        ...prev,
+        kind: 'saved',
+        pendingCount: 0,
+        lastSavedAt: formatPKTDateTime(),
+      }));
+      return;
+    }
+
+    isFlushingSyncRef.current = true;
+    setLiveSyncStatus((prev) => ({
+      ...prev,
+      kind: 'syncing',
+      pendingCount: syncQueueRef.current.length,
+    }));
+
+    const batch = [...syncQueueRef.current];
+    const confirmed: QueuedSyncOperation[] = [];
+    let encounteredOfflineOrError = false;
+
+    for (const op of batch) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        encounteredOfflineOrError = true;
+        break;
+      }
+      try {
+        await executeQueuedSyncOperation(op, dbRef.current);
+        confirmed.push(op);
+      } catch {
+        encounteredOfflineOrError = true;
+      }
+    }
+
+    if (confirmed.length > 0) {
+      syncQueueRef.current = dequeueConfirmedOperations(syncQueueRef.current, confirmed);
+      saveOfflineSyncQueue(syncQueueRef.current);
+    }
+
+    isFlushingSyncRef.current = false;
+    const remaining = syncQueueRef.current.length;
+    const isNowOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    setLiveSyncStatus((prev) => ({
+      ...prev,
+      kind: isNowOffline || encounteredOfflineOrError || remaining > 0 ? 'offline_pending' : 'saved',
+      pendingCount: remaining,
+      lastSavedAt: remaining === 0 ? formatPKTDateTime() : prev.lastSavedAt,
+      lastSavedBy:
+        remaining === 0
+          ? currentUser?.name || dbRef.current.settings.ownerName || 'User'
+          : prev.lastSavedBy,
+    }));
+  }, [currentUser?.name]);
+
+  // Listen to browser online/offline transitions to auto-flush queued edits the instant internet returns
+  useEffect(() => {
+    const handleOnline = () => {
+      void flushOfflineSyncQueue();
+    };
+    const handleOffline = () => {
+      setLiveSyncStatus((prev) => ({
+        ...prev,
+        kind: 'offline_pending',
+        pendingCount: syncQueueRef.current.length,
+      }));
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    if (navigator.onLine && syncQueueRef.current.length > 0) {
+      void flushOfflineSyncQueue();
+    }
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      if (remoteNoticeTimerRef.current) {
+        window.clearTimeout(remoteNoticeTimerRef.current);
+      }
+    };
+  }, [flushOfflineSyncQueue]);
+
+  // Attach real-time Firestore onSnapshot listeners so changes from ANY phone, staff, or PC appear live without refresh
+  useEffect(() => {
+    if (!isFirebaseConfigured || !auth?.currentUser || !currentUser?.email) return;
+    const wsId = getActiveWorkspaceId();
+    if (!wsId) return;
+    const myName = currentUser.name || dbRef.current.settings.ownerName || '';
+
+    const unsubscribe = subscribeToWorkspaceRealtime(wsId, {
+      onWorkspaceDoc: (wsData, fromCache) => {
+        if (fromCache && !navigator.onLine) return;
+        const remoteModBy = typeof wsData.lastModifiedBy === 'string' ? wsData.lastModifiedBy.trim() : '';
+        const remoteModAt = typeof wsData.lastModifiedAt === 'string' ? wsData.lastModifiedAt : '';
+        const remoteModMs = typeof wsData.lastModifiedAtMs === 'number' ? wsData.lastModifiedAtMs : 0;
+        const hasPendingWs = syncQueueRef.current.some((q) => q.collection === 'workspace');
+        if (hasPendingWs) return;
+
+        setDb((prev) => {
+          const nextSettings = {
+            ...prev.settings,
+            ...(typeof wsData.companyName === 'string' && wsData.companyName ? { companyName: wsData.companyName } : {}),
+            ...(typeof wsData.subtitle === 'string' ? { subtitle: wsData.subtitle } : {}),
+            ...(typeof wsData.ownerName === 'string' && wsData.ownerName ? { ownerName: wsData.ownerName } : {}),
+            ...(typeof wsData.address === 'string' ? { address: wsData.address } : {}),
+            ...(typeof wsData.phone === 'string' ? { phone: wsData.phone } : {}),
+            ...(typeof wsData.email === 'string' ? { email: wsData.email } : {}),
+            ...(typeof wsData.city === 'string' ? { city: wsData.city } : {}),
+            ...(typeof wsData.ntnGst === 'string' ? { ntnGst: wsData.ntnGst } : {}),
+            ...(typeof wsData.logoUrl === 'string' ? { logoUrl: wsData.logoUrl } : {}),
+            ...(typeof wsData.rmbRate === 'number' ? { rmbRate: wsData.rmbRate } : {}),
+            ...(typeof wsData.lowStockLimit === 'number' ? { lowStockLimit: wsData.lowStockLimit } : {}),
+            ...(typeof wsData.defaultCourierCharges === 'number'
+              ? { defaultCourierCharges: wsData.defaultCourierCharges }
+              : {}),
+          };
+          const nextMasterData =
+            wsData.masterData && typeof wsData.masterData === 'object'
+              ? { ...prev.masterData, ...(wsData.masterData as Partial<ABMSDatabase['masterData']>) }
+              : prev.masterData;
+          const nextOnlineActive =
+            typeof wsData.onlineActive === 'boolean' ? wsData.onlineActive : prev.onlineState.active;
+          const settingsChanged = JSON.stringify(prev.settings) !== JSON.stringify(nextSettings);
+          const masterChanged = JSON.stringify(prev.masterData) !== JSON.stringify(nextMasterData);
+          const onlineChanged = prev.onlineState.active !== nextOnlineActive;
+          if (!settingsChanged && !masterChanged && !onlineChanged) return prev;
+          const merged: ABMSDatabase = {
+            ...prev,
+            settings: nextSettings,
+            masterData: nextMasterData,
+            onlineState: { ...prev.onlineState, active: nextOnlineActive },
+          };
+          saveLocalDatabase(merged);
+          if (remoteModBy && remoteModBy.toLowerCase() !== myName.toLowerCase()) {
+            showRemoteConflictNotice({
+              collection: 'workspace',
+              docId: wsId,
+              lastModifiedBy: remoteModBy,
+              lastModifiedAt: remoteModAt || formatPKTDateTime(new Date(remoteModMs || Date.now())),
+              lastModifiedAtMs: remoteModMs || Date.now(),
+              label: 'سیٹنگ',
+            });
+          }
+          return merged;
+        });
+      },
+      onCollectionSnapshot: (col, remoteItems, fromCache) => {
+        setDb((prev) => {
+          const queue = syncQueueRef.current;
+          const mergeOpts = {
+            collection: col,
+            pendingQueue: queue,
+            fromCache,
+            preserveLocalWhenRemoteEmpty: fromCache,
+            currentUserName: myName,
+            onConflict: showRemoteConflictNotice,
+          };
+          let merged: ABMSDatabase = prev;
+          if (col === 'inventory') {
+            const nextArr = mergeRemoteCollectionById(
+              prev.inventory,
+              remoteItems as unknown as ABMSDatabase['inventory'],
+              mergeOpts,
+            );
+            if (JSON.stringify(nextArr) === JSON.stringify(prev.inventory)) return prev;
+            merged = { ...prev, inventory: nextArr };
+          } else if (col === 'sales') {
+            const nextArr = mergeRemoteCollectionById(
+              prev.sales,
+              remoteItems as unknown as ABMSDatabase['sales'],
+              mergeOpts,
+            );
+            if (JSON.stringify(nextArr) === JSON.stringify(prev.sales)) return prev;
+            merged = { ...prev, sales: nextArr };
+          } else if (col === 'saleReturns') {
+            const nextArr = mergeRemoteCollectionById(
+              prev.saleReturns,
+              remoteItems as unknown as ABMSDatabase['saleReturns'],
+              { ...mergeOpts, preserveLocalWhenRemoteEmpty: true },
+            );
+            if (JSON.stringify(nextArr) === JSON.stringify(prev.saleReturns)) return prev;
+            merged = { ...prev, saleReturns: nextArr };
+          } else if (col === 'purchases') {
+            const nextArr = mergeRemoteCollectionById(
+              prev.purchases,
+              remoteItems as unknown as ABMSDatabase['purchases'],
+              mergeOpts,
+            );
+            if (JSON.stringify(nextArr) === JSON.stringify(prev.purchases)) return prev;
+            merged = { ...prev, purchases: nextArr };
+          } else if (col === 'shipments') {
+            const nextArr = mergeRemoteCollectionById(
+              prev.shipments,
+              remoteItems as unknown as ABMSDatabase['shipments'],
+              mergeOpts,
+            );
+            if (JSON.stringify(nextArr) === JSON.stringify(prev.shipments)) return prev;
+            merged = { ...prev, shipments: nextArr };
+          } else if (col === 'parties') {
+            const nextArr = mergeRemoteCollectionById(
+              prev.parties,
+              remoteItems as unknown as ABMSDatabase['parties'],
+              mergeOpts,
+            );
+            if (JSON.stringify(nextArr) === JSON.stringify(prev.parties)) return prev;
+            merged = { ...prev, parties: nextArr };
+          } else if (col === 'tasks') {
+            const nextArr = mergeRemoteCollectionById(
+              prev.tasks,
+              remoteItems as unknown as ABMSDatabase['tasks'],
+              mergeOpts,
+            );
+            if (JSON.stringify(nextArr) === JSON.stringify(prev.tasks)) return prev;
+            merged = { ...prev, tasks: nextArr };
+          } else if (col === 'chatMessages') {
+            const nextArr = mergeRemoteCollectionById(
+              prev.chatMessages,
+              remoteItems as unknown as ABMSDatabase['chatMessages'],
+              mergeOpts,
+            );
+            if (JSON.stringify(nextArr) === JSON.stringify(prev.chatMessages)) return prev;
+            merged = { ...prev, chatMessages: nextArr };
+          } else if (col === 'onlineOrders') {
+            const nextArr = mergeRemoteCollectionById(
+              prev.onlineState.orders,
+              remoteItems as unknown as ABMSDatabase['onlineState']['orders'],
+              mergeOpts,
+            );
+            if (JSON.stringify(nextArr) === JSON.stringify(prev.onlineState.orders)) return prev;
+            merged = { ...prev, onlineState: { ...prev.onlineState, orders: nextArr } };
+          } else {
+            return prev;
+          }
+          saveLocalDatabase(merged);
+          return merged;
+        });
+      },
+      onLedgerSnapshot: (entries, fromCache) => {
+        setDb((prev) => {
+          const queue = syncQueueRef.current;
+          const byKind = (kind: string) => entries.filter((e) => e.kind === kind);
+          const mergeKind = <T extends { id: string }>(
+            col: Parameters<typeof mergeRemoteCollectionById>[2]['collection'],
+            localArr: T[] | undefined,
+            kind: string,
+          ) =>
+            mergeRemoteCollectionById<T>(
+              localArr || [],
+              byKind(kind) as unknown as T[],
+              {
+                collection: col,
+                pendingQueue: queue,
+                fromCache,
+                preserveLocalWhenRemoteEmpty: true,
+                currentUserName: myName,
+                onConflict: showRemoteConflictNotice,
+              },
+            );
+
+          const nextExpenses = mergeKind('expenses', prev.expenses, 'expense');
+          const nextCarries = mergeKind('carries', prev.carries, 'carry');
+          const nextVendorPayments = mergeKind('vendorPayments', prev.vendorPayments, 'vendor_payment');
+          const nextCustomerReceivings = mergeKind(
+            'customerReceivings',
+            prev.customerReceivings,
+            'customer_receiving',
+          );
+          const nextCashSales = mergeKind('cashSales', prev.cashSales, 'cash_sale');
+          const nextCarryInvoices = mergeKind('carryInvoices', prev.carryInvoices, 'carry_invoice');
+          const nextPaymentAccounts = mergeKind('paymentAccounts', prev.paymentAccounts, 'payment_account');
+          const nextGoodsReturns = mergeKind('goodsReturns', prev.goodsReturns, 'goods_return');
+          const nextDamageEntries = mergeKind('damageEntries', prev.damageEntries, 'damage_entry');
+          const nextStockAdjustments = mergeKind(
+            'stockAdjustments',
+            prev.stockAdjustments,
+            'stock_adjustment',
+          );
+          const nextKarigars = mergeKind('karigars', prev.karigars, 'karigar');
+          const nextProductionOrders = mergeKind(
+            'productionOrders',
+            prev.productionOrders,
+            'production_order',
+          );
+          const nextKarigarPayments = mergeKind(
+            'karigarPayments',
+            prev.karigarPayments,
+            'karigar_payment',
+          );
+          const openingRemote = entries.find(
+            (e) => e.kind === 'opening_balance' && e.id === 'cash_opening_balance',
+          );
+          const hasPendingOpening = queue.some((q) => q.collection === 'cashOpening');
+          const nextOpening =
+            openingRemote && !hasPendingOpening
+              ? {
+                  amount: Number(openingRemote.amount) || 0,
+                  date: typeof openingRemote.date === 'string' ? openingRemote.date : prev.cashOpening?.date || '',
+                  updatedAt: typeof openingRemote.updatedAt === 'string' ? openingRemote.updatedAt : undefined,
+                }
+              : prev.cashOpening;
+          const nextCancelledIds = Array.from(
+            new Set([
+              ...(prev.cancelledSaleReturnIds || []),
+              ...byKind('cancelled_sale_return')
+                .map((e) => (typeof e.saleReturnId === 'string' ? e.saleReturnId : ''))
+                .filter(Boolean),
+            ]),
+          );
+
+          const merged: ABMSDatabase = {
+            ...prev,
+            expenses: nextExpenses,
+            carries: nextCarries,
+            vendorPayments: nextVendorPayments,
+            customerReceivings: nextCustomerReceivings,
+            cashSales: nextCashSales,
+            carryInvoices: nextCarryInvoices,
+            paymentAccounts: nextPaymentAccounts,
+            goodsReturns: nextGoodsReturns,
+            damageEntries: nextDamageEntries,
+            stockAdjustments: nextStockAdjustments,
+            karigars: nextKarigars,
+            productionOrders: nextProductionOrders,
+            karigarPayments: nextKarigarPayments,
+            cashOpening: nextOpening,
+            cancelledSaleReturnIds: nextCancelledIds,
+          };
+
+          if (
+            JSON.stringify(prev.expenses) === JSON.stringify(merged.expenses) &&
+            JSON.stringify(prev.carries) === JSON.stringify(merged.carries) &&
+            JSON.stringify(prev.vendorPayments) === JSON.stringify(merged.vendorPayments) &&
+            JSON.stringify(prev.customerReceivings) === JSON.stringify(merged.customerReceivings) &&
+            JSON.stringify(prev.cashSales) === JSON.stringify(merged.cashSales) &&
+            JSON.stringify(prev.carryInvoices) === JSON.stringify(merged.carryInvoices) &&
+            JSON.stringify(prev.paymentAccounts) === JSON.stringify(merged.paymentAccounts) &&
+            JSON.stringify(prev.goodsReturns) === JSON.stringify(merged.goodsReturns) &&
+            JSON.stringify(prev.damageEntries) === JSON.stringify(merged.damageEntries) &&
+            JSON.stringify(prev.stockAdjustments) === JSON.stringify(merged.stockAdjustments) &&
+            JSON.stringify(prev.karigars) === JSON.stringify(merged.karigars) &&
+            JSON.stringify(prev.productionOrders) === JSON.stringify(merged.productionOrders) &&
+            JSON.stringify(prev.karigarPayments) === JSON.stringify(merged.karigarPayments) &&
+            JSON.stringify(prev.cashOpening) === JSON.stringify(merged.cashOpening) &&
+            JSON.stringify(prev.cancelledSaleReturnIds) === JSON.stringify(merged.cancelledSaleReturnIds)
+          ) {
+            return prev;
+          }
+          saveLocalDatabase(merged);
+          return merged;
+        });
+      },
+      onError: (err, path) => {
+        console.warn('Realtime sync listener warning:', path, err);
+      },
+    });
+
+    // Ensure any queued offline edits flush immediately upon connecting
+    if (navigator.onLine && syncQueueRef.current.length > 0) {
+      void flushOfflineSyncQueue();
+    }
+
+    return () => {
+      unsubscribe();
+    };
+  }, [currentUser?.email, currentUser?.name, flushOfflineSyncQueue, showRemoteConflictNotice]);
+
+  // Reactive N.A Gems safeguard: whenever Firestore snapshots update inventory, purchases, parties, or categories,
+  // immediately eliminate any remaining Angoothi -> Ring and auto-link exact existing Batch IM / Aam vendors.
+  useEffect(() => {
+    if (!isNaGemsOwnerWorkspace || naGemsAutoHealBusyRef.current) return;
+    const angoothiRes = runNaGemsAngoothiToRing(db, true);
+    const baseDb = angoothiRes.changed ? angoothiRes.db : db;
+    const vendorLinkRes = runNaGemsBatchVendorAutoLink(baseDb, true);
+
+    if (angoothiRes.changed || vendorLinkRes.changed) {
+      naGemsAutoHealBusyRef.current = true;
+      const nextDb = vendorLinkRes.changed ? vendorLinkRes.db : baseDb;
+      setDb(nextDb);
+      saveLocalDatabase(nextDb);
+
+      const invMap = new Map<string, InventoryItem>();
+      angoothiRes.updatedInventory.forEach((it) => invMap.set(it.id, it));
+      vendorLinkRes.updatedInventory.forEach((it) => invMap.set(it.id, it));
+      const purMap = new Map<string, ABMSDatabase['purchases'][number]>();
+      angoothiRes.updatedPurchases.forEach((p) => purMap.set(p.id, p));
+      vendorLinkRes.updatedPurchases.forEach((p) => purMap.set(p.id, p));
+
+      const tasks: Promise<unknown>[] = [];
+      if (invMap.size > 0) {
+        tasks.push(syncItemsInChunks(Array.from(invMap.values()), syncInventoryItemToFirestore, 20));
+      }
+      if (purMap.size > 0) {
+        tasks.push(syncItemsInChunks(Array.from(purMap.values()), syncPurchaseToFirestore, 20));
+      }
+      if (angoothiRes.masterCategoriesChanged) {
+        tasks.push(pushWorkspaceSnapshotToFirestore(nextDb).catch(() => {}));
+      }
+      if (angoothiRes.productionOrdersChanged) {
+        for (const o of nextDb.productionOrders || []) {
+          tasks.push(syncProductionOrderToFirestore(o).catch(() => {}));
+        }
+      }
+      Promise.all(tasks).finally(() => {
+        naGemsAutoHealBusyRef.current = false;
+      });
+    }
+
+    const visiblePending = vendorLinkRes.pendingManualReview.filter(
+      (r) => !naGemsVendorDismissedRef.current.has(r.batch),
+    );
+    setNaGemsVendorReview((prev) => {
+      const prevSig = prev
+        .map(
+          (r) =>
+            `${r.batch}:${r.status}:${r.unlinkedInventoryCount || 0}:${r.unlinkedPurchaseCount || 0}:${r.candidates.map((c) => `${c.id}:${c.type}`).join(',')}`,
+        )
+        .join('|');
+      const nextSig = visiblePending
+        .map(
+          (r) =>
+            `${r.batch}:${r.status}:${r.unlinkedInventoryCount || 0}:${r.unlinkedPurchaseCount || 0}:${r.candidates.map((c) => `${c.id}:${c.type}`).join(',')}`,
+        )
+        .join('|');
+      return prevSig === nextSig ? prev : visiblePending;
+    });
+  }, [
+    isNaGemsOwnerWorkspace,
+    db.inventory,
+    db.purchases,
+    db.parties,
+    db.masterData.categories,
+    db.productionOrders,
+  ]);
+
+  // Persist database changes locally AND auto-publish/auto-sync every change in real time (zero manual Publish button)
   const updateDatabase = (updater: (prev: ABMSDatabase) => ABMSDatabase, auditAction?: string) => {
+    const nowMs = Date.now();
+    const actorName = currentUser?.name || dbRef.current.settings.ownerName || 'User';
     setDb((prev) => {
       const next = updater(prev);
       const withAudit: ABMSDatabase = auditAction
@@ -397,9 +1023,9 @@ function ABMSAppContent() {
             ...next,
             auditLogs: [
               {
-                id: `audit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                time: formatPKTDateTime(),
-                user: currentUser?.name || prev.settings.ownerName,
+                id: `audit_${nowMs}_${Math.random().toString(36).slice(2, 6)}`,
+                time: formatPKTDateTime(new Date(nowMs)),
+                user: actorName,
                 action: auditAction,
               },
               ...next.auditLogs,
@@ -407,9 +1033,42 @@ function ABMSAppContent() {
           }
         : next;
       saveLocalDatabase(withAudit);
-      pushWorkspaceSnapshotToFirestore(withAudit).catch(() => {});
+      dbRef.current = withAudit;
+
+      const diffOps = computeDatabaseSyncDiff(prev, withAudit, actorName, nowMs);
+      if (diffOps.length > 0) {
+        syncQueueRef.current = enqueueSyncOperations(syncQueueRef.current, diffOps);
+        saveOfflineSyncQueue(syncQueueRef.current);
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          setLiveSyncStatus((s) => ({
+            ...s,
+            kind: 'offline_pending',
+            pendingCount: syncQueueRef.current.length,
+          }));
+        } else {
+          window.setTimeout(() => {
+            void flushOfflineSyncQueue();
+          }, 0);
+        }
+      } else {
+        setLiveSyncStatus((s) => ({
+          ...s,
+          kind: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline_pending' : 'saved',
+          pendingCount: syncQueueRef.current.length,
+          lastSavedAt: formatPKTDateTime(new Date(nowMs)),
+          lastSavedBy: actorName,
+        }));
+      }
       return withAudit;
     });
+
+    if (showYearlyAdAllowedRef.current && shouldTriggerAdForAuditAction(auditAction)) {
+      window.setTimeout(() => {
+        if (showYearlyAdAllowedRef.current) {
+          setShowYearlyAdModal(true);
+        }
+      }, 60);
+    }
   };
 
   // Boot Firebase connection check + auth listener
@@ -500,9 +1159,49 @@ function ABMSAppContent() {
           action: `Deleted duplicate NA-221 (Mix Glass Black Oval), kept NA-220 • Stock: ${na221Res.remainingStockQty} ${na221Res.remainingUnit} • Vendor reduced: PKR ${na221Res.vendorAmountReducedPkr} / ${na221Res.vendorAmountReducedRmb} RMB`,
         });
       }
-      const effectiveDb: ABMSDatabase = na221Res.deleted
+      const postNa221Db: ABMSDatabase = na221Res.deleted
         ? { ...na221Res.db, auditLogs: nextAuditLogs.slice(0, 300) }
         : postCleanupDb;
+      const legacyLinkRes = partitionLegacyPurchases(postNa221Db.purchases, postNa221Db.parties);
+      if (legacyLinkRes.changed) {
+        nextAuditLogs.unshift({
+          id: `audit_legacy_vendor_link_${Date.now()}`,
+          time: formatPKTDateTime(),
+          user: 'System',
+          action: `Legacy Purchases Auto-Linked: ${legacyLinkRes.autoLinkedCount} matched to unified vendors (${legacyLinkRes.unlinkedPurchases.length} unlinked left for manual selection)`,
+        });
+      }
+      const postLegacyDb: ABMSDatabase = legacyLinkRes.changed
+        ? { ...postNa221Db, purchases: legacyLinkRes.nextPurchases, auditLogs: nextAuditLogs.slice(0, 300) }
+        : postNa221Db;
+      const angoothiRes = runNaGemsAngoothiToRing(postLegacyDb, isOwnerOrStaff);
+      if (angoothiRes.changed) {
+        nextAuditLogs.unshift({
+          id: `audit_na_gems_angoothi_ring_${Date.now()}`,
+          time: formatPKTDateTime(),
+          user: 'System',
+          action: `N.A Gems Angoothi -> Ring: ${angoothiRes.angoothiInventoryCount} items, ${angoothiRes.angoothiPurchaseCount} purchases renamed (stock, qty, rate, batch unchanged)`,
+        });
+      }
+      const postAngoothiDb: ABMSDatabase = angoothiRes.changed
+        ? { ...angoothiRes.db, auditLogs: nextAuditLogs.slice(0, 300) }
+        : postLegacyDb;
+      const vendorLinkRes = runNaGemsBatchVendorAutoLink(postAngoothiDb, isOwnerOrStaff);
+      if (vendorLinkRes.changed) {
+        nextAuditLogs.unshift({
+          id: `audit_na_gems_batch_vendor_${Date.now()}`,
+          time: formatPKTDateTime(),
+          user: 'System',
+          action: `N.A Gems Batch Vendor Auto-Link: ${vendorLinkRes.updatedInventory.length} items, ${vendorLinkRes.updatedPurchases.length} purchases linked (IM -> ${vendorLinkRes.imResolution.status}, Aam -> ${vendorLinkRes.aamResolution.status})`,
+        });
+      }
+      setNaGemsVendorReview(isOwnerOrStaff ? vendorLinkRes.pendingManualReview : []);
+      const effectiveDb: ABMSDatabase = vendorLinkRes.changed
+        ? { ...vendorLinkRes.db, auditLogs: nextAuditLogs.slice(0, 300) }
+        : postAngoothiDb;
+      if (legacyLinkRes.changed && fbUser.emailVerified) {
+        syncItemsInChunks(legacyLinkRes.autoLinkedPurchases, syncPurchaseToFirestore, 20).catch(() => {});
+      }
       if (repairRes.changed && fbUser.emailVerified) {
         repairRes.fixedSales.forEach((s) => {
           syncSaleInvoiceToFirestore(s).catch(() => {});
@@ -617,10 +1316,59 @@ function ABMSAppContent() {
             }
           });
         }
+        const needAngoothiPush =
+          angoothiRes.changed || localStorage.getItem(NA_GEMS_ANGOOTHI_TO_RING_SYNC_KEY) !== 'done';
+        if (needAngoothiPush) {
+          const invToPush = angoothiRes.changed
+            ? angoothiRes.updatedInventory
+            : effectiveDb.inventory.filter(
+                (it) => /\bring\b/i.test(it.name) || /\bring\b/i.test(it.category || ''),
+              );
+          const purToPush = angoothiRes.changed
+            ? angoothiRes.updatedPurchases
+            : effectiveDb.purchases.filter(
+                (p) => /\bring\b/i.test(p.name) || /\bring\b/i.test(p.category || ''),
+              );
+          Promise.all([
+            syncItemsInChunks(invToPush, syncInventoryItemToFirestore, 20),
+            syncItemsInChunks(purToPush, syncPurchaseToFirestore, 20),
+            angoothiRes.masterCategoriesChanged
+              ? pushWorkspaceSnapshotToFirestore(effectiveDb).catch(() => {})
+              : Promise.resolve(),
+          ]).then(() => {
+            try {
+              localStorage.setItem(NA_GEMS_ANGOOTHI_TO_RING_SYNC_KEY, 'done');
+            } catch {
+              // Ignore storage quota errors
+            }
+          });
+        }
+        const needBatchVendorPush =
+          vendorLinkRes.changed ||
+          (vendorLinkRes.pendingManualReview.length === 0 &&
+            localStorage.getItem(NA_GEMS_BATCH_VENDOR_LINK_SYNC_KEY) !== 'done');
+        if (needBatchVendorPush) {
+          Promise.all([
+            syncItemsInChunks(vendorLinkRes.updatedInventory, syncInventoryItemToFirestore, 20),
+            syncItemsInChunks(vendorLinkRes.updatedPurchases, syncPurchaseToFirestore, 20),
+          ]).then(() => {
+            if (vendorLinkRes.pendingManualReview.length === 0) {
+              try {
+                localStorage.setItem(NA_GEMS_BATCH_VENDOR_LINK_SYNC_KEY, 'done');
+              } catch {
+                // Ignore storage quota errors
+              }
+            }
+          });
+        }
       }
       if (na221Res.deleted) {
         setQrBanner(
           `Duplicate NA-221 deleted (Mix Glass Black Oval), NA-220 preserved • Stock: ${na221Res.remainingStockQty} ${na221Res.remainingUnit} • Vendor reduced: ${na221Res.vendorAmountReducedPkr > 0 ? `Rs ${na221Res.vendorAmountReducedPkr.toLocaleString('en-US')}` : `${na221Res.vendorAmountReducedRmb.toFixed(2)} RMB`}`,
+        );
+      } else if (vendorLinkRes.changed || angoothiRes.changed) {
+        setQrBanner(
+          `N.A Gems updated: ${angoothiRes.angoothiInventoryCount} Angoothi→Ring • Batch vendors linked (${vendorLinkRes.updatedInventory.length} items, ${vendorLinkRes.updatedPurchases.length} purchases)`,
         );
       } else if (cleanupRes.changed) {
         setQrBanner(
@@ -1279,9 +2027,49 @@ function ABMSAppContent() {
           action: `Deleted duplicate NA-221 (Mix Glass Black Oval), kept NA-220 • Stock: ${na221LoginRes.remainingStockQty} ${na221LoginRes.remainingUnit} • Vendor reduced: PKR ${na221LoginRes.vendorAmountReducedPkr} / ${na221LoginRes.vendorAmountReducedRmb} RMB`,
         });
       }
-      let effectiveDb: ABMSDatabase = na221LoginRes.deleted
+      const postNa221LoginDb: ABMSDatabase = na221LoginRes.deleted
         ? { ...na221LoginRes.db, auditLogs: loginAuditLogs.slice(0, 300) }
         : postCleanupLoginDb;
+      const legacyLinkLoginRes = partitionLegacyPurchases(postNa221LoginDb.purchases, postNa221LoginDb.parties);
+      if (legacyLinkLoginRes.changed) {
+        loginAuditLogs.unshift({
+          id: `audit_legacy_vendor_link_${Date.now()}`,
+          time: formatPKTDateTime(),
+          user: 'System',
+          action: `Legacy Purchases Auto-Linked: ${legacyLinkLoginRes.autoLinkedCount} matched to unified vendors (${legacyLinkLoginRes.unlinkedPurchases.length} unlinked left for manual selection)`,
+        });
+      }
+      const postLegacyLoginDb: ABMSDatabase = legacyLinkLoginRes.changed
+        ? { ...postNa221LoginDb, purchases: legacyLinkLoginRes.nextPurchases, auditLogs: loginAuditLogs.slice(0, 300) }
+        : postNa221LoginDb;
+      const angoothiLoginRes = runNaGemsAngoothiToRing(postLegacyLoginDb, belongsToOwner);
+      if (angoothiLoginRes.changed) {
+        loginAuditLogs.unshift({
+          id: `audit_na_gems_angoothi_ring_${Date.now()}`,
+          time: formatPKTDateTime(),
+          user: 'System',
+          action: `N.A Gems Angoothi -> Ring: ${angoothiLoginRes.angoothiInventoryCount} items, ${angoothiLoginRes.angoothiPurchaseCount} purchases renamed (stock, qty, rate, batch unchanged)`,
+        });
+      }
+      const postAngoothiLoginDb: ABMSDatabase = angoothiLoginRes.changed
+        ? { ...angoothiLoginRes.db, auditLogs: loginAuditLogs.slice(0, 300) }
+        : postLegacyLoginDb;
+      const vendorLinkLoginRes = runNaGemsBatchVendorAutoLink(postAngoothiLoginDb, belongsToOwner);
+      if (vendorLinkLoginRes.changed) {
+        loginAuditLogs.unshift({
+          id: `audit_na_gems_batch_vendor_${Date.now()}`,
+          time: formatPKTDateTime(),
+          user: 'System',
+          action: `N.A Gems Batch Vendor Auto-Link: ${vendorLinkLoginRes.updatedInventory.length} items, ${vendorLinkLoginRes.updatedPurchases.length} purchases linked (IM -> ${vendorLinkLoginRes.imResolution.status}, Aam -> ${vendorLinkLoginRes.aamResolution.status})`,
+        });
+      }
+      setNaGemsVendorReview(belongsToOwner ? vendorLinkLoginRes.pendingManualReview : []);
+      let effectiveDb: ABMSDatabase = vendorLinkLoginRes.changed
+        ? { ...vendorLinkLoginRes.db, auditLogs: loginAuditLogs.slice(0, 300) }
+        : postAngoothiLoginDb;
+      if (legacyLinkLoginRes.changed && cred.user.emailVerified) {
+        syncItemsInChunks(legacyLinkLoginRes.autoLinkedPurchases, syncPurchaseToFirestore, 20).catch(() => {});
+      }
       if (repairRes.changed && cred.user.emailVerified) {
         repairRes.fixedSales.forEach((s) => {
           syncSaleInvoiceToFirestore(s).catch(() => {});
@@ -1396,10 +2184,59 @@ function ABMSAppContent() {
             }
           });
         }
+        const needAngoothiLoginPush =
+          angoothiLoginRes.changed || localStorage.getItem(NA_GEMS_ANGOOTHI_TO_RING_SYNC_KEY) !== 'done';
+        if (needAngoothiLoginPush) {
+          const invToPush = angoothiLoginRes.changed
+            ? angoothiLoginRes.updatedInventory
+            : effectiveDb.inventory.filter(
+                (it) => /\bring\b/i.test(it.name) || /\bring\b/i.test(it.category || ''),
+              );
+          const purToPush = angoothiLoginRes.changed
+            ? angoothiLoginRes.updatedPurchases
+            : effectiveDb.purchases.filter(
+                (p) => /\bring\b/i.test(p.name) || /\bring\b/i.test(p.category || ''),
+              );
+          Promise.all([
+            syncItemsInChunks(invToPush, syncInventoryItemToFirestore, 20),
+            syncItemsInChunks(purToPush, syncPurchaseToFirestore, 20),
+            angoothiLoginRes.masterCategoriesChanged
+              ? pushWorkspaceSnapshotToFirestore(effectiveDb).catch(() => {})
+              : Promise.resolve(),
+          ]).then(() => {
+            try {
+              localStorage.setItem(NA_GEMS_ANGOOTHI_TO_RING_SYNC_KEY, 'done');
+            } catch {
+              // Ignore storage quota errors
+            }
+          });
+        }
+        const needBatchVendorLoginPush =
+          vendorLinkLoginRes.changed ||
+          (vendorLinkLoginRes.pendingManualReview.length === 0 &&
+            localStorage.getItem(NA_GEMS_BATCH_VENDOR_LINK_SYNC_KEY) !== 'done');
+        if (needBatchVendorLoginPush) {
+          Promise.all([
+            syncItemsInChunks(vendorLinkLoginRes.updatedInventory, syncInventoryItemToFirestore, 20),
+            syncItemsInChunks(vendorLinkLoginRes.updatedPurchases, syncPurchaseToFirestore, 20),
+          ]).then(() => {
+            if (vendorLinkLoginRes.pendingManualReview.length === 0) {
+              try {
+                localStorage.setItem(NA_GEMS_BATCH_VENDOR_LINK_SYNC_KEY, 'done');
+              } catch {
+                // Ignore storage quota errors
+              }
+            }
+          });
+        }
       }
       if (na221LoginRes.deleted) {
         setQrBanner(
           `Duplicate NA-221 deleted (Mix Glass Black Oval), NA-220 preserved • Stock: ${na221LoginRes.remainingStockQty} ${na221LoginRes.remainingUnit} • Vendor reduced: ${na221LoginRes.vendorAmountReducedPkr > 0 ? `Rs ${na221LoginRes.vendorAmountReducedPkr.toLocaleString('en-US')}` : `${na221LoginRes.vendorAmountReducedRmb.toFixed(2)} RMB`}`,
+        );
+      } else if (vendorLinkLoginRes.changed || angoothiLoginRes.changed) {
+        setQrBanner(
+          `N.A Gems updated: ${angoothiLoginRes.angoothiInventoryCount} Angoothi→Ring • Batch vendors linked (${vendorLinkLoginRes.updatedInventory.length} items, ${vendorLinkLoginRes.updatedPurchases.length} purchases)`,
         );
       } else if (cleanupLoginRes.changed) {
         setQrBanner(
@@ -1604,6 +2441,12 @@ function ABMSAppContent() {
   const handleNavigate = (screen: ScreenId) => {
     if (!currentUser) return;
     if (screen === 'online' && !db.onlineState.active) return;
+    if (screen === 'owner_subscriptions' && !canAccessOwnerSubscriptionPanel(currentUser.email)) {
+      return;
+    }
+    if (screen === 'subscription' && isSubscriptionExemptOwner(currentUser.email)) {
+      return;
+    }
     if (
       screen !== 'news_rates' &&
       screen !== 'rozana_entry' &&
@@ -1612,6 +2455,8 @@ function ABMSAppContent() {
       screen !== 'ledger_assistant' &&
       screen !== 'birthstone_zaicha' &&
       screen !== 'production' &&
+      screen !== 'subscription' &&
+      screen !== 'owner_subscriptions' &&
       screen !== 'sale_return' &&
       screen !== 'settings' &&
       currentUser.role !== 'Owner' &&
@@ -2641,6 +3486,25 @@ function ABMSAppContent() {
     );
   }
 
+  // Hard Lock Screen when Trial / Subscription expired or Company blocked (NEVER locks owner ahmer.iqbal.khan@gmail.com)
+  if (subscriptionEval.isLocked) {
+    return (
+      <UIPreferencesProvider value={uiContextValue}>
+        <SubscriptionScreen
+          evaluation={subscriptionEval}
+          record={subscriptionRecord}
+          pricing={subscriptionPricing}
+          companyName={db.settings.companyName || currentUser.name}
+          userEmail={currentUser.email}
+          isLockedMode
+          onRequestPlan={handleRequestSubscriptionPlan}
+          onRefreshStatus={() => refreshSubscriptionState(false)}
+          onLogout={handleLogout}
+        />
+      </UIPreferencesProvider>
+    );
+  }
+
   return (
     <UIPreferencesProvider value={uiContextValue}>
       <AppShell
@@ -2651,6 +3515,16 @@ function ABMSAppContent() {
         fontSize={fontSize}
         language={language}
         theme={theme}
+        trialBanner={
+          subscriptionEval.showTrialBanner
+            ? {
+                text: subscriptionEval.bannerText,
+                urgent: subscriptionEval.showReminder,
+                onSubscribe: () => handleNavigate('subscription'),
+              }
+            : null
+        }
+        liveSyncStatus={liveSyncStatus}
         onFontSizeChange={handleFontSizeChange}
         onLanguageChange={handleLanguageChange}
         onToggleTheme={handleToggleTheme}
@@ -2660,6 +3534,25 @@ function ABMSAppContent() {
         onOpenManual={() => setShowManual(true)}
         onLogout={handleLogout}
       >
+        {remoteUpdateNotice && (
+          <div
+            role="status"
+            data-testid="remote-update-notice"
+            className="no-print mb-3 flex items-center justify-between gap-3 rounded-lg border border-emerald-400/40 bg-emerald-950/50 px-3 py-2 text-xs text-emerald-100"
+          >
+            <span>
+              <strong>{remoteUpdateNotice.lastModifiedBy}</strong> ne{' '}
+              <strong>{remoteUpdateNotice.label}</strong> abhi update kiya ({remoteUpdateNotice.lastModifiedAt})
+            </span>
+            <button
+              type="button"
+              onClick={() => setRemoteUpdateNotice(null)}
+              className="rounded border border-emerald-400/40 px-2 py-0.5 text-[10px] text-emerald-100"
+            >
+              {uiContextValue.t.close}
+            </button>
+          </div>
+        )}
         {excelErrorBanner && (
           <div
             role="alert"
@@ -2686,6 +3579,107 @@ function ABMSAppContent() {
             >
               Dismiss
             </button>
+          </div>
+        )}
+
+        {isNaGemsOwnerWorkspace && naGemsVendorReview.length > 0 && (
+          <div className="no-print mb-4 rounded-xl border border-amber-400/70 bg-[#1A2236] p-4 text-xs sm:text-sm text-amber-100 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <p className="font-bold text-amber-300">
+                  N.A Gems Batch Vendor Tasdeeq Panel
+                </p>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  System naya vendor khud nahi banata aur ghalti se link nahi karta. Neeche button par 1 click kar ke sahi maujooda vendor chun lein:
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  naGemsVendorReview.forEach((r) => naGemsVendorDismissedRef.current.add(r.batch));
+                  setNaGemsVendorReview([]);
+                }}
+                className="rounded border border-amber-400/40 px-2.5 py-1 text-xs text-amber-200 hover:bg-amber-400/10"
+              >
+                Baad me
+              </button>
+            </div>
+            <div className="space-y-2.5">
+              {naGemsVendorReview.map((item) => (
+                <div
+                  key={item.batch}
+                  className="rounded-lg border border-[#243B61] bg-[#0F172A] p-3 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-white">
+                      Batch <span className="text-[#D4AF37]">{item.batch}</span> →{' '}
+                      <span className="text-amber-300">{item.targetName}</span>
+                      {typeof item.totalPurchaseCount === 'number' && (
+                        <span className="ml-2 text-xs font-normal text-slate-300">
+                          ({item.unlinkedInventoryCount ?? 0}/{item.totalInventoryCount ?? 0} inventory,{' '}
+                          {item.unlinkedPurchaseCount ?? 0}/{item.totalPurchaseCount} purchases baqi)
+                        </span>
+                      )}
+                    </span>
+                    <span className="rounded px-2 py-0.5 text-[11px] font-semibold bg-amber-500/20 text-amber-200">
+                      {item.status === 'ambiguous'
+                        ? `${item.candidates.length} duplicate naam`
+                        : item.status === 'similar'
+                        ? 'Milta-julta naam / Party mila'
+                        : 'Vendor list me nahi mila'}
+                    </span>
+                  </div>
+                  {item.candidates.length > 0 ? (
+                    <div className="flex flex-wrap gap-2">
+                      {item.candidates.map((cand) => {
+                        const btnKey = `${item.batch}:${cand.id}`;
+                        const busy = linkingBatchVendor === btnKey;
+                        return (
+                          <button
+                            key={cand.id}
+                            type="button"
+                            disabled={Boolean(linkingBatchVendor)}
+                            onClick={async () => {
+                              if (!isNaGemsOwnerWorkspace) return;
+                              setLinkingBatchVendor(btnKey);
+                              try {
+                                const res = linkNaGemsBatchToVendor(db, item.batch, cand, true);
+                                updateDatabase(
+                                  () => res.db,
+                                  `N.A Gems Batch ${item.batch} manually linked to existing ${cand.type}: ${cand.name} (${res.linkedInventoryCount} items, ${res.linkedPurchaseCount} purchases)`,
+                                );
+                                await Promise.all([
+                                  syncItemsInChunks(res.updatedInventory, syncInventoryItemToFirestore, 20),
+                                  syncItemsInChunks(res.updatedPurchases, syncPurchaseToFirestore, 20),
+                                ]);
+                                naGemsVendorDismissedRef.current.add(item.batch);
+                                setNaGemsVendorReview((prev) =>
+                                  prev.filter((r) => r.batch !== item.batch),
+                                );
+                                setQrBanner(
+                                  `Batch ${item.batch} linked to ${cand.name} (${res.linkedInventoryCount} items, ${res.linkedPurchaseCount} purchases) • Balance: PKR ${res.vendorBalancePkr.toLocaleString('en-US')} / ${formatRmbAmount(res.vendorPurchaseRmb)}.`,
+                                );
+                              } finally {
+                                setLinkingBatchVendor('');
+                              }
+                            }}
+                            className="rounded-lg bg-[#D4AF37] px-3 py-1.5 text-xs font-bold text-[#0A1628] hover:bg-[#c5a02e] disabled:opacity-60"
+                          >
+                            {busy
+                              ? 'Linking...'
+                              : `Link to: ${cand.name} (${cand.type === 'vendor' ? 'Vendor' : 'Customer'})`}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-300">
+                      Parties / Vendors me <span className="font-semibold text-white">{item.targetName}</span> is naam se nahi mila. Vendors screen par ja kar naam check karein (system khud duplicate vendor nahi banata).
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
           </div>
         )}
 
@@ -2825,15 +3819,19 @@ function ABMSAppContent() {
             currentUser={currentUser}
             onAddPurchase={async (purchase, inventoryItem, costAuditRecord, options) => {
               const isMerge = options?.mode === 'merge_existing';
-              const newVendorId = `vend_${Date.now()}`;
+              const newVendorId = purchase.vendorId || `vend_${Date.now()}`;
               let createdVendor: PartyRecord | undefined;
+              let finalPurchase = purchase;
               updateDatabase((prev) => {
-                const hasVendor = prev.parties.some(
-                  (p) =>
-                    p.type === 'vendor' &&
-                    p.name.trim().toLowerCase() === purchase.supplier.trim().toLowerCase(),
-                );
-                if (!hasVendor && purchase.supplier.trim()) {
+                const matchedVendor =
+                  (purchase.vendorId &&
+                    prev.parties.find((p) => p.type === 'vendor' && p.id === purchase.vendorId)) ||
+                  prev.parties.find(
+                    (p) =>
+                      p.type === 'vendor' &&
+                      p.name.trim().toLowerCase() === purchase.supplier.trim().toLowerCase(),
+                  );
+                if (!matchedVendor && purchase.supplier.trim()) {
                   createdVendor = {
                     id: newVendorId,
                     type: 'vendor',
@@ -2842,6 +3840,9 @@ function ABMSAppContent() {
                     city: '',
                     openingBalance: 0,
                   };
+                  finalPurchase = { ...purchase, vendorId: createdVendor.id, supplier: createdVendor.name };
+                } else if (matchedVendor) {
+                  finalPurchase = { ...purchase, vendorId: matchedVendor.id, supplier: matchedVendor.name };
                 }
                 const newNum = extractSkuNumber(inventoryItem.sku, NA_GEMS_SKU_PREFIX);
                 const nextLastSku = Math.max(Number(prev.masterData.lastSkuNumber) || 0, newNum);
@@ -2854,7 +3855,7 @@ function ABMSAppContent() {
                     ...prev.masterData,
                     lastSkuNumber: nextLastSku > 0 ? nextLastSku : prev.masterData.lastSkuNumber,
                   },
-                  purchases: [purchase, ...prev.purchases],
+                  purchases: [finalPurchase, ...prev.purchases],
                   inventory: nextInventory,
                   costAuditHistory: costAuditRecord
                     ? [costAuditRecord, ...(prev.costAuditHistory || [])]
@@ -2863,12 +3864,70 @@ function ABMSAppContent() {
                 };
               }, isMerge
                 ? `Purchase merged into existing SKU: ${purchase.sku} (${purchase.name}, +${purchase.qty})`
-                : `Purchase saved: ${purchase.sku} (${purchase.name}, Qty ${purchase.qty})`);
+                : `Purchase saved: ${purchase.sku} (${purchase.name}, Qty ${purchase.qty}, Vendor: ${purchase.supplier})`);
               await Promise.all([
                 syncInventoryItemToFirestore(inventoryItem).catch(() => {}),
-                syncPurchaseToFirestore(purchase).catch(() => {}),
+                syncPurchaseToFirestore(finalPurchase).catch(() => {}),
                 createdVendor ? syncPartyToFirestore(createdVendor).catch(() => {}) : Promise.resolve(),
                 costAuditRecord ? syncCostAuditToFirestore(costAuditRecord).catch(() => {}) : Promise.resolve(),
+              ]);
+            }}
+            onUpdatePurchase={async (updatedPurchase) => {
+              let itemToSync: InventoryItem | undefined;
+              let purchaseToSync = updatedPurchase;
+              updateDatabase((prev) => {
+                const res = applyEditPurchaseUpdate(prev, updatedPurchase);
+                itemToSync = res.updatedItem;
+                purchaseToSync = res.updatedPurchase;
+                return res.nextDb;
+              }, `Purchase updated: ${updatedPurchase.sku} (${updatedPurchase.name}, Vendor: ${updatedPurchase.supplier}, ${updatedPurchase.pieces ?? 0} Pcs, ${updatedPurchase.totalWeightGrams ?? 0} g)`);
+              await Promise.all([
+                syncPurchaseToFirestore(purchaseToSync).catch(() => {}),
+                itemToSync ? syncInventoryItemToFirestore(itemToSync).catch(() => {}) : Promise.resolve(),
+              ]);
+            }}
+            onDeletePurchase={async (purchaseId) => {
+              let deletedPurchaseSku = '';
+              let deletedPurchaseVendor = '';
+              let itemToSync: InventoryItem | undefined;
+              updateDatabase((prev) => {
+                const res = applyDeletePurchase(prev, purchaseId);
+                if (!res.deleted || !res.deletedPurchase) return prev;
+                deletedPurchaseSku = res.deletedPurchase.sku;
+                deletedPurchaseVendor = res.deletedPurchase.supplier || '—';
+                itemToSync = res.updatedItem;
+                return res.nextDb;
+              }, `Purchase deleted: ${deletedPurchaseSku || purchaseId} (Vendor: ${deletedPurchaseVendor || '—'})`);
+              await Promise.all([
+                deletePurchaseFromFirestore(purchaseId).catch(() => {}),
+                itemToSync ? syncInventoryItemToFirestore(itemToSync).catch(() => {}) : Promise.resolve(),
+              ]);
+            }}
+            onAddVendor={async (vendor) => {
+              updateDatabase((prev) => {
+                if (prev.parties.some((p) => p.type === 'vendor' && p.id === vendor.id)) {
+                  return prev;
+                }
+                return {
+                  ...prev,
+                  parties: [...prev.parties, vendor],
+                };
+              }, `Vendor added from Purchase screen: ${vendor.name}`);
+              await syncPartyToFirestore(vendor).catch(() => {});
+            }}
+            onLinkPurchaseVendor={async (purchaseId, vendor) => {
+              let purchaseToSync: typeof db.purchases[number] | undefined;
+              let itemToSync: InventoryItem | undefined;
+              updateDatabase((prev) => {
+                const res = linkLegacyPurchaseToVendor(prev, purchaseId, vendor);
+                if (!res.linked) return prev;
+                purchaseToSync = res.updatedPurchase;
+                itemToSync = res.updatedItem;
+                return res.nextDb;
+              }, `Legacy purchase linked to vendor: ${vendor.name}`);
+              await Promise.all([
+                purchaseToSync ? syncPurchaseToFirestore(purchaseToSync).catch(() => {}) : Promise.resolve(),
+                itemToSync ? syncInventoryItemToFirestore(itemToSync).catch(() => {}) : Promise.resolve(),
               ]);
             }}
             onDeleteDuplicateEntry={async ({ source, sku, purchaseId, inventoryId, itemName }) => {
@@ -3000,6 +4059,28 @@ function ABMSAppContent() {
 
         {activeScreen === 'birthstone_zaicha' && <BirthstoneZaichaScreen />}
 
+        {activeScreen === 'subscription' && !isSubscriptionExemptOwner(currentUser.email) && (
+          <SubscriptionScreen
+            evaluation={subscriptionEval}
+            record={subscriptionRecord}
+            pricing={subscriptionPricing}
+            companyName={db.settings.companyName || currentUser.name}
+            userEmail={currentUser.email}
+            isLockedMode={false}
+            onRequestPlan={handleRequestSubscriptionPlan}
+            onRefreshStatus={() => refreshSubscriptionState(false)}
+          />
+        )}
+
+        {activeScreen === 'owner_subscriptions' &&
+          canAccessOwnerSubscriptionPanel(currentUser.email) && (
+            <OwnerSubscriptionPanel
+              currentUserEmail={currentUser.email}
+              pricing={subscriptionPricing}
+              onPricingUpdated={(next) => setSubscriptionPricing(next)}
+            />
+          )}
+
         {activeScreen === 'production' && (
           <ProductionScreen
             db={db}
@@ -3050,6 +4131,48 @@ function ABMSAppContent() {
                 ...res.updatedInventory.map((it) => syncInventoryItemToFirestore(it).catch(() => {})),
                 ...res.deletedInventoryIds.map((id) => deleteInventoryItemFromFirestore(id).catch(() => {})),
               ]);
+            }}
+            onAddLoss={async (params) => {
+              const res = applyAddProductionLoss(db, params);
+              updateDatabase(
+                () => res.db,
+                `Production ${res.lossRecord.kind}: ${res.order.prodNo} — ${res.lossRecord.pieces} Pcs / ${res.lossRecord.weightGrams}g (${res.lossRecord.reason})`,
+              );
+              await Promise.all([
+                syncProductionOrderToFirestore(res.order).catch(() => {}),
+                ...res.updatedInventory.map((it) => syncInventoryItemToFirestore(it).catch(() => {})),
+              ]);
+            }}
+            onDeleteLoss={async (orderId, lossId) => {
+              const res = applyDeleteProductionLoss(db, orderId, lossId);
+              updateDatabase(
+                () => res.db,
+                `Production loss entry deleted: ${res.order.prodNo} (cost & status recalculated)`,
+              );
+              await Promise.all([
+                syncProductionOrderToFirestore(res.order).catch(() => {}),
+                ...res.updatedInventory.map((it) => syncInventoryItemToFirestore(it).catch(() => {})),
+              ]);
+            }}
+            onDeleteReceive={async (orderId, receiveId) => {
+              const res = applyDeleteProductionReceive(db, orderId, receiveId);
+              updateDatabase(
+                () => res.db,
+                `Production receive entry deleted: ${res.order.prodNo} (stock, karigar balance & cost recalculated)`,
+              );
+              await Promise.all([
+                syncProductionOrderToFirestore(res.order).catch(() => {}),
+                ...res.updatedInventory.map((it) => syncInventoryItemToFirestore(it).catch(() => {})),
+                ...res.deletedInventoryIds.map((id) => deleteInventoryItemFromFirestore(id).catch(() => {})),
+              ]);
+            }}
+            onUpdateMakingRate={async (params) => {
+              const res = applyUpdateProductionMakingRate(db, params);
+              updateDatabase(
+                () => res.db,
+                `Production making rate updated: ${res.order.prodNo} (${params.rateMode} ${params.rateValue})`,
+              );
+              await syncProductionOrderToFirestore(res.order).catch(() => {});
             }}
             onPayKarigar={async (params) => {
               const res = applyKarigarPayment(db, params);
@@ -3472,6 +4595,17 @@ function ABMSAppContent() {
           </div>
         </div>
       )}
+      {/* Yearly Plan Offer Ad Modal — shown on login & after every transaction for Free Trial users ONLY */}
+      <YearlyOfferAdModal
+        isOpen={showYearlyAdModal && subscriptionEval.showYearlyAd && activeScreen !== 'subscription'}
+        daysLeft={subscriptionEval.daysLeft}
+        pricing={subscriptionPricing}
+        onSubscribeClick={() => {
+          setShowYearlyAdModal(false);
+          handleNavigate('subscription');
+        }}
+        onDismiss={() => setShowYearlyAdModal(false)}
+      />
     </UIPreferencesProvider>
   );
 }
