@@ -21,6 +21,7 @@ import type {
   CostAuditRecord,
   CustomerReceivingEntry,
   DamageEntryRecord,
+  DarazOrderRecord,
   ExcelImportBatchRecord,
   GoodsReturnRecord,
   InventoryItem,
@@ -280,6 +281,7 @@ function hydrateDatabaseShape(
     goodsReturns: Array.isArray(rawParsed.goodsReturns) ? rawParsed.goodsReturns : [],
     damageEntries: Array.isArray(rawParsed.damageEntries) ? rawParsed.damageEntries : [],
     stockAdjustments: Array.isArray(rawParsed.stockAdjustments) ? rawParsed.stockAdjustments : [],
+    darazOrders: Array.isArray(rawParsed.darazOrders) ? rawParsed.darazOrders : [],
     cancelledSaleReturnIds: Array.isArray(rawParsed.cancelledSaleReturnIds)
       ? rawParsed.cancelledSaleReturnIds
       : [],
@@ -729,6 +731,11 @@ export async function syncDatabaseFromFirestore(): Promise<ABMSDatabase | null> 
           ? (ledgerEntries.filter((e) => e.kind === 'excel_import_batch') as unknown as ExcelImportBatchRecord[])
               .sort((a, b) => (b.importedAtMs || 0) - (a.importedAtMs || 0))
           : local.excelImportBatches || [],
+      darazOrders:
+        ledgerEntries.filter((e) => e.kind === 'daraz_order').length > 0
+          ? (ledgerEntries.filter((e) => e.kind === 'daraz_order') as unknown as DarazOrderRecord[])
+              .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+          : local.darazOrders || [],
       cancelledSaleReturnIds: Array.from(
         new Set([
           ...(local.cancelledSaleReturnIds || []),
@@ -1283,6 +1290,29 @@ export async function syncKarigarPaymentToFirestore(record: KarigarPaymentRecord
   }
 }
 
+export async function syncDarazOrderToFirestore(record: DarazOrderRecord): Promise<void> {
+  if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
+  const wsId = getActiveWorkspaceId();
+  const colPath = `workspaces/${wsId}/ledgerEntries/${record.id}`;
+  try {
+    await setDoc(
+      doc(db, 'workspaces', wsId, 'ledgerEntries', record.id),
+      {
+        ...record,
+        kind: 'daraz_order',
+        ownerUid: auth.currentUser.uid,
+      },
+      { merge: true },
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, colPath);
+  }
+}
+
+export async function deleteDarazOrderFromFirestore(orderId: string): Promise<void> {
+  return deleteRozanaEntryFromFirestore(orderId);
+}
+
 export async function syncCancelledSaleReturnToFirestore(saleReturnId: string): Promise<void> {
   if (!db || !auth?.currentUser || !auth.currentUser.emailVerified) return;
   const wsId = getActiveWorkspaceId();
@@ -1395,6 +1425,7 @@ function getFirestoreSubcollectionForSyncKey(col: SyncCollectionKey): string | n
     case 'karigarPayments':
     case 'excelImportBatches':
     case 'consignmentServices':
+    case 'darazOrders':
       return 'ledgerEntries';
     default:
       return null;

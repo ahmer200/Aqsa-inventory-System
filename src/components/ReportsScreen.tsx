@@ -13,6 +13,7 @@ import {
   calcCostPerGramPkr,
   calcLotTotalCostAuditPkr,
   computePartyBalance,
+  computeVendorReportTotals,
   filterLedgerEntries,
   filterSalesForReport,
   filterShipmentsForReport,
@@ -28,6 +29,7 @@ import {
   getSubCategoriesForCategory,
   getTotalReturnedAmountForInvoice,
   isSaleFullyReturned,
+  resolvePurchasePkrForVendorLedger,
 } from '../utils/calculations';
 import {
   formatDateDDMMYYYY,
@@ -43,6 +45,7 @@ import {
   useUI,
 } from '../utils/i18n';
 import { getActiveSaleReturns } from '../utils/stockMovements';
+import { computeSaleProfitReport } from '../utils/saleProfitAnalytics';
 import {
   sortItemList,
   sortPartiesAZ,
@@ -53,6 +56,7 @@ import { ALL_REPORTS, REPORT_TITLES } from '../utils/seedData';
 interface ReportsScreenProps {
   db: ABMSDatabase;
   currentUser: UserAccount;
+  isNaGemsWorkspace?: boolean;
   onAddLedgerEntry: (entry: LedgerEntry) => void;
   onAddCostAuditRecord?: (record: CostAuditRecord) => void;
 }
@@ -60,6 +64,7 @@ interface ReportsScreenProps {
 export const ReportsScreen: React.FC<ReportsScreenProps> = ({
   db,
   currentUser,
+  isNaGemsWorkspace = false,
   onAddLedgerEntry,
   onAddCostAuditRecord,
 }) => {
@@ -72,7 +77,14 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
 
   const [activeReport, setActiveReport] = useState<ReportId>(allowedReports[0] || 1);
   const [extraTab, setExtraTab] = useState<
-    'cash_sales' | 'customer_receiving' | 'vendor_payments' | 'expenses' | 'cost_audit' | null
+    | 'cash_sales'
+    | 'customer_receiving'
+    | 'vendor_payments'
+    | 'expenses'
+    | 'cost_audit'
+    | 'daraz_sales'
+    | 'sale_profit'
+    | null
   >(null);
   const [fromDate, setFromDate] = useState<string>('');
   const [toDate, setToDate] = useState<string>('');
@@ -227,6 +239,7 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
     let headers: string[] = [];
     let rows: (string | number)[][] = [];
     let profitSummary: { grossProfit: number; totalExpenses: number; netProfit: number } | null = null;
+    let vendorTotals: { opening: number; purchases: number; paid: number; balance: number } | null = null;
 
     if (extraTab === 'cash_sales') {
       headers = language === 'ur'
@@ -251,7 +264,7 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
         cs.note || '—',
         cs.createdBy || 'Owner',
       ]);
-      return { headers, rows, profitSummary };
+      return { headers, rows, profitSummary, vendorTotals };
     }
 
     if (extraTab === 'vendor_payments') {
@@ -275,7 +288,7 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
         vp.note || '—',
         vp.createdBy || 'Owner',
       ]);
-      return { headers, rows, profitSummary };
+      return { headers, rows, profitSummary, vendorTotals };
     }
 
     if (extraTab === 'expenses') {
@@ -295,7 +308,7 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
         translatePaymentMethod(e.paidBy, language),
         e.createdBy || 'Owner',
       ]);
-      return { headers, rows, profitSummary };
+      return { headers, rows, profitSummary, vendorTotals };
     }
 
     if (extraTab === 'customer_receiving') {
@@ -319,7 +332,7 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
         cr.note || '—',
         cr.createdBy || 'Owner',
       ]);
-      return { headers, rows, profitSummary };
+      return { headers, rows, profitSummary, vendorTotals };
     }
 
     if (extraTab === 'cost_audit') {
@@ -384,7 +397,82 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
         rec.recordedBy || 'Owner',
         rec.note || '—',
       ]);
-      return { headers, rows, profitSummary };
+      return { headers, rows, profitSummary, vendorTotals };
+    }
+
+    if (extraTab === 'daraz_sales') {
+      headers = [
+        'Date',
+        'Order No',
+        'Customer',
+        'Phone',
+        'City',
+        'Items',
+        'Status',
+        'Sale (PKR)',
+        'Commission (PKR)',
+        'Delivery (PKR)',
+        'Net Receivable (PKR)',
+        'Est. Cost (PKR)',
+        'Profit (PKR)',
+        'Received (PKR)',
+      ];
+      const dOrders = (db.darazOrders || []).filter((o) =>
+        isDateInRange(o.date, fromDate || undefined, toDate || undefined),
+      );
+      rows = dOrders.map((o) => [
+        o.date,
+        o.orderNo,
+        o.customerName || '—',
+        o.customerPhone || '—',
+        o.city || '—',
+        o.items.map((it) => `${it.name} x${it.qty}`).join(', '),
+        o.status,
+        o.grossSalePkr,
+        o.commissionFeesPkr,
+        o.deliveryChargesPkr,
+        o.netReceivablePkr,
+        o.totalCostPkr,
+        o.profitPkr,
+        o.paymentReceivedPkr,
+      ]);
+      return { headers, rows, profitSummary, vendorTotals };
+    }
+
+    if (extraTab === 'sale_profit') {
+      const report = computeSaleProfitReport(
+        db,
+        fromDate || toDate ? 'custom' : 'this_month',
+        {
+          customFrom: fromDate || undefined,
+          customTo: toDate || undefined,
+          isNaGemsWorkspace,
+        },
+      );
+      headers = ['Metric', 'Amount (PKR)', 'Details'];
+      rows = [
+        [
+          'Counter / Credit Sales (Gross)',
+          report.counterSalePkr,
+          `${report.range.label} (${report.counterOrdersCount} orders)`,
+        ],
+        ['Cash Sales', report.cashSalePkr, 'Rozana Cash Sale entries'],
+        ['Daraz Sales', report.darazSalePkr, `${report.darazOrdersCount} orders`],
+        ['Less: Sale Returns', -report.totalReturnsPkr, `Counter + Daraz returns (${report.darazReturnsPkr})`],
+        ['Net Total Sales', report.totalSalePkr, 'Combined Counter + Cash + Daraz - Returns'],
+        ['Cost of Goods Sold (COGS)', report.totalCostPkr, isNaGemsWorkspace ? 'NA Gems PKR (1 RMB = 45.1)' : 'Item cost basis'],
+        ['Gross Profit', report.grossProfitPkr, `${report.grossProfitPct}% margin`],
+        ['Less: Daraz Commission & Delivery', -report.darazFeesPkr, 'Marketplace charges'],
+        ['Less: Business Expenses', -report.totalExpensePkr, 'Expense ledger entries'],
+        ['Less: Stock Damage / Loss', -report.totalDamageLossPkr, `${report.damageList.length} damage entries`],
+        ['Net Profit / Loss', report.netProfitPkr, report.isLoss ? 'LOSS' : 'PROFIT'],
+      ];
+      profitSummary = {
+        grossProfit: report.grossProfitPkr,
+        totalExpenses: report.totalExpensePkr + report.totalDamageLossPkr + report.darazFeesPkr,
+        netProfit: report.netProfitPkr,
+      };
+      return { headers, rows, profitSummary, vendorTotals };
     }
 
     switch (activeReport) {
@@ -394,21 +482,35 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
         break;
       case 2: // Purchase
         headers = ['Date', 'SKU', 'Item', 'Category / Sub-Category', 'Supplier', 'Qty', 'Total Lot Cost', 'Paid', 'Mode'];
-        rows = purchases.map((p) => [
-          p.date,
-          p.sku,
-          p.name,
-          formatCategoryWithSub(p.category, p.subCategory),
-          p.supplier,
-          p.qty,
-          p.currency === 'RMB'
-            ? `${(p.amountRmb ?? Number((p.qty * p.centRmb).toFixed(2))).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} RMB`
-            : p.costPerGramPkr
-            ? formatPKR(p.totalCostPkr)
-            : '—',
-          p.paidAmount,
-          p.freightMode,
-        ]);
+        rows = purchases.map((p) => {
+          let lotCostCell: string = '—';
+          if (isNaGemsWorkspace) {
+            const pkrRes = resolvePurchasePkrForVendorLedger(p);
+            if (pkrRes.pkrAmount > 0) {
+              lotCostCell = formatPKR(pkrRes.pkrAmount);
+            } else if (pkrRes.isRmb && pkrRes.amountRmb > 0) {
+              lotCostCell = `${pkrRes.amountRmb.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} RMB (Rate?)`;
+            }
+          } else {
+            lotCostCell =
+              p.currency === 'RMB'
+                ? `${(p.amountRmb ?? Number((p.qty * p.centRmb).toFixed(2))).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} RMB`
+                : p.costPerGramPkr
+                ? formatPKR(p.totalCostPkr)
+                : '—';
+          }
+          return [
+            p.date,
+            p.sku,
+            p.name,
+            formatCategoryWithSub(p.category, p.subCategory),
+            p.supplier,
+            p.qty,
+            lotCostCell,
+            p.paidAmount,
+            p.freightMode,
+          ];
+        });
         break;
       case 3: // Stock
         headers = ['SKU', 'Name', 'Category / Sub-Category', 'In Hand', 'Unit', 'Cent RMB', 'Sale Price', 'Stock Value'];
@@ -486,21 +588,39 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
           });
         break;
       }
-      case 7: // Vendor Ledger
+      case 7: { // Vendor Ledger
         headers = ['Vendor', 'Phone', 'City', 'Opening', 'Purchases', 'Paid', 'Balance'];
+        const activeReturns = getActiveSaleReturns(db.saleReturns, db.cancelledSaleReturnIds);
+        let sumOpening = 0;
+        let sumPurchases = 0;
+        let sumPaid = 0;
+        let sumBalance = 0;
         rows = sortPartiesAZ(db.parties.filter((p) => p.type === 'vendor')).map((v) => {
-          const b = computePartyBalance(
+          const b = computeVendorReportTotals(
             v,
             db.sales,
             db.purchases,
-            getActiveSaleReturns(db.saleReturns, db.cancelledSaleReturnIds),
+            activeReturns,
             db.vendorPayments || [],
             db.customerReceivings || [],
             db.carryInvoices || [],
+            db.goodsReturns || [],
+            isNaGemsWorkspace,
           );
-          return [v.name, v.phone, v.city, v.openingBalance, b.totalBilled, b.totalPaid, b.balance];
+          sumOpening += b.opening;
+          sumPurchases += b.purchases;
+          sumPaid += b.paid;
+          sumBalance += b.balance;
+          return [v.name, v.phone, v.city, b.opening, b.purchases, b.paid, b.balance];
         });
+        vendorTotals = {
+          opening: Math.round(sumOpening),
+          purchases: Math.round(sumPurchases),
+          paid: Math.round(sumPaid),
+          balance: Math.round(sumBalance),
+        };
         break;
+      }
       case 8: // Customer Ledger
         headers = ['Customer', 'Phone', 'City', 'Opening', 'Sales', 'Returns', 'Paid', 'Balance'];
         rows = sortPartiesAZ(db.parties.filter((p) => p.type === 'customer')).map((c) => {
@@ -557,8 +677,8 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
         break;
     }
 
-    return { headers, rows, profitSummary };
-  }, [activeReport, extraTab, db, fromDate, toDate, modeFilter, categoryFilter, subCategoryFilter, auditSearch, language, isUr, t]);
+    return { headers, rows, profitSummary, vendorTotals };
+  }, [activeReport, extraTab, db, fromDate, toDate, modeFilter, categoryFilter, subCategoryFilter, auditSearch, language, isUr, t, isNaGemsWorkspace]);
 
   if (allowedReports.length === 0) {
     return (
@@ -590,6 +710,10 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
         ? 'Customer_Receiving'
         : extraTab === 'cost_audit'
         ? 'Cost_Audit_Per_Gram'
+        : extraTab === 'daraz_sales'
+        ? 'Daraz_Sales'
+        : extraTab === 'sale_profit'
+        ? 'Sale_And_Profit'
         : `${activeReport}_${REPORT_TITLES[activeReport].replace(/\s+/g, '_')}`;
     a.download = `Report_${reportTitleName}.csv`;
     document.body.appendChild(a);
@@ -762,6 +886,8 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
               { id: 'vendor_payments', label: t.vendorPayment },
               { id: 'expenses', label: t.expense },
               { id: 'cost_audit', label: isUr ? 'لاگت آڈٹ رپورٹ' : 'Cost Audit Report' },
+              { id: 'daraz_sales', label: 'Daraz Sales' },
+              { id: 'sale_profit', label: 'Sale & Profit' },
             ] as const
           ).map((tab) => (
             <button
@@ -1176,9 +1302,9 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
       )}
 
       {/* Printable Report Table */}
-      <div className="abms-print-surface rounded-xl border border-[#243B61] bg-[#13233F] p-5 overflow-x-auto">
-        <div className="mb-3 flex items-center justify-between">
-          <h3 className="text-base font-bold text-white print:text-black">
+      <div className="abms-print-surface rounded-xl border border-[#243B61] bg-[#13233F] p-3.5 sm:p-5 min-w-0 w-full">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm sm:text-base font-bold text-white print:text-black">
             {db.settings.companyName} —{' '}
             {extraTab === 'cash_sales'
               ? t.cashSale
@@ -1192,54 +1318,177 @@ export const ReportsScreen: React.FC<ReportsScreenProps> = ({
               ? isUr
                 ? 'لاگت آڈٹ ہسٹری (گرام)'
                 : 'Inventory Cost Audit History (Grams — × 1.01)'
+              : extraTab === 'daraz_sales'
+              ? 'Daraz Sales Report'
+              : extraTab === 'sale_profit'
+              ? 'Sale & Profit Summary Report'
               : `${activeReport}. ${language === 'ur' ? REPORT_TITLES_UR[activeReport] : REPORT_TITLES[activeReport]}`}
           </h3>
-          <span className="text-xs text-slate-400 print:text-black font-mono-num">
+          <span className="text-xs text-slate-400 print:text-black font-mono-num shrink-0">
             {t.rows}: {reportData.rows.length}
           </span>
         </div>
-        <table className="w-full text-[11px] text-left border-collapse min-w-[680px]">
-          <thead>
-            <tr className="border-b border-[#243B61] bg-[#0A1628] text-[#D4AF37] print:bg-neutral-200 print:text-black">
-              {reportData.headers.map((h) => (
-                <th key={h} className="py-1.5 px-2 whitespace-nowrap">{h}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {reportData.rows.length === 0 ? (
-              <tr>
-                <td colSpan={reportData.headers.length} className="py-6 text-center text-slate-400">
-                  {t.noRecords}
-                </td>
-              </tr>
-            ) : (
-              reportData.rows.map((row, idx) => (
-                <tr key={idx} className="border-b border-[#243B61]/60 hover:bg-[#0A1628]/60 print:border-neutral-300">
-                  {row.map((cell, cIdx) => {
-                    const hdr = reportData.headers[cIdx] || '';
-                    const isCountOrQty =
-                      /qty|count|hand|box|weight|pieces|cent|rate|تعداد|وزن|پیس|سینٹ|ریٹ/i.test(hdr);
-                    const cellStr = String(cell);
-                    return (
-                      <td
-                        key={cIdx}
-                        title={cellStr.length > 30 ? cellStr : undefined}
-                        className={`py-1.5 px-2 whitespace-nowrap max-w-[240px] truncate print:whitespace-normal ${typeof cell === 'number' || /Rs /.test(cellStr) ? 'font-mono-num' : ''}`}
-                      >
-                        {typeof cell === 'number' && !isCountOrQty
-                          ? formatPKR(cell)
-                          : cell}
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
 
-        {extraTab === null && activeReport === 4 && reportData.profitSummary && (
+        {/* Mobile Card View for Vendor Ledger (Report 7): full name, phone, purchases, paid, balance — zero clipping */}
+        {extraTab === null && activeReport === 7 && (
+          <div className="md:hidden print:hidden space-y-2.5" dir="ltr">
+            {reportData.rows.length === 0 ? (
+              <p className="py-6 text-center text-xs text-slate-400">{t.noRecords}</p>
+            ) : (
+              reportData.rows.map((row, idx) => {
+                const name = String(row[0] ?? '');
+                const phone = String(row[1] ?? '');
+                const city = String(row[2] ?? '');
+                const opening = Number(row[3] ?? 0);
+                const purAmt = Number(row[4] ?? 0);
+                const paidAmt = Number(row[5] ?? 0);
+                const balAmt = Number(row[6] ?? 0);
+                return (
+                  <div
+                    key={idx}
+                    className="rounded-xl border border-[#243B61] bg-[#0A1628] p-3 space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-white break-words">{name}</p>
+                        <p className="text-[11px] text-slate-300 font-mono-num break-words">
+                          {phone || '—'}{city ? ` · ${city}` : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-xs pt-1 border-t border-[#243B61]/70">
+                      <div>
+                        <p className="text-[10px] text-slate-400">Opening</p>
+                        <p className="font-mono-num font-semibold text-slate-200">{formatPKR(opening)}</p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-slate-400">Purchases</p>
+                        <p className="font-mono-num font-semibold text-white">{formatPKR(purAmt)}</p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-slate-400">Paid</p>
+                        <p className="font-mono-num font-semibold text-emerald-300">{formatPKR(paidAmt)}</p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-slate-400">Balance</p>
+                        <p className={`font-mono-num font-bold ${balAmt >= 0 ? 'text-[#D4AF37]' : 'text-red-300'}`}>
+                          {formatPKR(balAmt)}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+            {reportData.vendorTotals && reportData.rows.length > 0 && (
+              <div className="rounded-xl border border-[#D4AF37]/60 bg-[#0A1628] p-3 space-y-2">
+                <p className="text-xs font-bold text-[#D4AF37]">Total ({reportData.rows.length} Vendors)</p>
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div>
+                    <p className="text-[10px] text-slate-400">Opening</p>
+                    <p className="font-mono-num font-semibold text-slate-200">{formatPKR(reportData.vendorTotals.opening)}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-slate-400">Purchases</p>
+                    <p className="font-mono-num font-bold text-white">{formatPKR(reportData.vendorTotals.purchases)}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-slate-400">Paid</p>
+                    <p className="font-mono-num font-bold text-emerald-300">{formatPKR(reportData.vendorTotals.paid)}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-slate-400">Balance</p>
+                    <p className="font-mono-num font-bold text-[#D4AF37]">{formatPKR(reportData.vendorTotals.balance)}</p>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Horizontal scroll hint on mobile for all wide report tables */}
+        {!(extraTab === null && activeReport === 7) && (
+          <p className="no-print sm:hidden text-[11px] text-slate-400 mb-2">
+            {isUr
+              ? 'پورا جدول دیکھنے کے لیے دائیں بائیں سلائیڈ کریں ←→'
+              : '←→ Poori table dekhne ke liye side par scroll karein'}
+          </p>
+        )}
+
+        {/* Full Table (always shown on Desktop & Print, and scrollable on Mobile for non-Vendor-Ledger reports) */}
+        <div
+          className={`w-full overflow-x-auto overscroll-x-contain touch-pan-x ${
+            extraTab === null && activeReport === 7 ? 'hidden md:block print:block' : 'block'
+          }`}
+        >
+          <table className="w-full text-[11px] text-left border-collapse min-w-[700px]">
+            <thead>
+              <tr className="border-b border-[#243B61] bg-[#0A1628] text-[#D4AF37] print:bg-neutral-200 print:text-black">
+                {reportData.headers.map((h) => (
+                  <th key={h} className="py-2 px-2.5 whitespace-nowrap">{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {reportData.rows.length === 0 ? (
+                <tr>
+                  <td colSpan={reportData.headers.length} className="py-6 text-center text-slate-400">
+                    {t.noRecords}
+                  </td>
+                </tr>
+              ) : (
+                reportData.rows.map((row, idx) => (
+                  <tr key={idx} className="border-b border-[#243B61]/60 hover:bg-[#0A1628]/60 print:border-neutral-300">
+                    {row.map((cell, cIdx) => {
+                      const hdr = reportData.headers[cIdx] || '';
+                      const isCountOrQty =
+                        /qty|count|hand|box|weight|pieces|cent|rate|تعداد|وزن|پیس|سینٹ|ریٹ/i.test(hdr);
+                      const isNoTruncate =
+                        /vendor|customer|phone|city|opening|purchases|paid|balance|total|due|sales|returns|revenue|profit|cost/i.test(hdr);
+                      const cellStr = String(cell);
+                      return (
+                        <td
+                          key={cIdx}
+                          title={!isNoTruncate && cellStr.length > 30 ? cellStr : undefined}
+                          className={`py-2 px-2.5 whitespace-nowrap print:whitespace-normal ${
+                            isNoTruncate ? '' : 'max-w-[240px] truncate'
+                          } ${typeof cell === 'number' || /Rs /.test(cellStr) ? 'font-mono-num' : ''}`}
+                        >
+                          {typeof cell === 'number' && !isCountOrQty
+                            ? formatPKR(cell)
+                            : cell}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))
+              )}
+            </tbody>
+            {extraTab === null && activeReport === 7 && reportData.vendorTotals && reportData.rows.length > 0 && (
+              <tfoot>
+                <tr className="border-t-2 border-[#D4AF37]/60 bg-[#0A1628] font-bold text-white print:bg-neutral-100 print:text-black">
+                  <td className="py-2 px-2.5 whitespace-nowrap" colSpan={3}>
+                    Total ({reportData.rows.length} Vendors)
+                  </td>
+                  <td className="py-2 px-2.5 whitespace-nowrap font-mono-num">
+                    {formatPKR(reportData.vendorTotals.opening)}
+                  </td>
+                  <td className="py-2 px-2.5 whitespace-nowrap font-mono-num">
+                    {formatPKR(reportData.vendorTotals.purchases)}
+                  </td>
+                  <td className="py-2 px-2.5 whitespace-nowrap font-mono-num text-emerald-300 print:text-black">
+                    {formatPKR(reportData.vendorTotals.paid)}
+                  </td>
+                  <td className="py-2 px-2.5 whitespace-nowrap font-mono-num text-[#D4AF37] print:text-black">
+                    {formatPKR(reportData.vendorTotals.balance)}
+                  </td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+
+        {(extraTab === null && activeReport === 4 || extraTab === 'sale_profit') && reportData.profitSummary && (
           <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3 border-t border-[#243B61] pt-4">
             <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-3">
               <p className="text-[11px] font-semibold text-slate-400">{t.grossProfit}</p>

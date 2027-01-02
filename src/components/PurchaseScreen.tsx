@@ -1109,29 +1109,6 @@ export const PurchaseScreen: React.FC<PurchaseScreenProps> = ({
               </strong>
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-mono-num pt-1 border-t border-[#243B61]/60">
-            <span>
-              {isUr ? '1TP خودکار (1000 پیس):' : '1TP Auto (1000 pcs):'}{' '}
-              <strong className={hasOneTpWeight ? 'text-[#D4AF37]' : 'text-slate-400'}>
-                {hasOneTpWeight ? formatOneTpWeight(oneTpWeightGrams) : '—'}
-              </strong>
-            </span>
-            <span>
-              {isUr ? 'آڈٹ لاگت / گرام (خودکار):' : 'Audit Cost / Gram (Auto Calculated):'}{' '}
-              <strong className="text-[#D4AF37]">
-                {hasGramAudit ? formatCostPerGram(costPerGramPkr) : '—'}
-              </strong>
-            </span>
-            <span>
-              {isUr ? 'کل لاٹ لاگت (آڈٹ):' : 'Total Lot Cost (Audit):'}{' '}
-              <strong className="text-white">
-                {hasGramAudit ? formatAuditPKR(totalLotCostAuditPkr) : '—'}
-              </strong>
-            </span>
-            <span className="rounded border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-2 py-0.5 text-[11px] font-semibold text-[#D4AF37]">
-              × {COST_AUDIT_MULTIPLIER.toFixed(2)} (1% Constant — Locked)
-            </span>
-          </div>
         </div>
 
         {errorMsg && (

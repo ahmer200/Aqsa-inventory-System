@@ -1060,6 +1060,8 @@ export function translateScreenLabel(id: ScreenId, lang: LanguageOption): string
     case 'ledger_assistant': return lang === 'ur' ? 'لیجر اسسٹنٹ' : 'Ledger Assistant';
     case 'birthstone_zaicha': return lang === 'ur' ? 'برتھ اسٹون اور زائچہ' : 'Birthstone & Zaicha';
     case 'production': return lang === 'ur' ? 'پروڈکشن (رنگ بنوانا)' : 'Production';
+    case 'daraz_orders': return 'Daraz Orders';
+    case 'sale_profit': return lang === 'ur' ? 'سیل اور منافع' : 'Sale & Profit';
     case 'subscription': return lang === 'ur' ? 'سبسکرپشن پلان' : 'Subscription';
     case 'owner_subscriptions': return lang === 'ur' ? 'میرا سبسکرپشن پینل' : 'Owner Panel';
   }

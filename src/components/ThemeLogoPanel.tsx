@@ -4,6 +4,7 @@ import {
   FileText,
   Gem,
   ImagePlus,
+  Monitor,
   Moon,
   Palette,
   RefreshCw,
@@ -11,7 +12,7 @@ import {
   Sun,
   Trash2,
 } from 'lucide-react';
-import type { CompanySettings, LanguageOption } from '../types/abms';
+import type { CompanySettings, LanguageOption, ThemeModePreference } from '../types/abms';
 import { processLogoImageFile } from '../utils/logoUtils';
 import { DEFAULT_COMPANY_LOGO, isOwnerEmail } from '../utils/seedData';
 import {
@@ -25,10 +26,12 @@ import {
 interface ThemeLogoPanelProps {
   companySettings: CompanySettings;
   activeThemeId: ThemeId;
+  themeModePref: ThemeModePreference;
   currentUserEmail: string;
   language: LanguageOption;
   canEditBranding: boolean;
   onSelectTheme: (themeId: ThemeId) => void;
+  onSelectThemeModePref: (pref: ThemeModePreference) => void;
   onSaveLogoSettings: (updates: { logoUrl: string; showLogoOnInvoice: boolean }) => void;
 }
 
@@ -131,10 +134,12 @@ const ThemePreviewCard: React.FC<{
 export const ThemeLogoPanel: React.FC<ThemeLogoPanelProps> = ({
   companySettings,
   activeThemeId,
+  themeModePref,
   currentUserEmail,
   language,
   canEditBranding,
   onSelectTheme,
+  onSelectThemeModePref,
   onSaveLogoSettings,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -235,6 +240,51 @@ export const ThemeLogoPanel: React.FC<ThemeLogoPanelProps> = ({
           </span>
         </div>
       </div>
+
+      {/* Section 0: Display Mode (Light / Dark / System) — saved per user */}
+      <section className="rounded-xl border border-[#243B61] bg-[#13233F] p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+              <Monitor className="w-4 h-4 text-[#D4AF37] shrink-0" />
+              Display Mode (Light / Dark / System)
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Aap ke apne account ke liye save hoti hai. System chunne par mobile / computer ke mode ke mutabiq rang khud badal jayega.
+            </p>
+          </div>
+        </div>
+        <div className="grid grid-cols-3 gap-2.5">
+          {(
+            [
+              { id: 'light', label: 'Light', desc: 'Roshan', icon: Sun },
+              { id: 'dark', label: 'Dark', desc: 'Gehra', icon: Moon },
+              { id: 'system', label: 'System', desc: 'Auto', icon: Monitor },
+            ] as const
+          ).map((opt) => {
+            const Icon = opt.icon;
+            const selected = themeModePref === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                data-testid={`theme-mode-pref-${opt.id}`}
+                aria-pressed={selected}
+                onClick={() => onSelectThemeModePref(opt.id)}
+                className={`flex flex-col sm:flex-row items-center justify-center gap-2 rounded-xl border-2 px-3 py-3 text-xs font-bold transition-all min-h-[48px] cursor-pointer ${
+                  selected
+                    ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-white ring-2 ring-[#D4AF37]/30'
+                    : 'border-[#243B61] bg-[#0A1628] text-slate-300 hover:border-[#D4AF37]/60'
+                }`}
+              >
+                <Icon className="w-4 h-4 text-[#D4AF37] shrink-0" />
+                <span>{opt.label}</span>
+                <span className="text-[11px] font-normal text-slate-400">({opt.desc})</span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
 
       {/* Section 1: Light Themes (5) */}
       <section className="rounded-xl border border-[#243B61] bg-[#13233F] p-4 sm:p-5 space-y-3.5">

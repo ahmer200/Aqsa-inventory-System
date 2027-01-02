@@ -96,6 +96,24 @@ export const OwnerSubscriptionPanel: React.FC<OwnerSubscriptionPanelProps> = ({
 
   const summary = useMemo(() => summarizeSubscriptions(records, nowMs), [records, nowMs]);
 
+  const activityStats = useMemo(() => {
+    const d = new Date(nowMs);
+    const startToday = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const startWeek = startToday - 6 * 24 * 60 * 60 * 1000;
+    const startMonth = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+    let today = 0;
+    let week = 0;
+    let month = 0;
+    for (const r of records) {
+      const seen = Number(r.lastServerSeenMs) || 0;
+      if (seen <= 0) continue;
+      if (seen >= startToday) today += 1;
+      if (seen >= startWeek) week += 1;
+      if (seen >= startMonth) month += 1;
+    }
+    return { today, week, month };
+  }, [records, nowMs]);
+
   const previewSavings = useMemo(
     () =>
       computeYearlySavings({
@@ -266,6 +284,27 @@ export const OwnerSubscriptionPanel: React.FC<OwnerSubscriptionPanelProps> = ({
         </div>
       </div>
 
+      {/* Real Activity Overview (from lastServerSeenMs; read-only, no passwords) */}
+      <div className="rounded-xl border border-[#243B61] bg-[#13233F] p-4 space-y-2.5">
+        <div className="grid grid-cols-3 gap-3">
+          <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-3">
+            <p className="text-[11px] text-slate-400">Active Today</p>
+            <p className="text-xl font-extrabold font-mono-num text-sky-300 mt-0.5">{activityStats.today}</p>
+          </div>
+          <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-3">
+            <p className="text-[11px] text-slate-400">Active (7 Days)</p>
+            <p className="text-xl font-extrabold font-mono-num text-indigo-300 mt-0.5">{activityStats.week}</p>
+          </div>
+          <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-3">
+            <p className="text-[11px] text-slate-400">Active (This Month)</p>
+            <p className="text-xl font-extrabold font-mono-num text-emerald-300 mt-0.5">{activityStats.month}</p>
+          </div>
+        </div>
+        <p className="text-[11px] text-slate-400">
+          Counts represent real company owner accounts tracked in Firestore (<code className="text-slate-300">subscriptions.lastServerSeenMs</code>). Staff sub-users and historical logins prior to session tracking are not summed here. Passwords are never stored or displayed.
+        </p>
+      </div>
+
       {/* Editable Pricing Card */}
       <form
         onSubmit={handleSavePricing}
@@ -379,6 +418,7 @@ export const OwnerSubscriptionPanel: React.FC<OwnerSubscriptionPanelProps> = ({
                 <th className="py-2.5 px-3 whitespace-nowrap">Company</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">Malik / Email / Mobile</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">Banaya Gaya</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">Last Active</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">Halat</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">Khatam / Din Baqi</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">Plan</th>
@@ -388,13 +428,13 @@ export const OwnerSubscriptionPanel: React.FC<OwnerSubscriptionPanelProps> = ({
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-400">
+                  <td colSpan={8} className="py-8 text-center text-slate-400">
                     Companies load ho rahi hain...
                   </td>
                 </tr>
               ) : filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-400">
+                  <td colSpan={8} className="py-8 text-center text-slate-400">
                     Abhi koi company is filter se match nahi kar rahi.
                   </td>
                 </tr>
@@ -430,6 +470,9 @@ export const OwnerSubscriptionPanel: React.FC<OwnerSubscriptionPanelProps> = ({
                       </td>
                       <td className="py-2.5 px-3 font-mono-num text-slate-300 whitespace-nowrap align-top">
                         {formatShortDateFromMs(rec.createdAtMs)}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono-num text-sky-300 whitespace-nowrap align-top">
+                        {rec.lastServerSeenMs ? formatShortDateFromMs(rec.lastServerSeenMs) : '—'}
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap align-top">
                         <span className={`inline-block rounded-full border px-2 py-0.5 text-[11px] font-bold ${badgeCls}`}>

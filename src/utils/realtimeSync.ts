@@ -28,7 +28,8 @@ export type SyncCollectionKey =
   | 'consignmentServices'
   | 'tasks'
   | 'chatMessages'
-  | 'onlineOrders';
+  | 'onlineOrders'
+  | 'darazOrders';
 
 export interface SyncChangeMeta {
   lastModifiedBy: string;
@@ -87,6 +88,7 @@ const LEDGER_COLLECTION_KIND: Partial<Record<SyncCollectionKey, string>> = {
   karigarPayments: 'karigar_payment',
   excelImportBatches: 'excel_import_batch',
   consignmentServices: 'consignment_service',
+  darazOrders: 'daraz_order',
 };
 
 export function getLedgerKindForCollection(col: SyncCollectionKey): string | undefined {
@@ -168,6 +170,8 @@ export function getCollectionLabelUrdu(col: SyncCollectionKey): string {
       return 'پیغام';
     case 'onlineOrders':
       return 'آن لائن آرڈر';
+    case 'darazOrders':
+      return 'دراز آرڈر';
     default:
       return 'ڈیٹا';
   }
@@ -390,6 +394,7 @@ export function computeDatabaseSyncDiff(
   diffArray('tasks', prev.tasks, next.tasks, true);
   diffArray('chatMessages', prev.chatMessages, next.chatMessages, true);
   diffArray('onlineOrders', prev.onlineState?.orders, next.onlineState?.orders, true);
+  diffArray('darazOrders', prev.darazOrders, next.darazOrders, true);
 
   return ops;
 }

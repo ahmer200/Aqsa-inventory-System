@@ -56,8 +56,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
   const isOnline = useOnlineStatus();
   const t = getTranslations(language);
-  const isOwnerTypingFirstTime =
-    !ownerHasPassword && email.trim().toLowerCase() === OWNER_EMAIL.toLowerCase();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -224,12 +222,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               required
             />
           </div>
-
-          {isOwnerTypingFirstTime && (
-            <p className="rounded-lg border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3 py-2 text-xs text-[#F5E6B3]">
-              {t.firstOwnerHint}
-            </p>
-          )}
 
           <div className="grid grid-cols-2 gap-3">
             <div>

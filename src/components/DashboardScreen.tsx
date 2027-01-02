@@ -1,18 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowDownLeft,
+  ArrowUp,
   ArrowUpRight,
   BarChart3,
   BookOpen,
   Boxes,
   CalendarCheck,
   Camera,
+  Check,
   CheckSquare,
   Download,
+  ExternalLink,
   FileText,
   Globe,
   MessageSquare,
   Newspaper,
+  PackageCheck,
+  Pencil,
   Plus,
   QrCode,
   Receipt,
@@ -26,9 +32,12 @@ import {
   Square,
   Star,
   Trash2,
+  TrendingUp,
   UserCheck,
   Users,
   Wallet,
+  Wrench,
+  X,
 } from 'lucide-react';
 import type { ABMSDatabase, RozanaTabId, ScreenId, UserAccount } from '../types/abms';
 import {
@@ -36,12 +45,21 @@ import {
   computeDashboardMetrics,
   formatPKR,
 } from '../utils/calculations';
+import { DARAZ_SELLER_CENTER_URL } from '../utils/darazOrders';
+import { computeSaleProfitReport, type ProfitDatePreset } from '../utils/saleProfitAnalytics';
+import {
+  loadQuickNavOrder,
+  moveQuickNavItem,
+  saveQuickNavOrder,
+} from '../utils/quickNavPrefs';
 import { isAuthorizedExcelUser } from '../utils/appVersion';
 import { translateScreenLabel, useUI } from '../utils/i18n';
 
 interface DashboardScreenProps {
   db: ABMSDatabase;
   currentUser: UserAccount;
+  workspaceId?: string;
+  isNaGemsWorkspace?: boolean;
   onNavigate: (screen: ScreenId) => void;
   onOpenRozanaTab?: (tab: RozanaTabId) => void;
   onOpenInvoiceByNumber: (invoiceNo: string) => void;
@@ -61,6 +79,9 @@ const SCREEN_CARDS: {
   { id: 'purchase', icon: ShoppingBag },
   { id: 'carry_invoice', icon: FileText },
   { id: 'inventory', icon: Boxes },
+  { id: 'production', icon: Wrench },
+  { id: 'daraz_orders', icon: PackageCheck },
+  { id: 'sale_profit', icon: TrendingUp },
   { id: 'invoice_panel', icon: Receipt },
   { id: 'birthstone_zaicha', icon: Star },
   { id: 'sale_return', icon: RotateCcw },
@@ -78,6 +99,8 @@ const SCREEN_CARDS: {
 export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   db,
   currentUser,
+  workspaceId = 'default',
+  isNaGemsWorkspace = false,
   onNavigate,
   onOpenRozanaTab,
   onOpenInvoiceByNumber,
@@ -92,13 +115,15 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   const [cameraOpen, setCameraOpen] = useState(false);
   const [taskText, setTaskText] = useState('');
   const [excelBusy, setExcelBusy] = useState(false);
+  const [summaryPreset, setSummaryPreset] = useState<ProfitDatePreset>('today');
+  const [editingQuickNav, setEditingQuickNav] = useState(false);
   const scannerRef = useRef<{ stop: () => Promise<void>; clear: () => void } | null>(null);
 
   const isOwner = currentUser.role === 'Owner';
   const canDownloadExcel = isAuthorizedExcelUser(currentUser.email);
   const metrics = computeDashboardMetrics(db);
 
-  const visibleScreens = SCREEN_CARDS.filter((sc) => {
+  const allowedScreenCards = SCREEN_CARDS.filter((sc) => {
     if (sc.id === 'online' && !db.onlineState.active) return false;
     if (sc.id === 'settings' && !isOwner) return false;
     if (sc.id === 'news_rates') return true;
@@ -107,9 +132,32 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     if (sc.id === 'invoice_panel') return true;
     if (sc.id === 'ledger_assistant') return true;
     if (sc.id === 'birthstone_zaicha') return true;
+    if (sc.id === 'production') return true;
+    if (sc.id === 'daraz_orders') return true;
+    if (sc.id === 'sale_profit') return true;
     if (sc.id === 'sale_return') return canUserViewSaleReturn(currentUser);
     if (isOwner) return true;
     return currentUser.allowedScreens.includes(sc.id);
+  });
+
+  const allowedScreenIds = allowedScreenCards.map((sc) => sc.id);
+  const [quickNavIds, setQuickNavIds] = useState<ScreenId[]>(() =>
+    loadQuickNavOrder(workspaceId, currentUser.id, allowedScreenIds),
+  );
+  const [draftQuickNavIds, setDraftQuickNavIds] = useState<ScreenId[]>([]);
+
+  useEffect(() => {
+    setQuickNavIds(loadQuickNavOrder(workspaceId, currentUser.id, allowedScreenIds));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspaceId, currentUser.id, allowedScreenIds.join(',')]);
+
+  const cardById = new Map(allowedScreenCards.map((sc) => [sc.id, sc]));
+  const visibleScreens = quickNavIds
+    .map((id) => cardById.get(id))
+    .filter((sc): sc is NonNullable<typeof sc> => Boolean(sc));
+
+  const profitSummary = computeSaleProfitReport(db, summaryPreset, {
+    isNaGemsWorkspace,
   });
 
   useEffect(() => {
@@ -586,10 +634,225 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         </div>
       </div>
 
-      {/* Quick Navigation */}
-      <div className="rounded-xl border border-[#243B61] bg-[#13233F] p-4">
-        <h3 className="text-sm font-bold text-white mb-2.5">{t.quickNavigation}</h3>
-        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-2">
+      {/* Daraz Seller Center Quick Action + Sale & Profit Summary */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="rounded-xl border border-[#F85606]/50 bg-[#13233F] p-4 flex flex-col justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+              <PackageCheck className="w-4 h-4 text-[#F85606]" />
+              Daraz Store Orders
+            </h3>
+            <p className="text-xs text-slate-300 mt-1">
+              Open Daraz Seller Center directly in a new tab or manage logged Daraz orders &amp; profit.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <a
+              href={DARAZ_SELLER_CENTER_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="dashboard-daraz-link"
+              className="flex-1 inline-flex items-center justify-center gap-2 rounded-lg bg-[#F85606] hover:bg-[#e04c05] px-4 py-3 text-sm font-extrabold text-white shadow-md min-h-[46px] transition-colors whitespace-nowrap"
+            >
+              <ExternalLink className="w-4 h-4 shrink-0" />
+              Daraz Orders Dekho
+            </a>
+            <button
+              type="button"
+              onClick={() => onNavigate('daraz_orders')}
+              className="rounded-lg border border-[#F85606]/60 bg-[#0A1628] px-3.5 py-2.5 text-xs font-bold text-orange-200 hover:bg-[#F85606]/15 min-h-[46px]"
+            >
+              Manage Orders
+            </button>
+          </div>
+        </div>
+
+        <div className="lg:col-span-2 rounded-xl border border-[#243B61] bg-[#13233F] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-[#D4AF37]" />
+              Sale &amp; Profit Summary
+            </h3>
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  ['today', 'Aaj'],
+                  ['this_week', 'Is Haftay'],
+                  ['this_month', 'Is Mahinay'],
+                ] as const
+              ).map(([id, lbl]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setSummaryPreset(id)}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-bold min-h-[30px] ${
+                    summaryPreset === id
+                      ? 'bg-[#D4AF37] text-[#0A1628]'
+                      : 'border border-[#243B61] bg-[#0A1628] text-slate-300'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => onNavigate('sale_profit')}
+                className="rounded-md border border-[#D4AF37]/60 px-2.5 py-1 text-[11px] font-bold text-[#D4AF37] hover:bg-[#D4AF37]/15 min-h-[30px]"
+              >
+                Full Report
+              </button>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs font-mono-num">
+            <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2.5">
+              <div className="text-[10px] text-slate-400">Sale</div>
+              <div className="text-sm font-extrabold text-white">{formatPKR(profitSummary.totalSalePkr)}</div>
+            </div>
+            <div className="rounded-lg border border-amber-500/40 bg-[#0A1628] p-2.5">
+              <div className="text-[10px] text-amber-300">Expense</div>
+              <div className="text-sm font-extrabold text-amber-200">{formatPKR(profitSummary.totalExpensePkr)}</div>
+            </div>
+            <div className="rounded-lg border border-red-500/40 bg-[#0A1628] p-2.5">
+              <div className="text-[10px] text-red-300">Damage</div>
+              <div className="text-sm font-extrabold text-red-300">{formatPKR(profitSummary.totalDamageLossPkr)}</div>
+            </div>
+            <div className={`rounded-lg border p-2.5 ${profitSummary.isLoss ? 'border-red-500 bg-red-950/30' : 'border-emerald-500/50 bg-emerald-950/25'}`}>
+              <div className={`text-[10px] font-bold ${profitSummary.isLoss ? 'text-red-300' : 'text-emerald-300'}`}>
+                {profitSummary.isLoss ? 'Net Loss' : 'Net Profit'}
+              </div>
+              <div className={`text-sm font-extrabold ${profitSummary.isLoss ? 'text-red-300' : 'text-emerald-300'}`}>
+                {formatPKR(profitSummary.netProfitPkr)}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Editable Quick Navigation */}
+      <div className="rounded-xl border border-[#243B61] bg-[#13233F] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-white">{t.quickNavigation}</h3>
+          <button
+            type="button"
+            data-testid="quick-nav-edit-btn"
+            onClick={() => {
+              if (!editingQuickNav) {
+                setDraftQuickNavIds([...quickNavIds]);
+                setEditingQuickNav(true);
+              } else {
+                setEditingQuickNav(false);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#0A1628] px-3 py-1.5 text-xs font-bold text-[#D4AF37] hover:bg-[#D4AF37]/15 min-h-[34px]"
+          >
+            {editingQuickNav ? <X className="w-3.5 h-3.5" /> : <Pencil className="w-3.5 h-3.5" />}
+            {editingQuickNav ? 'Close Edit' : 'Edit'}
+          </button>
+        </div>
+
+        {editingQuickNav && (
+          <div className="rounded-xl border border-[#D4AF37]/50 bg-[#0A1628] p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-slate-300">
+                Select which shortcuts appear on your dashboard and reorder with Up / Down. Saved for your user account &amp; this company.
+              </p>
+              <button
+                type="button"
+                onClick={() => setDraftQuickNavIds([...allowedScreenIds])}
+                className="text-[11px] font-bold text-sky-300 hover:underline"
+              >
+                Reset Default
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-64 overflow-y-auto pr-1">
+              {draftQuickNavIds.map((id, idx) => (
+                <div
+                  key={id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-[#D4AF37]/40 bg-[#13233F] px-2.5 py-2 text-xs"
+                >
+                  <span className="text-white font-semibold truncate">
+                    {idx + 1}. {translateScreenLabel(id, language)}
+                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => setDraftQuickNavIds((prev) => moveQuickNavItem(prev, id, 'up'))}
+                      className="rounded border border-[#243B61] p-1 text-slate-200 disabled:opacity-40"
+                      aria-label="Move up"
+                    >
+                      <ArrowUp className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === draftQuickNavIds.length - 1}
+                      onClick={() => setDraftQuickNavIds((prev) => moveQuickNavItem(prev, id, 'down'))}
+                      className="rounded border border-[#243B61] p-1 text-slate-200 disabled:opacity-40"
+                      aria-label="Move down"
+                    >
+                      <ArrowDown className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDraftQuickNavIds((prev) => prev.filter((x) => x !== id))}
+                      className="rounded border border-red-500/40 p-1 text-red-300"
+                      aria-label="Remove shortcut"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {allowedScreenIds.some((id) => !draftQuickNavIds.includes(id)) && (
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-bold text-slate-400">Add More Allowed Screens:</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {allowedScreenIds
+                    .filter((id) => !draftQuickNavIds.includes(id))
+                    .map((id) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setDraftQuickNavIds((prev) => [...prev, id])}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#243B61] bg-[#13233F] px-2.5 py-1 text-[11px] text-slate-200 hover:border-[#D4AF37]"
+                      >
+                        <Plus className="w-3 h-3 text-[#D4AF37]" />
+                        {translateScreenLabel(id, language)}
+                      </button>
+                    ))}
+                </div>
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingQuickNav(false)}
+                className="rounded-lg border border-[#243B61] px-3.5 py-1.5 text-xs font-semibold text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const saved = saveQuickNavOrder(
+                    workspaceId,
+                    currentUser.id,
+                    draftQuickNavIds,
+                    allowedScreenIds,
+                  );
+                  setQuickNavIds(saved);
+                  setEditingQuickNav(false);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#D4AF37] px-4 py-1.5 text-xs font-bold text-[#0A1628]"
+              >
+                <Check className="w-3.5 h-3.5" /> Save Shortcuts
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-2">
           {visibleScreens.map((sc) => {
             const Icon = sc.icon;
             return (
@@ -597,10 +860,10 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                 key={sc.id}
                 type="button"
                 onClick={() => onNavigate(sc.id)}
-                className="flex flex-col items-start justify-center gap-1.5 rounded-lg border border-[#243B61] bg-[#0A1628] p-2.5 text-start hover:border-[#D4AF37] transition-colors min-h-[54px]"
+                className="flex flex-col items-start justify-center gap-1.5 rounded-lg border border-[#243B61] bg-[#0A1628] p-2.5 text-start hover:border-[#D4AF37] transition-colors min-h-[58px]"
               >
                 <Icon className="w-4 h-4 text-[#D4AF37] shrink-0" />
-                <span className="text-[11px] sm:text-xs font-semibold leading-tight text-white">
+                <span className="text-[11px] sm:text-xs font-semibold leading-snug text-white break-words w-full">
                   {translateScreenLabel(sc.id, language)}
                 </span>
               </button>

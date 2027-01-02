@@ -14,6 +14,7 @@ import { CarryInvoiceScreen } from './components/CarryInvoiceScreen';
 import { ChatScreen } from './components/ChatScreen';
 import { DailyClosingScreen } from './components/DailyClosingScreen';
 import { DashboardScreen } from './components/DashboardScreen';
+import { DarazOrdersScreen } from './components/DarazOrdersScreen';
 import { InventoryScreen, type InventoryScreenTab } from './components/InventoryScreen';
 import { InvoiceModal } from './components/InvoiceModal';
 import { InvoicePanelScreen } from './components/InvoicePanelScreen';
@@ -32,6 +33,7 @@ import { ReportsScreen } from './components/ReportsScreen';
 import { RozanaEntryScreen } from './components/RozanaEntryScreen';
 import { SaleReturnModal } from './components/SaleReturnModal';
 import { SaleReturnScreen } from './components/SaleReturnScreen';
+import { SaleProfitScreen } from './components/SaleProfitScreen';
 import { SaleScreen } from './components/SaleScreen';
 import { SettingsScreen } from './components/SettingsScreen';
 import { ShipmentsScreen } from './components/ShipmentsScreen';
@@ -46,6 +48,7 @@ import {
 import { downloadFullSoftwareExcel } from './services/excelExportService';
 import {
   clearWorkspaceDataInFirestore,
+  deleteDarazOrderFromFirestore,
   deleteInventoryItemFromFirestore,
   deletePaymentAccountFromFirestore,
   deletePurchaseFromFirestore,
@@ -64,6 +67,7 @@ import {
   syncCostAuditToFirestore,
   syncCancelledSaleReturnToFirestore,
   syncDamageEntryToFirestore,
+  syncDarazOrderToFirestore,
   syncDatabaseFromFirestore,
   syncExcelImportBatchToFirestore,
   syncGoodsReturnToFirestore,
@@ -114,6 +118,7 @@ import type {
   SaleReturnInvoice,
   ScreenId,
   ThemeMode,
+  ThemeModePreference,
   UserAccount,
   VendorPaymentEntry,
 } from './types/abms';
@@ -159,10 +164,18 @@ import {
   DEFAULT_LIGHT_THEME_ID,
   getThemeDefinition,
   getThemeModeForId,
+  getUserThemeModePrefKey,
   getWorkspaceThemeStorageKey,
   isValidThemeId,
+  resolveSystemThemeMode,
   type ThemeId,
 } from './utils/themes';
+import {
+  createDarazOrder,
+  deleteDarazOrder,
+  recordDarazOrderPayment,
+  transitionDarazOrderStatus,
+} from './utils/darazOrders';
 import { getTranslations, UIPreferencesProvider } from './utils/i18n';
 import {
   extractSkuNumber,
@@ -411,6 +424,10 @@ function ABMSAppContent() {
     }
     const saved = localStorage.getItem(PREF_THEME_KEY);
     return saved === 'light' ? 'light' : 'dark';
+  });
+  const [themeModePref, setThemeModePref] = useState<ThemeModePreference>(() => {
+    const saved = localStorage.getItem(PREF_THEME_KEY);
+    return saved === 'light' ? 'light' : saved === 'dark' ? 'dark' : 'dark';
   });
   const [settingsInitialTab, setSettingsInitialTab] = useState<
     'roles' | 'accounts' | 'company' | 'appearance' | 'master' | 'online' | 'backup' | 'audit' | undefined
@@ -900,6 +917,11 @@ function ABMSAppContent() {
             prev.karigarPayments,
             'karigar_payment',
           );
+          const nextDarazOrders = mergeKind(
+            'darazOrders',
+            prev.darazOrders,
+            'daraz_order',
+          );
           const openingRemote = entries.find(
             (e) => e.kind === 'opening_balance' && e.id === 'cash_opening_balance',
           );
@@ -936,6 +958,7 @@ function ABMSAppContent() {
             karigars: nextKarigars,
             productionOrders: nextProductionOrders,
             karigarPayments: nextKarigarPayments,
+            darazOrders: nextDarazOrders,
             cashOpening: nextOpening,
             cancelledSaleReturnIds: nextCancelledIds,
           };
@@ -954,6 +977,7 @@ function ABMSAppContent() {
             JSON.stringify(prev.karigars) === JSON.stringify(merged.karigars) &&
             JSON.stringify(prev.productionOrders) === JSON.stringify(merged.productionOrders) &&
             JSON.stringify(prev.karigarPayments) === JSON.stringify(merged.karigarPayments) &&
+            JSON.stringify(prev.darazOrders || []) === JSON.stringify(merged.darazOrders || []) &&
             JSON.stringify(prev.cashOpening) === JSON.stringify(merged.cashOpening) &&
             JSON.stringify(prev.cancelledSaleReturnIds) === JSON.stringify(merged.cancelledSaleReturnIds)
           ) {
@@ -1644,10 +1668,29 @@ function ABMSAppContent() {
     }
   }, [currentUser, handledUrlQr, db.sales, db.carryInvoices]);
 
-  // Sync active themeId whenever the signed-in company/workspace or its saved themeId changes
+  // Sync per-user Light / Dark / System preference and company themeId
   useEffect(() => {
     const wsId = getActiveWorkspaceId();
     if (!currentUser || !wsId) return;
+    try {
+      const userPrefRaw = localStorage.getItem(getUserThemeModePrefKey(currentUser.id));
+      const pref: ThemeModePreference | null =
+        userPrefRaw === 'light' || userPrefRaw === 'dark' || userPrefRaw === 'system'
+          ? userPrefRaw
+          : null;
+      if (pref) {
+        setThemeModePref(pref);
+        if (pref === 'system') {
+          const sysMode = resolveSystemThemeMode();
+          const sysId = sysMode === 'light' ? DEFAULT_LIGHT_THEME_ID : DEFAULT_DARK_THEME_ID;
+          setTheme(sysMode);
+          setThemeId(sysId);
+          return;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
     if (isValidThemeId(db.settings.themeId)) {
       setThemeId(db.settings.themeId);
       setTheme(getThemeModeForId(db.settings.themeId));
@@ -1670,6 +1713,20 @@ function ABMSAppContent() {
       setTheme(modeFallback);
     }
   }, [currentUser, db.settings.themeId]);
+
+  useEffect(() => {
+    if (themeModePref !== 'system' || typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const applySys = () => {
+      const mode: ThemeMode = mq.matches ? 'dark' : 'light';
+      const nextId = mode === 'light' ? DEFAULT_LIGHT_THEME_ID : DEFAULT_DARK_THEME_ID;
+      setTheme(mode);
+      setThemeId(nextId);
+    };
+    applySys();
+    mq.addEventListener?.('change', applySys);
+    return () => mq.removeEventListener?.('change', applySys);
+  }, [themeModePref]);
 
   useEffect(() => {
     const def = applyThemeToDocument(themeId, theme);
@@ -1722,6 +1779,29 @@ function ABMSAppContent() {
     setThemeId(nextId);
     localStorage.setItem(PREF_THEME_KEY, next);
   }, []);
+
+  const handleSelectThemeModePref = (nextPref: ThemeModePreference) => {
+    setThemeModePref(nextPref);
+    try {
+      if (currentUser?.id) {
+        localStorage.setItem(getUserThemeModePrefKey(currentUser.id), nextPref);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    const resolvedMode: ThemeMode =
+      nextPref === 'system' ? resolveSystemThemeMode() : nextPref;
+    const targetId =
+      resolvedMode === 'light' ? DEFAULT_LIGHT_THEME_ID : DEFAULT_DARK_THEME_ID;
+    setTheme(resolvedMode);
+    setThemeId(targetId);
+    applyThemeToDocument(targetId, resolvedMode);
+    try {
+      localStorage.setItem(PREF_THEME_KEY, resolvedMode);
+    } catch {
+      // ignore
+    }
+  };
 
   const handleToggleTheme = () => {
     const pairedMap: Record<ThemeId, ThemeId> = {
@@ -3872,6 +3952,8 @@ function ABMSAppContent() {
           <DashboardScreen
             db={db}
             currentUser={currentUser}
+            workspaceId={getActiveWorkspaceId()}
+            isNaGemsWorkspace={isNaGemsOwnerWorkspace}
             onNavigate={handleNavigate}
             onOpenRozanaTab={handleOpenRozanaTab}
             onOpenInvoiceByNumber={handleOpenInvoiceByNumber}
@@ -4249,6 +4331,73 @@ function ABMSAppContent() {
             />
           )}
 
+        {activeScreen === 'daraz_orders' && (
+          <DarazOrdersScreen
+            db={db}
+            currentUser={currentUser}
+            isNaGemsWorkspace={isNaGemsOwnerWorkspace}
+            onCreateOrder={(params) => {
+              const res = createDarazOrder(dbRef.current, {
+                ...params,
+                createdBy: currentUser.name,
+              });
+              if (!res.ok || !res.order) return { ok: false, error: res.error };
+              updateDatabase(() => res.db, `Daraz order created: ${res.order!.orderNo} (${res.order!.status})`);
+              void syncDarazOrderToFirestore(res.order);
+              if (res.order.stockDeducted) {
+                const affectedIds = new Set(res.order.items.map((it) => it.itemId));
+                res.db.inventory
+                  .filter((inv) => affectedIds.has(inv.id))
+                  .forEach((inv) => void syncInventoryItemToFirestore(inv));
+              }
+              return { ok: true };
+            }}
+            onUpdateStatus={(orderId, status) => {
+              const res = transitionDarazOrderStatus(dbRef.current, orderId, status);
+              if (!res.ok || !res.order) return { ok: false, error: res.error };
+              updateDatabase(() => res.db, `Daraz order ${res.order!.orderNo} status → ${status}`);
+              void syncDarazOrderToFirestore(res.order);
+              if (res.changedInventoryIds.length > 0) {
+                const idSet = new Set(res.changedInventoryIds);
+                res.db.inventory
+                  .filter((inv) => idSet.has(inv.id))
+                  .forEach((inv) => void syncInventoryItemToFirestore(inv));
+              }
+              return { ok: true };
+            }}
+            onRecordPayment={(orderId, amountPkr, date) => {
+              const res = recordDarazOrderPayment(dbRef.current, orderId, amountPkr, date);
+              if (!res.ok || !res.order) return { ok: false, error: res.error };
+              updateDatabase(() => res.db, `Daraz payment recorded for ${res.order!.orderNo}: Rs ${amountPkr}`);
+              void syncDarazOrderToFirestore(res.order);
+              return { ok: true };
+            }}
+            onDeleteOrder={(orderId) => {
+              const res = deleteDarazOrder(dbRef.current, orderId);
+              if (!res.ok) return;
+              updateDatabase(() => res.db, `Deleted Daraz order ID: ${orderId}`);
+              void deleteDarazOrderFromFirestore(orderId);
+              if (res.changedInventoryIds.length > 0) {
+                const idSet = new Set(res.changedInventoryIds);
+                res.db.inventory
+                  .filter((inv) => idSet.has(inv.id))
+                  .forEach((inv) => void syncInventoryItemToFirestore(inv));
+              }
+            }}
+          />
+        )}
+
+        {activeScreen === 'sale_profit' && (
+          <SaleProfitScreen
+            db={db}
+            isNaGemsWorkspace={isNaGemsOwnerWorkspace}
+            onOpenDamageEntry={() => {
+              setInventoryTab('damage');
+              handleNavigate('inventory');
+            }}
+          />
+        )}
+
         {activeScreen === 'production' && (
           <ProductionScreen
             db={db}
@@ -4398,6 +4547,7 @@ function ABMSAppContent() {
           <ReportsScreen
             db={db}
             currentUser={currentUser}
+            isNaGemsWorkspace={isNaGemsOwnerWorkspace}
             onAddLedgerEntry={(entry) =>
               updateDatabase(
                 (prev) =>
@@ -4568,6 +4718,8 @@ function ABMSAppContent() {
             currentUser={currentUser}
             activeThemeId={themeId}
             onSelectTheme={handleSelectTheme}
+            themeModePref={themeModePref}
+            onSelectThemeModePref={handleSelectThemeModePref}
             initialTab={settingsInitialTab}
             onSaveStaff={(staff) =>
               updateDatabase((prev) => {

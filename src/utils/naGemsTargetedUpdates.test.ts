@@ -6,6 +6,7 @@ import {
   collectNaGemsMissingRateGroups,
   computeNaGemsVendorPkrSummary,
   computePartyBalance,
+  computeVendorReportTotals,
 } from './calculations';
 import { upsertNaGemsPurchaseBatchAam } from './naGemsPurchaseBatchAam';
 import { upsertNaGemsPurchaseBatchIm } from './naGemsPurchaseBatchIm';
@@ -651,4 +652,89 @@ test('applyNaGemsTargetVendorRmbRate applies 45.1 strictly to IM, Aam, and PB:9 
   assert.ok(reIm.purchases.filter((p) => p.batch === 'IM').every((p) => p.rmbRate === 45.1));
   const reAam = upsertNaGemsPurchaseBatchAam(res.db.inventory, res.db.purchases, true);
   assert.ok(reAam.purchases.filter((p) => p.batch === 'Aam').every((p) => p.rmbRate === 45.1));
+});
+
+test('Report 7 (Vendor Ledger) matches Vendors screen PKR totals for NA Gems (45.1 rate) and leaves other companies unchanged', () => {
+  const imran: PartyRecord = { id: 'v_imran', type: 'vendor', name: 'Imran Bhai S.I Gems', phone: '0300-1111111', city: 'Hyd', openingBalance: 0 };
+  const aamir: PartyRecord = { id: 'v_aamir', type: 'vendor', name: 'Aamir Farooqi Khi', phone: '0300-2222222', city: 'Khi', openingBalance: 0 };
+  const aazam: PartyRecord = { id: 'v_aazam', type: 'vendor', name: 'Aazam Bhai HDD', phone: '0300-3333333', city: 'Hyd', openingBalance: 0 };
+
+  let db = buildNaGemsDbWithVendors([imran, aamir, aazam]);
+  db = {
+    ...db,
+    purchases: [
+      ...db.purchases,
+      {
+        id: 'pur_pb9_1',
+        date: '10/03/2026',
+        sku: 'NA-PB9-1',
+        name: 'Black Glass OS',
+        category: 'Glass',
+        subCategory: '',
+        colour: 'Black',
+        size: '',
+        shape: 'OS',
+        oneTp: '',
+        unit: 'Pcs',
+        supplier: 'Aazam Bhai HDD',
+        vendorId: aazam.id,
+        batch: 'PB:9 AZM',
+        qty: 23000,
+        centRmb: 0.0332,
+        freight: 0,
+        rmbRate: 0,
+        currency: 'RMB',
+        amountRmb: 763.6,
+        costPkr: 0,
+        totalCostPkr: 0,
+        salePricePkr: 0,
+        paidAmount: 0,
+        paymentMethod: 'Cash',
+        freightMode: 'By Sea',
+        remarks: '',
+      },
+    ],
+    vendorPayments: [
+      { id: 'vp_1', date: '15/03/2026', vendorId: aamir.id, vendorName: aamir.name, amount: 100000, method: 'Bank', note: '', isAdvance: false, advanceAmount: 0, createdAt: '15/03/2026', createdAtMs: 1, createdBy: 'Owner', createdByEmail: 'owner@test.com' },
+      { id: 'vp_2', date: '15/03/2026', vendorId: aazam.id, vendorName: aazam.name, amount: 10000, method: 'Cash', note: '', isAdvance: false, advanceAmount: 0, createdAt: '15/03/2026', createdAtMs: 2, createdBy: 'Owner', createdByEmail: 'owner@test.com' },
+      { id: 'vp_3', date: '15/03/2026', vendorId: imran.id, vendorName: imran.name, amount: 60000, method: 'Bank', note: '', isAdvance: false, advanceAmount: 0, createdAt: '15/03/2026', createdAtMs: 3, createdBy: 'Owner', createdByEmail: 'owner@test.com' },
+    ],
+  };
+
+  db = runNaGemsBatchVendorAutoLink(db, true).db;
+  db = applyNaGemsTargetVendorRmbRate(db, true).db;
+
+  // Inject a duplicate purchase ID to verify report never double-counts
+  const purchasesWithDup = [...db.purchases, db.purchases[0]];
+
+  const aamirRep = computeVendorReportTotals(aamir, db.sales, purchasesWithDup, [], db.vendorPayments, [], [], [], true);
+  const aazamRep = computeVendorReportTotals(aazam, db.sales, purchasesWithDup, [], db.vendorPayments, [], [], [], true);
+  const imranRep = computeVendorReportTotals(imran, db.sales, purchasesWithDup, [], db.vendorPayments, [], [], [], true);
+
+  assert.equal(aamirRep.purchases, 4080845);
+  assert.equal(aamirRep.paid, 100000);
+  assert.equal(aamirRep.balance, 3980845);
+
+  assert.equal(aazamRep.purchases, 34438);
+  assert.equal(aazamRep.paid, 10000);
+  assert.equal(aazamRep.balance, 24438);
+
+  assert.equal(imranRep.purchases, 1179597);
+  assert.equal(imranRep.paid, 60000);
+  assert.equal(imranRep.balance, 1119597);
+
+  // Confirm Vendors screen & Report match identically for all 3 vendors
+  for (const [v, rep] of [[aamir, aamirRep], [aazam, aazamRep], [imran, imranRep]] as const) {
+    const scr = computeNaGemsVendorPkrSummary(v, purchasesWithDup, db.vendorPayments, []);
+    assert.equal(rep.purchases, Math.round(scr.totalBilledPkr));
+    assert.equal(rep.paid, Math.round(scr.totalPaidPkr));
+    assert.equal(rep.balance, rep.opening + rep.purchases - rep.paid);
+  }
+
+  // Non-NA-Gems workspace keeps existing computePartyBalance behavior untouched
+  const otherRep = computeVendorReportTotals(aazam, db.sales, db.purchases, [], db.vendorPayments, [], [], [], false);
+  const rawBal = computePartyBalance(aazam, db.sales, db.purchases, [], db.vendorPayments, [], []);
+  assert.equal(otherRep.purchases, rawBal.totalBilled);
+  assert.equal(otherRep.balance, rawBal.balance);
+  assert.equal(otherRep.purchases, 0);
 });

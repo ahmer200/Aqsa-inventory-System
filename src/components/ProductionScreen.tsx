@@ -141,6 +141,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
   const [issueMakingRate, setIssueMakingRate] = useState('100');
   const [issueNotes, setIssueNotes] = useState('');
   const [issueRows, setIssueRows] = useState<DraftMaterialRow[]>([makeDraftRow('row_init')]);
+  const [issueItemSearch, setIssueItemSearch] = useState('');
   const [issueErr, setIssueErr] = useState('');
 
   // Edit Production form state
@@ -211,6 +212,20 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
     [db.inventory],
   );
 
+  const filteredIssueInventory = useMemo(() => {
+    const q = issueItemSearch.trim().toLowerCase();
+    if (!q) return sortedInventory;
+    return sortedInventory.filter(
+      (it) =>
+        it.name.toLowerCase().includes(q) ||
+        it.sku.toLowerCase().includes(q) ||
+        (it.oldSku || '').toLowerCase().includes(q) ||
+        (it.batch || '').toLowerCase().includes(q) ||
+        (it.category || '').toLowerCase().includes(q) ||
+        (it.colour || '').toLowerCase().includes(q),
+    );
+  }, [sortedInventory, issueItemSearch]);
+
   const counts = useMemo(() => {
     const pending = orders.filter((o) => o.status === 'Pending').length;
     const completed = orders.filter((o) => o.status === 'Completed').length;
@@ -260,6 +275,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
     setIssueMakingMode('per_piece');
     setIssueMakingRate('100');
     setIssueNotes('');
+    setIssueItemSearch('');
     setIssueRows([makeDraftRow()]);
     setShowIssueModal(true);
   };
@@ -405,7 +421,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
       }));
 
     if (!resolvedName) {
-      setIssueErr('Karigar ka naam select karein ya naya likhein.');
+      setIssueErr('Please select a Worker or add a new Worker.');
       return;
     }
     if (!issueDesignName.trim()) {
@@ -429,7 +445,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
       return;
     }
     if (makingValNum <= 0) {
-      setIssueErr('Karigar Making Rate likhna zaroori hai.');
+      setIssueErr('Please enter Worker making rate.');
       return;
     }
 
@@ -453,7 +469,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
       setShowIssueModal(false);
       setFeedback({
         type: 'ok',
-        text: `Nayi Production start ho gayi! ${issuedPcsNum} Pcs / ${issuedWtNum}g "${resolvedName}" ko diya gaya (Sale nahi likhi gayi).`,
+        text: `Material Issue saved! ${issuedPcsNum} Pcs / ${issuedWtNum}g issued to Worker "${resolvedName}" (not recorded as sale).`,
       });
     } catch (err) {
       setIssueErr(err instanceof Error ? err.message : 'Production save nahi ho saki.');
@@ -605,7 +621,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
       await onDeleteOrder(deletingOrder.id);
       setFeedback({
         type: 'ok',
-        text: `Production ${deletingOrder.prodNo} delete ho gayi. Stock, ring stock aur karigar ka khaata adjust ho gaya.`,
+        text: `Production ${deletingOrder.prodNo} deleted. Stock restored once and Worker Ledger updated.`,
       });
       setDeletingOrder(null);
     } finally {
@@ -670,7 +686,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
           <div className="text-xl font-bold font-mono-num text-emerald-200">{totalRingsBuilt} Pcs</div>
         </div>
         <div className="rounded-xl border border-[#D4AF37]/40 bg-[#0A1628] p-3">
-          <div className="text-[11px] text-[#D4AF37]">Karigar Deni Baqi</div>
+          <div className="text-[11px] text-[#D4AF37]">Worker Payable</div>
           <div className="text-lg font-bold font-mono-num text-[#D4AF37]">{formatPKR(totalKarigarPayable)}</div>
         </div>
       </div>
@@ -725,7 +741,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
               }`}
             >
               <Users className="w-3.5 h-3.5" />
-              Karigar Khaata ({karigarLedgers.length})
+              Worker Ledger ({karigarLedgers.length})
             </button>
           </div>
           <button
@@ -734,7 +750,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-4 py-2 text-xs font-bold text-[#0A1628] hover:bg-[#c5a02e] min-h-[40px]"
           >
             <Plus className="w-4 h-4" />
-            Nayi Production / Maal Do
+            Material Issue
           </button>
         </div>
 
@@ -747,8 +763,8 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
               onChange={(e) => setSearch(e.target.value)}
               placeholder={
                 activeTab === 'orders'
-                  ? 'Karigar naam, Ring design, PRD # dhoondein...'
-                  : 'Karigar naam ya phone dhoondein...'
+                  ? 'Search Worker, design, PRD #...'
+                  : 'Search Worker name or phone...'
               }
               className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] pl-9 pr-3 py-2 text-xs text-white min-h-[38px]"
             />
@@ -792,7 +808,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
               <Wrench className="w-8 h-8 text-[#D4AF37] mx-auto opacity-75" />
               <div className="text-sm font-bold text-white">Abhi koi production order nahi hai</div>
               <p className="text-xs text-slate-400">
-                Upar <strong className="text-[#D4AF37]">Nayi Production / Maal Do</strong> button dabain aur karigar ko maal de kar ring banwana start karein.
+                Click <strong className="text-[#D4AF37]">Material Issue</strong> above to issue Production Material to a Worker.
               </p>
             </div>
           ) : (
@@ -811,7 +827,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
                           <span className="text-[11px] text-slate-400 font-mono-num">{order.date}</span>
                         </div>
                         <div className="text-sm font-bold text-white mt-0.5 break-words">{order.ringDesignName}</div>
-                        <div className="text-xs text-slate-300">Karigar: <strong className="text-white">{order.karigarName}</strong></div>
+                        <div className="text-xs text-slate-300">Worker: <strong className="text-white">{order.karigarName}</strong></div>
                       </div>
                       <span
                         className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-bold whitespace-nowrap ${
@@ -821,12 +837,12 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
                         }`}
                       >
                         {order.status === 'Pending' ? <Clock className="w-3 h-3" /> : <CheckCircle2 className="w-3 h-3" />}
-                        {order.status === 'Pending' ? 'Pending' : 'Mukammal'}
+                        {order.status === 'Pending' ? 'Pending' : 'Completed'}
                       </span>
                     </div>
 
                     <div className="rounded-lg border border-[#243B61]/80 bg-[#0A1628] p-2 space-y-1 text-[11px]">
-                      <div className="text-[10px] font-semibold text-slate-400">Maal Gaya:</div>
+                      <div className="text-[10px] font-semibold text-slate-400">Production Material ({order.date}):</div>
                       {order.materials.map((m) => {
                         const held = Math.max(0, Number((m.issuedQty - m.returnedQty - m.wastageQty).toFixed(4)));
                         return (
@@ -1027,7 +1043,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
                     <tr className="border-b-2 border-[#D4AF37]/40 bg-[#0A1628] text-[#D4AF37]">
                       <th className="py-2.5 px-2.5 bg-[#0A1628] whitespace-nowrap">Date</th>
                       <th className="py-2.5 px-2.5 bg-[#0A1628] whitespace-nowrap">Code</th>
-                      <th className="py-2.5 px-2.5 bg-[#0A1628] whitespace-nowrap">Karigar</th>
+                      <th className="py-2.5 px-2.5 bg-[#0A1628] whitespace-nowrap">Worker</th>
                       <th className="py-2.5 px-2.5 bg-[#0A1628]">Ring ka Naam</th>
                       <th className="py-2.5 px-2.5 bg-[#0A1628]">Maal Kitna Gaya</th>
                       <th className="py-2.5 px-2.5 bg-[#0A1628] text-right whitespace-nowrap">Ring Bani</th>
@@ -1250,7 +1266,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
         <div className="space-y-3">
           {filteredLedgers.length === 0 ? (
             <div className="rounded-xl border border-[#243B61] bg-[#13233F] p-8 text-center text-xs text-slate-400">
-              Abhi koi karigar nahi bana. Nayi Production banate hi karigar ka khaata khud ban jayega.
+              No Workers yet. A Worker Ledger will be created automatically on Material Issue.
             </div>
           ) : (
             filteredLedgers.map((l) => {
@@ -1265,7 +1281,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
                       <div className="text-base font-bold text-white">{l.karigar.name}</div>
                       <div className="text-[11px] text-slate-400">
                         {l.karigar.phone ? `${l.karigar.phone} • ` : ''}
-                        Orders: {l.ordersCount} (Pending: {l.pendingOrdersCount}) • Rings Bani: {l.totalRingsProduced} Pcs
+                        Orders: {l.ordersCount} (Pending: {l.pendingOrdersCount}) • Produced: {l.totalRingsProduced} Pcs
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
@@ -1275,21 +1291,21 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
                         className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3 py-1.5 text-xs font-bold text-[#0A1628] hover:bg-[#c5a02e]"
                       >
                         <Wallet className="w-3.5 h-3.5" />
-                        Mazdori Pay Karein
+                        Pay Worker
                       </button>
                       <button
                         type="button"
                         onClick={() => setExpandedKarigarId(isOpen ? null : l.karigar.id)}
                         className="rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-1.5 text-xs font-semibold text-slate-200"
                       >
-                        {isOpen ? 'History Chupao' : `History (${l.history.length})`}
+                        {isOpen ? 'Hide History' : `History (${l.history.length})`}
                       </button>
                     </div>
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono-num">
                     <div className="rounded-lg border border-[#243B61] bg-[#0A1628] p-2.5">
-                      <div className="text-[10px] text-slate-400">Maal Gaya / Wapis</div>
+                      <div className="text-[10px] text-slate-400">Material Issue / Return</div>
                       <div className="text-white font-bold mt-0.5">
                         {l.issuedGram}g / {l.returnedGram}g
                       </div>
@@ -1300,7 +1316,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
                       )}
                     </div>
                     <div className="rounded-lg border border-amber-500/40 bg-amber-950/20 p-2.5">
-                      <div className="text-[10px] text-amber-300">Abhi Karigar Ke Pas</div>
+                      <div className="text-[10px] text-amber-300">With Worker</div>
                       <div className="text-amber-200 font-bold mt-0.5">
                         {l.heldGram}g • {l.heldPcs} Pcs
                       </div>
@@ -1395,7 +1411,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
             className="w-full max-w-2xl rounded-xl border border-[#D4AF37]/50 bg-[#13233F] p-5 space-y-4 shadow-2xl my-auto max-h-[92vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-white">Nayi Production / Maal Karigar Ko Do</h3>
+              <h3 className="text-base font-bold text-white">New Production — Material Issue</h3>
               <button type="button" onClick={() => setShowIssueModal(false)} className="text-slate-400 hover:text-white">
                 <X className="w-5 h-5" />
               </button>
@@ -1403,7 +1419,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs text-slate-300 mb-1">Karigar Select Karein *</label>
+                <label className="block text-xs text-slate-300 mb-1">Select Worker *</label>
                 <select
                   value={issueKarigarSelect}
                   onChange={(e) => {
@@ -1413,7 +1429,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
                   }}
                   className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs text-white min-h-[40px]"
                 >
-                  <option value="__NEW__">+ Naya Karigar Banayen</option>
+                  <option value="__NEW__">+ Add Worker</option>
                   {karigars.map((k) => (
                     <option key={k.id} value={k.id}>
                       {k.name}
@@ -1436,12 +1452,12 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
               {issueKarigarSelect === '__NEW__' && (
                 <>
                   <div>
-                    <label className="block text-xs text-slate-300 mb-1">Naye Karigar ka Naam *</label>
+                    <label className="block text-xs text-slate-300 mb-1">New Worker Name *</label>
                     <input
                       type="text"
                       value={issueKarigarName}
                       onChange={(e) => setIssueKarigarName(e.target.value)}
-                      placeholder="e.g. Ustad Imran"
+                      placeholder="e.g. Imran Ahmed"
                       className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs text-white min-h-[40px]"
                       required
                     />
@@ -1535,23 +1551,98 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
             </div>
 
             <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[#D4AF37]">Stock Se Maal Nikalain (Multiple Items Allowed)</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#D4AF37]">
+                  Production Material ({sortedInventory.length} items available in inventory)
+                </span>
                 <button
                   type="button"
                   onClick={() => setIssueRows((prev) => [...prev, makeDraftRow()])}
                   className="inline-flex items-center gap-1 rounded-lg border border-[#D4AF37]/50 bg-[#0A1628] px-2.5 py-1 text-[11px] font-bold text-[#D4AF37]"
                 >
                   <Plus className="w-3 h-3" />
-                  Aur Maal Add Karein
+                  Add Material Row
                 </button>
               </div>
+
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={issueItemSearch}
+                  onChange={(e) => setIssueItemSearch(e.target.value)}
+                  placeholder="Search inventory items by name, SKU, batch, category, colour..."
+                  className="w-full rounded-lg border border-[#243B61] bg-[#0A1628] pl-8 pr-3 py-2 text-xs text-white min-h-[38px]"
+                />
+              </div>
+
+              {sortedInventory.length === 0 ? (
+                <p className="rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
+                  No inventory items found in this company yet. Please add items in Inventory or Purchase first.
+                </p>
+              ) : filteredIssueInventory.length === 0 ? (
+                <p className="rounded-lg border border-[#243B61] bg-[#0A1628] px-3 py-2 text-xs text-slate-300">
+                  No inventory item matched &ldquo;{issueItemSearch}&rdquo;. Clear search to view all {sortedInventory.length} items.
+                </p>
+              ) : (
+                <div className="max-h-36 overflow-y-auto rounded-lg border border-[#243B61] bg-[#0A1628] p-1.5 space-y-1">
+                  {filteredIssueInventory.slice(0, 60).map((it) => {
+                    const unit = normalizeUnitLabel(it.unit);
+                    const alreadyAdded = issueRows.some((r) => r.itemId === it.id);
+                    const outOfStock = (Number(it.inHand) || 0) <= 0;
+                    return (
+                      <button
+                        key={it.id}
+                        type="button"
+                        onClick={() => {
+                          setIssueRows((prev) => {
+                            const emptyIdx = prev.findIndex((r) => !r.itemId);
+                            const nextRow: DraftMaterialRow = {
+                              rowId: emptyIdx >= 0 ? prev[emptyIdx].rowId : `row_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                              itemId: it.id,
+                              issuedQty: '',
+                              ratePerUnit: String(getDefaultStockRatePkr(it, db.settings.rmbRate)),
+                              isDana: isDanaItem(it),
+                            };
+                            if (emptyIdx >= 0) {
+                              const copy = [...prev];
+                              copy[emptyIdx] = nextRow;
+                              return copy;
+                            }
+                            return [...prev, nextRow];
+                          });
+                        }}
+                        className={`w-full flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-[11px] transition-colors ${
+                          alreadyAdded
+                            ? 'bg-[#D4AF37]/15 border border-[#D4AF37]/50 text-white'
+                            : 'hover:bg-[#13233F] text-slate-200 border border-transparent'
+                        }`}
+                      >
+                        <span className="min-w-0 truncate">
+                          <strong className="text-[#D4AF37] font-mono-num">{it.sku}</strong> · {it.name}
+                          {it.batch ? <span className="text-slate-400"> · Batch: {it.batch}</span> : null}
+                        </span>
+                        <span
+                          className={`shrink-0 font-mono-num font-bold ${
+                            outOfStock ? 'text-red-400' : 'text-emerald-300'
+                          }`}
+                        >
+                          Stock: {it.inHand} {unit} {alreadyAdded ? '✓' : '+'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               {issueRows.map((row) => {
                 const selItem = inventoryById.get(row.itemId);
                 const unit = selItem ? normalizeUnitLabel(selItem.unit) : 'Gram';
                 const qtyNum = Number(row.issuedQty) || 0;
                 const overStock = selItem && qtyNum > selItem.inHand;
+                const dropdownItems = selItem && !filteredIssueInventory.some((x) => x.id === selItem.id)
+                  ? [selItem, ...filteredIssueInventory]
+                  : filteredIssueInventory;
                 return (
                   <div
                     key={row.rowId}
@@ -1566,10 +1657,10 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
                         className="flex-1 rounded-lg border border-[#243B61] bg-[#13233F] px-2.5 py-2 text-xs text-white min-h-[38px]"
                         required
                       >
-                        <option value="">-- Stock se item select karein --</option>
-                        {sortedInventory.map((it) => (
+                        <option value="">-- Select Production Material from Inventory --</option>
+                        {dropdownItems.map((it) => (
                           <option key={it.id} value={it.id}>
-                            {it.sku} • {it.name} ({it.inHand} {normalizeUnitLabel(it.unit)})
+                            {it.sku} • {it.name}{it.batch ? ` [${it.batch}]` : ''} — Available: {it.inHand} {normalizeUnitLabel(it.unit)}
                           </option>
                         ))}
                       </select>
@@ -1680,7 +1771,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-5 py-2 text-xs font-bold text-[#0A1628] hover:bg-[#c5a02e] disabled:opacity-60"
               >
                 {isBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-                {isBusy ? 'Saving...' : 'Maal Do & Pending Me Rakho'}
+                {isBusy ? 'Saving...' : 'Save Material Issue'}
               </button>
             </div>
           </form>
@@ -1700,9 +1791,9 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
           >
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h3 className="text-base font-bold text-white">Ring Wapis Aayi — {receivingOrder.prodNo}</h3>
+                <h3 className="text-base font-bold text-white">Material Return &amp; Production Receive — {receivingOrder.prodNo}</h3>
                 <p className="text-xs text-slate-300">
-                  {receivingOrder.ringDesignName} • Karigar: <strong className="text-[#D4AF37]">{receivingOrder.karigarName}</strong>
+                  {receivingOrder.ringDesignName} • Worker: <strong className="text-[#D4AF37]">{receivingOrder.karigarName}</strong>
                 </p>
               </div>
               <button type="button" onClick={() => setReceivingOrder(null)} className="text-slate-400 hover:text-white">
@@ -1828,7 +1919,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
             {/* Per-material Return & Wastage inputs */}
             <div className="space-y-2">
               <div className="text-xs font-bold text-[#D4AF37]">
-                Bacha Hua Maal Wapis (Stock me wapis jayega) aur Wastage (Cost me rahegi)
+                Material Return (restored to stock) &amp; Wastage (absorbed in cost)
               </div>
               {rcvPreview.lineBreakdown.map((bd) => {
                 const avail = Math.max(0, Number((bd.issuedQty - bd.prevReturned - bd.prevWastage).toFixed(4)));
@@ -1842,13 +1933,13 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
                         {bd.sku} • {bd.name} {bd.isDana && <span className="text-[#D4AF37]">(Dana)</span>}
                       </span>
                       <span className="font-mono-num text-[11px] text-slate-300">
-                        Karigar ke pas baqi: <strong className="text-amber-300">{avail} {bd.unit}</strong>
+                        Remaining with Worker: <strong className="text-amber-300">{avail} {bd.unit}</strong>
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                       <div>
                         <label className="block text-[10px] text-emerald-300 mb-0.5">
-                          Bacha Wapis ({bd.unit})
+                          Material Return ({bd.unit})
                         </label>
                         <input
                           type="number"
@@ -1939,7 +2030,7 @@ export const ProductionScreen: React.FC<ProductionScreenProps> = ({
                 onChange={(e) => setRcvKeepPending(e.target.checked)}
                 className="h-4 w-4 accent-[#D4AF37]"
               />
-              Abhi kuch maal karigar ke pas hai — Production Pending rakho (poori band na karo)
+              Material still with Worker — keep Production Pending
             </label>
 
             <div>

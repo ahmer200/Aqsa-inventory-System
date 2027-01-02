@@ -19,6 +19,8 @@ export type ScreenId =
   | 'ledger_assistant'
   | 'birthstone_zaicha'
   | 'production'
+  | 'daraz_orders'
+  | 'sale_profit'
   | 'subscription'
   | 'owner_subscriptions';
 
@@ -30,6 +32,7 @@ export type RozanaTabId =
   | 'aaj_ka_hisab';
 
 export type ThemeMode = 'light' | 'dark';
+export type ThemeModePreference = 'light' | 'dark' | 'system';
 
 export type ReportId =
   | 1
@@ -719,6 +722,7 @@ export interface ABMSDatabase {
   chatMessages: ChatMessage[];
   auditLogs: AuditLog[];
   onlineState: OnlineState;
+  darazOrders?: DarazOrderRecord[];
   lastAutoBackupDate?: string;
 }
 
@@ -875,4 +879,49 @@ export interface ProductionOrder {
   notes?: string;
   createdAtMs: number;
   updatedAt: string;
+}
+
+export type DarazOrderStatus =
+  | 'Pending'
+  | 'Packed'
+  | 'Shipped'
+  | 'Delivered'
+  | 'Returned'
+  | 'Cancelled';
+
+export interface DarazOrderItem {
+  id: string;
+  itemId: string;
+  sku: string;
+  name: string;
+  unit: string;
+  qty: number;
+  salePricePkr: number;
+  costPkrAtOrder: number;
+  hasMissingCost?: boolean;
+}
+
+export interface DarazOrderRecord {
+  id: string;
+  kind?: 'daraz_order';
+  orderNo: string;
+  date: string; // DD.MM.YYYY
+  customerName: string;
+  customerPhone: string;
+  city: string;
+  items: DarazOrderItem[];
+  grossSalePkr: number;
+  deliveryChargesPkr: number;
+  commissionFeesPkr: number;
+  netReceivablePkr: number;
+  totalCostPkr: number;
+  profitPkr: number;
+  status: DarazOrderStatus;
+  stockDeducted: boolean;
+  paymentReceivedPkr: number;
+  paymentReceivedDate?: string; // DD.MM.YYYY
+  notes?: string;
+  createdAtMs: number;
+  updatedAt: string;
+  createdBy?: string;
 }

@@ -22,14 +22,18 @@ import type {
   ReportId,
   ScreenId,
   SubCategoryItem,
+  ThemeModePreference,
   UserAccount,
 } from '../types/abms';
 import { hashPassword, maskSecret, verifyPassword } from '../utils/authCrypto';
 import {
+  COST_AUDIT_MULTIPLIER,
   canDeleteCategory,
   canDeleteMasterValue,
   canDeleteSubCategory,
   countItemsInSubCategory,
+  formatAuditPKR,
+  formatCostPerGram,
   restoreDeletedSubCategory,
   softDeleteSubCategory,
 } from '../utils/calculations';
@@ -78,7 +82,9 @@ interface SettingsScreenProps {
   onResetCompanyData: () => Promise<void> | void;
   onEmergencyResetAll?: () => Promise<void>;
   activeThemeId: ThemeId;
+  themeModePref: ThemeModePreference;
   onSelectTheme: (themeId: ThemeId) => void;
+  onSelectThemeModePref: (pref: ThemeModePreference) => void;
   initialTab?: 'roles' | 'accounts' | 'company' | 'appearance' | 'master' | 'online' | 'backup' | 'audit';
 }
 
@@ -207,7 +213,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onResetCompanyData,
   onEmergencyResetAll,
   activeThemeId,
+  themeModePref,
   onSelectTheme,
+  onSelectThemeModePref,
   initialTab,
 }) => {
   const { language, theme, t: ui, setLanguage, toggleTheme } = useUI();
@@ -419,10 +427,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         <ThemeLogoPanel
           companySettings={db.settings}
           activeThemeId={activeThemeId}
+          themeModePref={themeModePref}
           currentUserEmail={currentUser.email}
           language={language}
           canEditBranding={false}
           onSelectTheme={onSelectTheme}
+          onSelectThemeModePref={onSelectThemeModePref}
           onSaveLogoSettings={() => {}}
         />
 
@@ -885,10 +895,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         <ThemeLogoPanel
           companySettings={db.settings}
           activeThemeId={activeThemeId}
+          themeModePref={themeModePref}
           currentUserEmail={currentUser.email}
           language={language}
           canEditBranding={currentUser.role === 'Owner'}
           onSelectTheme={onSelectTheme}
+          onSelectThemeModePref={onSelectThemeModePref}
           onSaveLogoSettings={({ logoUrl, showLogoOnInvoice }) => {
             onUpdateCompanySettings({
               ...db.settings,
@@ -2375,6 +2387,58 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </div>
             <PWAInstallButton />
           </div>
+
+          {isOwnerEmail(currentUser.email) && (
+            <div className="rounded-xl border border-[#D4AF37]/50 bg-[#13233F] p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-[#D4AF37]">
+                    Audit Cost (Owner Only — Hidden from Purchase Screen)
+                  </h3>
+                  <p className="text-xs text-slate-300 mt-0.5">
+                    1TP Formula: Total Weight / Total Pcs × 1000. Audit only (Grams): ((Cent × Pieces + Freight) × Rate / Weight g) × {COST_AUDIT_MULTIPLIER.toFixed(2)} (1% Constant — Locked).
+                  </p>
+                </div>
+                <span className="rounded border border-[#D4AF37]/40 bg-[#0A1628] px-2.5 py-1 text-xs font-mono-num font-bold text-[#D4AF37]">
+                  {(db.costAuditHistory || []).length} Records
+                </span>
+              </div>
+              {(db.costAuditHistory || []).length === 0 ? (
+                <p className="text-xs text-slate-400">Abhi koi gram audit cost record saved nahi hai.</p>
+              ) : (
+                <div className="overflow-x-auto rounded-lg border border-[#243B61]/70">
+                  <table className="w-full text-xs text-left border-collapse min-w-[680px]">
+                    <thead>
+                      <tr className="border-b border-[#243B61] bg-[#0A1628] text-[#D4AF37]">
+                        <th className="py-2 px-3">Date</th>
+                        <th className="py-2 px-3">Item</th>
+                        <th className="py-2 px-3">Batch</th>
+                        <th className="py-2 px-3 text-right">Weight (g)</th>
+                        <th className="py-2 px-3 text-right">Cost / Gram</th>
+                        <th className="py-2 px-3 text-right">Total Lot Cost</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(db.costAuditHistory || []).slice(0, 30).map((rec) => (
+                        <tr key={rec.id} className="border-b border-[#243B61]/60">
+                          <td className="py-2 px-3 font-mono-num whitespace-nowrap">{rec.date}</td>
+                          <td className="py-2 px-3 text-white">{rec.sku} · {rec.itemName}</td>
+                          <td className="py-2 px-3 font-mono-num text-amber-200">{rec.batch || '—'}</td>
+                          <td className="py-2 px-3 text-right font-mono-num">{rec.totalWeightGrams} g</td>
+                          <td className="py-2 px-3 text-right font-mono-num font-bold text-[#D4AF37]">
+                            {formatCostPerGram(rec.costPerGramPkr)}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono-num text-white">
+                            {formatAuditPKR(rec.totalLotCostPkr)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="rounded-xl border border-[#243B61] bg-[#13233F] p-5 overflow-x-auto">
             <h3 className="text-base font-bold text-white mb-3">

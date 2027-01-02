@@ -335,6 +335,18 @@ export function getWorkspaceThemeStorageKey(workspaceId: string): string {
   return `abms_theme_id_v1_${clean}`;
 }
 
+export function getUserThemeModePrefKey(userId: string): string {
+  const clean = (userId || 'anon').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `abms_theme_mode_pref_v1_${clean}`;
+}
+
+export function resolveSystemThemeMode(): ThemeMode {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+  return 'dark';
+}
+
 export function applyThemeToDocument(themeId?: string | null, fallbackMode: ThemeMode = 'dark'): AppThemeDefinition {
   const def = getThemeDefinition(themeId, fallbackMode);
   if (typeof document !== 'undefined') {

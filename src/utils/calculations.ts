@@ -996,6 +996,52 @@ export function computePartyBalance(
 }
 
 /**
+ * Computes Vendor Ledger Report row totals (Opening, Purchases, Paid, Balance).
+ * For NA Gems (`useStoredRmbRatePkr = true`), uses the EXACT same `computeNaGemsVendorPkrSummary`
+ * source of truth as the Vendors screen so both screens always match to the rupee.
+ * For all other companies (`useStoredRmbRatePkr = false`), preserves `computePartyBalance` unchanged.
+ */
+export function computeVendorReportTotals(
+  vendor: PartyRecord,
+  sales: SaleInvoice[],
+  purchases: PurchaseRecord[],
+  saleReturns: SaleReturnInvoice[] = [],
+  vendorPayments: VendorPaymentEntry[] = [],
+  customerReceivings: CustomerReceivingEntry[] = [],
+  carryInvoices: CarryInvoice[] = [],
+  goodsReturns: ABMSDatabase['goodsReturns'] = [],
+  useStoredRmbRatePkr = false,
+): { opening: number; purchases: number; paid: number; balance: number } {
+  if (useStoredRmbRatePkr) {
+    const s = computeNaGemsVendorPkrSummary(vendor, purchases, vendorPayments, goodsReturns);
+    const opening = Math.round(s.openingBalance);
+    const billed = Math.round(s.totalBilledPkr);
+    const paid = Math.round(s.totalPaidPkr);
+    return {
+      opening,
+      purchases: billed,
+      paid,
+      balance: opening + billed - paid,
+    };
+  }
+  const b = computePartyBalance(
+    vendor,
+    sales,
+    purchases,
+    saleReturns,
+    vendorPayments,
+    customerReceivings,
+    carryInvoices,
+  );
+  return {
+    opening: Number(vendor.openingBalance) || 0,
+    purchases: b.totalBilled,
+    paid: b.totalPaid,
+    balance: b.balance,
+  };
+}
+
+/**
  * Returns the single unified vendor list from db.parties (type === 'vendor'),
  * deduplicated by id and sorted A-Z by name.
  */

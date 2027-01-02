@@ -21,6 +21,7 @@ import {
   MessageCircle,
   MessageSquare,
   Newspaper,
+  PackageCheck,
   Palette,
   Receipt,
   RotateCcw,
@@ -31,6 +32,7 @@ import {
   ShoppingCart,
   Sparkles,
   Star,
+  TrendingUp,
   UserCheck,
   UserCircle2,
   Users,
@@ -55,7 +57,7 @@ import {
 import { getTranslations, translateScreenLabel, usePopupBackGuard } from '../utils/i18n';
 import { useOnlineStatus } from '../hooks/usePWAInstall';
 import { PWAInstallButton } from './PWAInstallButton';
-import { LanguageToggle, ThemeToggle } from './ThemeLangControls';
+import { LanguageToggle } from './ThemeLangControls';
 
 interface TrialBannerInfo {
   text: string;
@@ -97,6 +99,8 @@ const NAV_ITEMS: {
   { id: 'carry_invoice', icon: FileText },
   { id: 'inventory', icon: Boxes },
   { id: 'production', icon: Wrench },
+  { id: 'daraz_orders', icon: PackageCheck },
+  { id: 'sale_profit', icon: TrendingUp },
   { id: 'invoice_panel', icon: Receipt },
   { id: 'birthstone_zaicha', icon: Star },
   { id: 'sale_return', icon: RotateCcw },
@@ -239,6 +243,8 @@ export const AppShell: React.FC<AppShellProps> = ({
     if (item.id === 'ledger_assistant') return true;
     if (item.id === 'birthstone_zaicha') return true;
     if (item.id === 'production') return true;
+    if (item.id === 'daraz_orders') return true;
+    if (item.id === 'sale_profit') return true;
     if (item.id === 'sale_return') return canUserViewSaleReturn(currentUser);
     if (isOwner) return true;
     return currentUser.allowedScreens.includes(item.id);
@@ -353,10 +359,9 @@ export const AppShell: React.FC<AppShellProps> = ({
         </nav>
 
         <div className="border-t border-[#243B61] p-4 space-y-3 bg-[#13233F]/50">
-          {/* Menu Appearance & Language Controls */}
+          {/* Menu Language Control (Light/Dark/System lives inside Settings > Theme & Logo) */}
           <div className="flex items-center justify-between gap-2">
             <LanguageToggle language={language} onChange={onLanguageChange} />
-            <ThemeToggle theme={theme} language={language} onToggle={onToggleTheme} />
           </div>
         </div>
       </aside>
@@ -430,7 +435,6 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <Palette className="w-4 h-4" />
               </button>
             )}
-            <ThemeToggle theme={theme} language={language} onToggle={onToggleTheme} />
             <label htmlFor="header-fontsize" className="sr-only">
               {t.fontSize}
             </label>
@@ -580,7 +584,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
         )}
 
-        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
+        <main className="flex-1 min-w-0 p-4 sm:p-6 max-w-7xl w-full mx-auto">
           {children}
         </main>
       </div>
@@ -654,7 +658,6 @@ export const AppShell: React.FC<AppShellProps> = ({
 
             <div className="py-3 border-b border-[#243B61] flex items-center justify-between gap-2">
               <LanguageToggle language={language} onChange={onLanguageChange} />
-              <ThemeToggle theme={theme} language={language} onToggle={onToggleTheme} showLabel />
             </div>
 
             <div className="flex-1 overflow-y-auto py-3 space-y-1">
